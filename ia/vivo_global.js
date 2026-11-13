@@ -927,7 +927,10 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     }
 
     // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (para asegurar cuando no alcanza para 1X2 directo)
-    if (!vetadoL && (gL >= gV || dominaL) && p['1X'] >= 0.76 && diferenciaGoles <= 1) {
+    const ventajaCanchaL = dominaL || estado.sotL > estado.sotV || (estado.shotsL >= estado.shotsV + 3 && estado.corL >= estado.corV + 1);
+    const ventajaCanchaV = dominaV || estado.sotV > estado.sotL || (estado.shotsV >= estado.shotsL + 3 && estado.corV >= estado.corL + 1);
+
+    if (!vetadoL && (gL > gV || (gL === gV && ventajaCanchaL)) && p['1X'] >= 0.76 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: '1X',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -937,7 +940,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         });
     }
-    if (!vetadoV && (gV >= gL || dominaV) && p.X2 >= 0.76 && diferenciaGoles <= 1) {
+    if (!vetadoV && (gV > gL || (gV === gL && ventajaCanchaV)) && p.X2 >= 0.76 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: 'X2',
             tipo: 'DOBLE_OPORTUNIDAD',

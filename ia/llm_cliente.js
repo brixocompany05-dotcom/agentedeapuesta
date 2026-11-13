@@ -155,9 +155,12 @@ const ESFUERZO = {
 };
 
 /** Construye el payload canónico SIN enviarlo (auditable, 0 tokens). */
-function construirPayload(textoUsuario, contextoExtra = '', cfg = cargarConfig()) {
+function construirPayload(textoUsuario, contextoExtra = '', cfg = cargarConfig(), opciones = {}) {
     const esNvidia = cfg.proveedor === 'nvidia';
-    const contexto = construirContextoReal() + (contextoExtra ? `\n\n=== DATOS DEL PARTIDO ===\n${contextoExtra}` : '');
+    const baseCtx = opciones.soloContextoDado ? '' : construirContextoReal();
+    const contexto = baseCtx
+        ? baseCtx + (contextoExtra ? `\n\n=== DATOS DEL PARTIDO ===\n${contextoExtra}` : '')
+        : (contextoExtra || '');
 
     // Rol de reglas SEGÚN PROVEEDOR:
     //  - Meta: `developer` (máxima precedencia).
@@ -165,8 +168,8 @@ function construirPayload(textoUsuario, contextoExtra = '', cfg = cargarConfig()
     //    NO está en su esquema y provocaría HTTP 400.
     const rolReglas = esNvidia ? 'system' : 'developer';
     const mensajes = [
-        { role: rolReglas, content: SYSTEM },
-        { role: 'user', content: `${contexto}\n\n=== CONSULTA DEL USUARIO ===\n${textoUsuario}` }
+        { role: rolReglas, content: opciones.systemPrompt || SYSTEM },
+        { role: 'user', content: contexto ? `${contexto}\n\n=== CONSULTA DEL USUARIO ===\n${textoUsuario}` : textoUsuario }
     ];
 
     const body = {
@@ -175,6 +178,7 @@ function construirPayload(textoUsuario, contextoExtra = '', cfg = cargarConfig()
         stream: false
     };
 
+    const esfuerzoRaw = opciones.esfuerzo || cfg.esfuerzo;
     if (esNvidia) {
         // Verificado en docs.api.nvidia.com/nim/reference/...ultra-550b...:
         //  - campo de límite: `max_tokens` (1..32768)
@@ -182,7 +186,7 @@ function construirPayload(textoUsuario, contextoExtra = '', cfg = cargarConfig()
         //  - temperature <= 1 ; NO enviar top_p junto con temperature
         body.max_tokens = cfg.maxTokens;
         body.temperature = Number.isFinite(cfg.temperatura) ? Math.min(cfg.temperatura, 1) : 1;
-        const e = ESFUERZO[cfg.esfuerzo] || cfg.esfuerzo;
+        const e = ESFUERZO[esfuerzoRaw] || esfuerzoRaw;
         // Ultra no admite 'minimal'/'low'/'xhigh'/'max': se normaliza a su escala.
         body.reasoning_effort = (e === 'medium' || e === 'high' || e === 'none') ? e : 'high';
         // NO se envían chat_template_kwargs ni reasoning_budget: en el endpoint
@@ -192,7 +196,7 @@ function construirPayload(textoUsuario, contextoExtra = '', cfg = cargarConfig()
         if (cfg.temperatura !== null && cfg.temperatura !== undefined && Number.isFinite(cfg.temperatura)) {
             body.temperature = cfg.temperatura;
         }
-        if (cfg.esfuerzo) body.reasoning_effort = ESFUERZO[cfg.esfuerzo] || cfg.esfuerzo;
+        if (esfuerzoRaw) body.reasoning_effort = ESFUERZO[esfuerzoRaw] || esfuerzoRaw;
     }
     return body;
 }
@@ -241,7 +245,8 @@ function circuitoAbierto() {
  * UNA llamada REAL. Devuelve SIEMPRE { ok, texto, motivo, tokens }.
  * Nunca devuelve un dictamen inventado cuando algo falla.
  */
-async function responder(textoUsuario, { contextoExtra = '', forzarTema = false } = {}) {
+async function responder(textoUsuario, opciones = {}) {
+    const { contextoExtra = '', forzarTema = false } = opciones;
     const cfg = cargarConfig();
 
     // (1) Filtro de tema: CERO tokens si no procede.
@@ -268,7 +273,7 @@ async function responder(textoUsuario, { contextoExtra = '', forzarTema = false 
 
     // Payload específico del proveedor, construido con campos verificados en
     // su documentación oficial (ver construirPayload). Nunca se simula.
-    const body = construirPayload(textoUsuario, contextoExtra, cfg);
+    const body = construirPayload(textoUsuario, contextoExtra, cfg, opciones);
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), cfg.timeoutMs);

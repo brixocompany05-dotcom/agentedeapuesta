@@ -430,27 +430,37 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
         const expPrevia = casosSimilares?.resumenTexto ? `${casosSimilares.resumenTexto}\n` : '';
 
         const veredicto = seleccion.operar
-            ? `JUGADA DECIDIDA POR EL MOTOR: ${seleccion.jugada.jugadaLimpia} (${seleccion.jugada.explicacion})`
-            : `DECISIÓN DEL MOTOR: ${seleccion.decision}`;
+            ? `Jugada elegida: ${seleccion.jugada.jugadaLimpia} (${seleccion.jugada.explicacion})`
+            : `Sin entrada recomendada: ${seleccion.decision} — ${(seleccion.motivos || []).join(' ')}`;
+
+        const systemHumano =
+            `Eres un amigo experto en apuestas de fútbol en vivo respondiendo por Telegram en español natural. ` +
+            `Habla directo, cercano y humano (como si le escribieras a un pana que está viendo el partido), ` +
+            `SIN frases robóticas ni académicas (prohibido decir "geometría ofensiva", "eficacia contrastada", ` +
+            `"estructura defensiva", "muestra inicial en recopilación", "Jugada motor:", ni usar listas acartonadas). ` +
+            `Usa solo los datos reales entregados. NUNCA pongas porcentajes (%), cuotas inventadas, montos de dinero ni sermones.`;
 
         const prompt =
-            `Redacta un análisis futbolístico breve, natural y con vocabulario táctico profesional en español.\n` +
-            `REGLAS ESTRICTAS:\n` +
-            `- NO muestres ningún porcentaje (%) ni cuotas.\n` +
-            `- NO hables de montos de dinero, bankroll, presupuesto ni des sermones de seguridad.\n` +
-            `- NO cambies la jugada ni la decisión del motor.\n` +
-            `- Máximo 5 líneas claras en formato Telegram HTML (<b>, <i>).\n\n` +
+            `Explícame en 2 a 4 líneas corridas y naturales qué ves en este partido y qué jugar (o por qué no entrar). ` +
+            `Puedes usar <b>negritas</b> suaves solo en la jugada final para que se lea rápido en Telegram.\n\n` +
             `Partido: ${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre} (${info.ligaNombre}, ${info.estado || estado.minuto + "'"})\n` +
-            `Telemetría real: ${info.local.nombre} [${estado.sotL} al arco, ${estado.shotsL} tiros, ${estado.corL} córners, ${estado.rojasL} rojas] vs ${info.visitante.nombre} [${estado.sotV} al arco, ${estado.shotsV} tiros, ${estado.corV} córners, ${estado.rojasV} rojas].\n` +
+            `En cancha: ${info.local.nombre} lleva ${estado.sotL} al arco, ${estado.shotsL} remates totales, ${estado.corL} córners y ${estado.rojasL} rojas; ` +
+            `${info.visitante.nombre} lleva ${estado.sotV} al arco, ${estado.shotsV} remates, ${estado.corV} córners y ${estado.rojasV} rojas.\n` +
             `${ritmoReciente}` +
-            `Forma reciente: ${formaL?.pj || 0} PJ (${formaL?.gfMedio ?? '-'} GF / ${formaL?.gcMedio ?? '-'} GC) vs ${formaV?.pj || 0} PJ (${formaV?.gfMedio ?? '-'} GF / ${formaV?.gcMedio ?? '-'} GC).\n` +
+            `Últimos partidos: ${info.local.nombre} (${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} goles a favor / ${formaL?.gcMedio ?? '-'} en contra) vs ` +
+            `${info.visitante.nombre} (${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} a favor / ${formaV?.gcMedio ?? '-'} en contra).\n` +
             `${expPrevia}` +
             `${veredicto}\n` +
-            `${lecciones}`;
+            `${c.leccionesTacticas.length ? lecciones : ''}`;
 
         const resp = await Promise.race([
-            LLM.responder(prompt, { forzarTema: true, contextoExtra: 'Modo analista táctico en vivo sin porcentajes.' }),
-            new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 9000))
+            LLM.responder(prompt, {
+                forzarTema: true,
+                soloContextoDado: true,
+                esfuerzo: 'medium',
+                systemPrompt: systemHumano
+            }),
+            new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 25000))
         ]);
 
         if (!resp || !resp.ok || !resp.texto) return textoBaseLocal;
