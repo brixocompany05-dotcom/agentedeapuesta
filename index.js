@@ -6,5 +6,5 @@
 if (process.argv.includes('--cli')) {
     require('./analitica_futbol.js');
 } else {
-    require('./centinela_quant.js');
+    require('./centinela_quant.js').iniciarCentinela();
 }
