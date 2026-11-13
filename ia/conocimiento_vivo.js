@@ -434,11 +434,12 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
             : `Sin entrada recomendada: ${seleccion.decision} — ${(seleccion.motivos || []).join(' ')}`;
 
         const systemHumano =
-            `Eres un amigo experto en apuestas de fútbol en vivo respondiendo por Telegram en español natural. ` +
+            `Eres un amigo experto en apuestas de fútbol en vivo hablando por Telegram en español natural. ` +
             `Habla directo, cercano y humano (como si le escribieras a un pana que está viendo el partido), ` +
             `SIN frases robóticas ni académicas (prohibido decir "geometría ofensiva", "eficacia contrastada", ` +
             `"estructura defensiva", "muestra inicial en recopilación", "Jugada motor:", ni usar listas acartonadas). ` +
-            `Usa solo los datos reales entregados. NUNCA pongas porcentajes (%), cuotas inventadas, montos de dinero ni sermones.`;
+            `Usa SOLO los datos reales entregados. NUNCA uses el símbolo %, NUNCA inventes estadísticas generales, cuotas, montos de dinero ni sermones. ` +
+            `Para resaltar en Telegram usa SOLO <b>negritas</b> en HTML, nunca **asteriscos**.`;
 
         const prompt =
             `Explícame en 2 a 4 líneas corridas y naturales qué ves en este partido y qué jugar (o por qué no entrar). ` +
@@ -472,6 +473,77 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
     } catch (e) {
         return textoBaseLocal;
     }
+}
+
+/**
+ * Respuesta humana conversacional con razonamiento real sobre partidos en vivo,
+ * historial reciente del chat y aprendizaje acumulado (para preguntas abiertas o
+ * seguimiento donde el usuario no pide un cruce "Equipo A vs Equipo B").
+ */
+async function responderConversacionHumana(textoUsuario, { vivos = [] } = {}) {
+    const listaTexto = vivos.length
+        ? vivos.slice(0, 15).map(p => `- ${p.local?.nombre} ${p.local?.goles}-${p.visitante?.goles} ${p.visitante?.nombre} (${p.estado}, ${p.ligaNombre})`).join('\n')
+        : 'Ahora mismo no hay partidos jugándose en vivo en ESPN.';
+
+    try {
+        const LLM = require('./llm_cliente');
+        const cfg = LLM.cargarConfig ? LLM.cargarConfig() : null;
+        if (!cfg || !cfg.activo || !cfg.apiKey) {
+            return vivos.length
+                ? `Ahora mismo hay ${vivos.length} partido(s) en vivo:\n${listaTexto}\n\nDime cuál quieres que revise a detalle o escríbeme /radar para ver dónde hay ventaja.`
+                : 'Ahorita no hay partidos jugándose en vivo en ESPN. Apenas arranque alguno te lo analizo.';
+        }
+
+        let historial = '';
+        try {
+            const ult = require('../base_datos_quant').obtenerUltimasConversaciones(4) || [];
+            if (ult.length) {
+                historial = ult.reverse()
+                    .map(u => `Usuario: ${u.pregunta}\nTú respondiste: ${String(u.respuesta || '').replace(/<[^>]+>/g, '').slice(0, 260)}`)
+                    .join('\n---\n');
+            }
+        } catch (e) {}
+
+        let aprendizajeTxt = '';
+        try {
+            const mc = require('./memoria_casos').resumenObservaciones();
+            const c = cargarConocimiento();
+            aprendizajeTxt = `Aprendizaje actual: ${mc.totalObservaciones || 0} observaciones en vivo, ${mc.partidosCerrados || c.partidosCerrados || 0} partidos cerrados, pesos (tiros al arco ${c.pesosAprendidos.pesoSot}, tiros ${c.pesosAprendidos.pesoShots}, córners ${c.pesosAprendidos.pesoCorners}).`;
+        } catch (e) {}
+
+        const systemHumano =
+            `Eres un analista y amigo experto en apuestas de fútbol en vivo hablando por Telegram en español natural. ` +
+            `Responde en 2 a 5 líneas corridas y humanas razonando de verdad con el usuario, sin frases robóticas. ` +
+            `Usa SOLO los partidos reales en vivo, el historial de chat y el aprendizaje entregados aquí. ` +
+            `Si preguntan qué partidos hay en vivo, dáselos directo; si preguntan por qué o piden opinión, razona con naturalidad. ` +
+            `REGLAS DURAS: PROHIBIDO escribir el símbolo %, inventar porcentajes de memoria, inventar partidos o cuotas, o hablar de dinero/bankroll. ` +
+            `Usa SOLO <b>negritas</b> en HTML de Telegram, nunca **asteriscos**.`;
+
+        const prompt =
+            `Mensaje del usuario: "${textoUsuario}"\n\n` +
+            `Partidos EN VIVO en ESPN ahora mismo:\n${listaTexto}\n\n` +
+            (historial ? `Conversación reciente:\n${historial}\n\n` : '') +
+            (aprendizajeTxt ? `${aprendizajeTxt}\n\n` : '') +
+            `Responde de forma humana, directa y útil en Telegram HTML (puedes usar <b>negritas</b> suaves si ayuda a leer).`;
+
+        const resp = await Promise.race([
+            LLM.responder(prompt, {
+                forzarTema: true,
+                soloContextoDado: true,
+                esfuerzo: 'medium',
+                systemPrompt: systemHumano
+            }),
+            new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 25000))
+        ]);
+
+        if (resp && resp.ok && resp.texto && !/%/.test(resp.texto)) {
+            return resp.texto.trim();
+        }
+    } catch (e) {}
+
+    return vivos.length
+        ? `Ahora mismo se están jugando ${vivos.length} partido(s) en vivo:\n${listaTexto}\n\nDime el nombre del que quieras revisar o pon <b>/radar</b> para buscar la mejor jugada.`
+        : 'Ahora mismo no veo partidos jugándose en vivo en ESPN. Si quieres reviso /radar apenas empiece alguno.';
 }
 
 function formatearResumenAprendizaje() {
@@ -527,5 +599,6 @@ module.exports = {
     FRASES_RITMO_ABIERTO,
     FRASES_CERRADO,
     redactarConVocabularioInteligente,
+    responderConversacionHumana,
     formatearResumenAprendizaje
 };

@@ -927,8 +927,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     }
 
     // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (para asegurar cuando no alcanza para 1X2 directo)
-    const ventajaCanchaL = dominaL || estado.sotL > estado.sotV || (estado.shotsL >= estado.shotsV + 3 && estado.corL >= estado.corV + 1);
-    const ventajaCanchaV = dominaV || estado.sotV > estado.sotL || (estado.shotsV >= estado.shotsL + 3 && estado.corV >= estado.corL + 1);
+    const ventajaCanchaL = dominaL || (estado.sotL >= 1 && (estado.sotL > estado.sotV || (estado.shotsL >= estado.shotsV + 3 && estado.corL >= estado.corV + 1)));
+    const ventajaCanchaV = dominaV || (estado.sotV >= 1 && (estado.sotV > estado.sotL || (estado.shotsV >= estado.shotsL + 3 && estado.corV >= estado.corL + 1)));
 
     if (!vetadoL && (gL > gV || (gL === gV && ventajaCanchaL)) && p['1X'] >= 0.76 && diferenciaGoles <= 1) {
         candidatos.push({
@@ -1323,15 +1323,24 @@ async function escanearRadarEnVivo(maxCandidatos = 12) {
 async function formatearListaEnVivo() {
     const vivos = await obtenerPartidosGlobal({ soloEnVivo: true });
     if (!vivos.length) {
-        return '📡 <b>PARTIDOS EN VIVO AHORA MISMO</b>\n\nNo hay partidos jugándose en este instante en ESPN.';
+        return 'Ahora mismo no hay ningún partido jugándose en vivo en ESPN. Apenas empiece alguno te lo analizo.';
     }
     const lineas = vivos.slice(0, 20).map(p =>
-        `• [${p.ligaNombre}] <b>${p.local.nombre}</b> ${p.local.goles}-${p.visitante.goles} <b>${p.visitante.nombre}</b> (${p.estado})`
+        `• <b>${p.local.nombre}</b> ${p.local.goles}-${p.visitante.goles} <b>${p.visitante.nombre}</b> (${p.estado} · ${p.ligaNombre})`
     );
     const extra = vivos.length > 20 ? `\n<i>...y ${vivos.length - 20} partidos más en juego.</i>` : '';
-    return `🔴 <b>PARTIDOS EN VIVO AHORA MISMO (${vivos.length})</b>\n\n` +
+    return `Ahora mismo se están jugando <b>${vivos.length}</b> partido(s) en vivo:\n\n` +
         `${lineas.join('\n')}${extra}\n\n` +
-        `👉 <i>Escríbeme el nombre de cualquier partido (ej: "${vivos[0].local.nombre} vs ${vivos[0].visitante.nombre}") para analizar la jugada en vivo.</i>`;
+        `Dime cuál quieres que mire a fondo (por ejemplo <i>"${vivos[0].local.nombre} vs ${vivos[0].visitante.nombre}"</i>) o pon <b>/radar</b> si quieres que busque dónde hay jugada clara.`;
+}
+
+function esPreguntaConversacionalSinEquipo(textoNorm) {
+    if (/\bvs\b|\bcontra\b/.test(textoNorm)) return false;
+    if (/^(por que|porque|pq\b|como asi|expl|razona|dime|y\s+(entonces|de esos|cual|ahora|que)|que\s+(piensas|opinas|ves|hay|pasa|tal)|como\s+(vas|ves|funciona|aprendes|esta)|hay\s+algo|cual\s+(te\s+gusta|recomiendas|ves))/.test(textoNorm)) {
+        return true;
+    }
+    const palabras = textoNorm.split(/\s+/).filter(Boolean);
+    return palabras.length >= 4;
 }
 
 /**
@@ -1341,13 +1350,21 @@ async function resolverConsultaEnVivo(textoUsuario) {
     const t = String(textoUsuario || '').trim();
     const n = norm(t);
 
-    if (/^\/?(partidos|en vivo|partidos en vivo|lista en vivo|agenda en vivo|que partidos hay|partidos hoy)$/i.test(n)) {
+    const tieneCruceExplicito = /\bvs\b|\bcontra\b/.test(n);
+    const pideListaEnVivo = !tieneCruceExplicito && (
+        /^\/?(partidos|en vivo|partidos en vivo|lista en vivo|agenda en vivo|partidos hoy)$/i.test(n) ||
+        (/\b(partidos?|juegos?|encuentros?|ligas?)\b/.test(n) && /\b(hoy|ahora|vivo|jugando|hay|cuales|disponibles|ver|dime|muestra|lista)\b/.test(n)) ||
+        /^(que hay|cuales hay|cuales estan|que estan jugando)\b/.test(n)
+    );
+
+    if (pideListaEnVivo) {
         const texto = await formatearListaEnVivo();
         return { tipo: 'lista_en_vivo', texto, analisis: null };
     }
 
+    const esPreguntaRazonamiento = /\b(por que|porque|pq|explica|razona)\b/.test(n);
     const pideRadarDirecto = /^\/radar\b/i.test(t) ||
-        /\b(radar|mejores jugadas en vivo|oportunidades en vivo|partidos para apostar ahora)\b/.test(n);
+        (!tieneCruceExplicito && !esPreguntaRazonamiento && /\b(radar|mejores jugadas|oportunidades en vivo|partidos para apostar|algo bueno|que ves bueno|que me recomiendas|que recomiendas|que apuesto|que jugar)\b/.test(n));
 
     if (pideRadarDirecto) {
         const radar = await escanearRadarEnVivo(10);
@@ -1356,13 +1373,18 @@ async function resolverConsultaEnVivo(textoUsuario) {
 
     const busq = await buscarPartidoEnVivoGlobal(t);
     if (!busq.encontrado) {
-        const esRecomendacionGeneral = /\b(recomiend|sugier|dime una jugada|que apuesto|que apostar|que jugar|apuesta|ticket|jugada)\b/.test(n) &&
-            !/\bvs\b|\bcontra\b/.test(n);
-        if (esRecomendacionGeneral) {
-            const radar = await escanearRadarEnVivo(10);
-            return { tipo: 'radar', texto: radar.texto, analisis: radar.oportunidades[0] || null };
+        if (esPreguntaConversacionalSinEquipo(n)) {
+            const vivos = await obtenerPartidosGlobal({ soloEnVivo: true }).catch(() => []);
+            const texto = CONOCIMIENTO
+                ? await CONOCIMIENTO.responderConversacionHumana(t, { vivos })
+                : await formatearListaEnVivo();
+            return { tipo: 'conversacion', texto, analisis: null };
         }
-        return { tipo: 'no_encontrado', texto: `⚠️ ${busq.motivo}`, analisis: null };
+        return {
+            tipo: 'no_encontrado',
+            texto: `No veo ningún partido en vivo ahora mismo para "${t}" en ESPN. Si quieres pregúntame qué partidos hay en vivo ahorita.`,
+            analisis: null
+        };
     }
 
     if (!busq.esEnVivo) {
@@ -1398,5 +1420,6 @@ module.exports = {
     escanearRadarEnVivo,
     resolverCuotaRealParaMercado,
     formatearListaEnVivo,
+    esPreguntaConversacionalSinEquipo,
     resolverConsultaEnVivo
 };

@@ -154,6 +154,9 @@ test('coincideNombre empareja alias, abreviaciones y typos sin ReferenceError', 
     assert.equal(VIVO.coincideNombre('Mozambique', 'Mozambique'), true);
     assert.equal(VIVO.coincideNombre('Real Madrd', 'Real Madrid'), true);
     assert.equal(VIVO.coincideNombre('Arsenal', 'Chelsea'), false);
+    assert.equal(VIVO.esPreguntaConversacionalSinEquipo(VIVO.norm('que partido hay hoy en vivo')), true);
+    assert.equal(VIVO.esPreguntaConversacionalSinEquipo(VIVO.norm('por que dices eso?')), true);
+    assert.equal(VIVO.esPreguntaConversacionalSinEquipo(VIVO.norm('barca vs madrid')), false);
 });
 
 test('procesarConsulta bloquea próximos partidos y responde /start y /aprendizaje sin tickets ni montos', async () => {

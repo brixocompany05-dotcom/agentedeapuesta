@@ -131,6 +131,18 @@ const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|partidos|proximos|proximos par
  */
 async function responderEnVivo(texto) {
     const r = await VIVO.resolverConsultaEnVivo(texto);
+    if (!process.env.NODE_TEST_CONTEXT && process.env.FIREBASE_SYNC_DISABLE !== '1') {
+        try {
+            const info = r?.analisis?.info;
+            const partido = info ? `${info.local?.nombre || ''} vs ${info.visitante?.nombre || ''}` : null;
+            require('./base_datos_quant').registrarInteraccion({
+                pregunta: texto,
+                partido,
+                respuesta: r.texto,
+                motor: 'VivoGlobal + Nemotron'
+            });
+        } catch (e) {}
+    }
     return r.texto;
 }
 
