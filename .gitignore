@@ -1,0 +1,39 @@
+node_modules/
+centinela.log
+daemon_eventos.log
+backtest/datos/
+.DS_Store
+*.tmp
+
+# Secretos y datos sensibles (nunca versionar)
+.env
+*.env
+nvidia_config.json
+gemini_config.json
+telegram_config.json
+meta_config.json
+llm_config.json
+ia/consumo_tokens.json
+
+# Estado local del agente / datos personales
+bankroll.json
+historial_conversaciones.json
+memoria_aprendizaje.json
+ratings.json
+ratings_procesados.json
+lineups_history.json
+base_datos_quant.sqlite
+ticket_borrador.json
+ultima_oportunidad.json
+alertas_historial.json
+alertas_en_vivo.json
+
+# Credenciales locales de Firebase Admin SDK (nunca versionar)
+*service-account*.json
+*adminsdk*.json
+firebase-service-account.json
+firebase_config.json
+.firebase/
+*.sqlite*
+ia/conocimiento_vivo.json
+ia/modelo_vivo_aprendido.json

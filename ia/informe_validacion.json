@@ -1,0 +1,68 @@
+{
+  "generadoEn": "2026-11-09T23:27:47.936Z",
+  "config": {
+    "ventana": 16,
+    "halflifeDias": 730,
+    "l2DC": 0.02,
+    "iteracionesDC": 260,
+    "lrML": 0.15,
+    "epocasML": 400,
+    "l2ML": 0.0005,
+    "pesoCuantico": 0,
+    "umbralEV": 0.03,
+    "temporadasSeleccion": [
+      "2122",
+      "2223",
+      "2324"
+    ],
+    "temporadasHoldout": [
+      "2425",
+      "2526",
+      "2627"
+    ],
+    "capacidadCuantica": true
+  },
+  "metricas": {
+    "nombre": "HOLDOUT",
+    "n": 3910,
+    "nConCierre": 2623,
+    "logLossModelo": 0.9655395334786042,
+    "logLossPinnacle": 0.9632189448189763,
+    "brierModelo": 0.5743331219976906,
+    "brierPinnacle": 0.5726256473344741,
+    "logLossApertura": 0.9712108017094401,
+    "apuestas": 1470,
+    "aciertoPct": 37.28,
+    "yieldPct": -5.341,
+    "yieldIC95": [
+      -12.51,
+      1.829
+    ],
+    "gananciaUnidades": -78.51,
+    "detalleFolds": [
+      {
+        "temp": "2425",
+        "n": 1740,
+        "logLossModelo": 0.9663945440513166,
+        "logLossPinnacle": 0.9621726874953295,
+        "yieldPct": -2.352
+      },
+      {
+        "temp": "2526",
+        "n": 1737,
+        "logLossModelo": 0.9638546881824341,
+        "logLossPinnacle": 0.9652806523423555,
+        "yieldPct": -4.762
+      },
+      {
+        "temp": "2627",
+        "n": 433,
+        "logLossModelo": null,
+        "logLossPinnacle": null,
+        "yieldPct": -20.057
+      }
+    ],
+    "logLossDixonColes": 0.9990011695401192
+  },
+  "descripcionCuantica": "Modelo de probabilidad CUÁNTICO-INSPIRADO (mecánica cuántica como ÁLGEBRA LINEAL).\nMatriz de DENSIDAD rho (6x6, hermítica, PSD, traza 1) sobre\nH = H_resultado(3: |L>,|E>,|V>) ⊗ H_totales(2: |Over2.5>,|Under2.5>).\nPOVM en BASE ROTADA U(ángulos) => INTERFERENCIA controlada por coherencias.\nActualización de LÜDERS / KRAUS con evidencia en vivo (operador de efecto K).\n\nHONESTIDAD CRÍTICA:\n - Se EJECUTA EN CPU con números complejos en punto flotante.\n - NO hay qubits, NO hay QPU, NO es computación cuántica en hardware.\n - Las COHERENCIAS (off-diagonal), las FASES DE ESTADO y los ÁNGULOS de\n   la POVM se ESTIMAN de datos históricos por máxima verosimilitud (MLE);\n   NO se fijan a mano ni son \"porcentajes de confianza\" inventados.\n - Salidas = PROBABILIDADES de medir1X2 / medirTotales, falsables y auditables\n   (gananciaInfo = KL antes/después de asimilar evidencia)."
+}

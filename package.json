@@ -1,0 +1,37 @@
+{
+  "name": "agente-deportivo-quant",
+  "version": "3.0.0",
+  "description": "Motor de predicción deportiva con parámetros estimados por MLE, validación walk-forward y capa cuántico-inspirada. Sin dependencias externas.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "entrenar": "node ia/entrenar.js",
+    "test": "node ia/entrenar.js",
+    "validar": "node ia/validar.js",
+    "analizar": "node ia/analisis_calibracion.js",
+    "promover": "node ia/promover.js",
+    "estado": "node ia/estado.js",
+    "llm": "node ia/test_llm.js",
+    "llm:probar": "node ia/test_llm.js --probar",
+    "odds": "node ia/test_odds.js",
+    "prediccion": "node ia/mercados.js",
+    "firebase:subir": "node ia/subir_firebase.js"
+  },
+  "keywords": [
+    "sports",
+    "analytics",
+    "football",
+    "quant",
+    "dixon-coles",
+    "walk-forward",
+    "density-matrix"
+  ],
+  "author": "Brixo",
+  "license": "ISC",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "firebase-admin": "^14.5.1"
+  }
+}

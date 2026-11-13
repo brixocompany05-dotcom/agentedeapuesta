@@ -1,0 +1,72 @@
+{
+  "evaluadoEn": "2026-11-10T01:06:36.677Z",
+  "benchmark": {
+    "logLossPinnacleCierre": 0.9691,
+    "nMinimo": 3000,
+    "yieldIC95Minimo": 0,
+    "margenMejoraMinimo": 0
+  },
+  "informeGeneradoEn": "2026-11-09T23:27:47.936Z",
+  "metricas": {
+    "n": 3910,
+    "logLossDixonColes": 0.9990011695401192,
+    "logLossModelo": 0.9655395334786042,
+    "logLossPinnacle": 0.9632189448189763,
+    "logLossApertura": 0.9712108017094401,
+    "brierModelo": 0.5743331219976906,
+    "brierPinnacle": 0.5726256473344741,
+    "apuestas": 1470,
+    "aciertoPct": 37.28,
+    "yieldPct": -5.341,
+    "yieldIC95": [
+      -12.51,
+      1.829
+    ]
+  },
+  "reglas": [
+    {
+      "nombre": "n >= minimo",
+      "valor": 3910,
+      "ok": true,
+      "esperado": ">= 3000"
+    },
+    {
+      "nombre": "log-loss modelo < Pinnacle cierre",
+      "valor": 0.9655395334786042,
+      "ok": false,
+      "esperado": "< 0.9632"
+    },
+    {
+      "nombre": "IC95(yield) no negativo",
+      "valor": -12.51,
+      "ok": false,
+      "esperado": ">= 0%"
+    }
+  ],
+  "pasado": false,
+  "motivo": "log-loss modelo < Pinnacle cierre | IC95(yield) no negativo",
+  "activosAprobados": false,
+  "detalleFolds": [
+    {
+      "temp": "2425",
+      "n": 1740,
+      "logLossModelo": 0.9663945440513166,
+      "logLossPinnacle": 0.9621726874953295,
+      "yieldPct": -2.352
+    },
+    {
+      "temp": "2526",
+      "n": 1737,
+      "logLossModelo": 0.9638546881824341,
+      "logLossPinnacle": 0.9652806523423555,
+      "yieldPct": -4.762
+    },
+    {
+      "temp": "2627",
+      "n": 433,
+      "logLossModelo": null,
+      "logLossPinnacle": null,
+      "yieldPct": -20.057
+    }
+  ]
+}

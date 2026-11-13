@@ -1,0 +1,153 @@
+rules_version = '2';
+
+// ===============================================================
+// AgenteDeportivo - Cloud Firestore Security Rules
+// Project: agentedeapuesta | Database: (default) | Location: us-east1
+// ===============================================================
+//
+// Security Posture: SERVER-ONLY ADMIN SDK LOCKDOWN (Default Deny All)
+//
+// - There are currently NO client web/mobile apps registered in this project.
+// - All reads and writes from AgenteDeportivo run server-side in Node.js via
+//   the Firebase Admin SDK, which authenticates with privileged service account
+//   credentials and bypasses Firestore Security Rules.
+// - The project owner inspects synced data directly in the Firebase Console
+//   (governed by Google Cloud IAM, also bypassing client Security Rules).
+// - Every client SDK operation (get, list, create, update, delete) is
+//   explicitly denied (`if false;`) across all collections and nested paths so
+//   no unauthenticated or unauthorized client access is exposed.
+//
+// ===============================================================
+// Assumed Data Model (Synced from SQLite / JSON by Admin SDK)
+// ===============================================================
+//
+// Collection: observaciones_vivo
+// Document ID: {obsId} (string)
+// Fields:
+//   - id: string (required) - Observation ID
+//   - partido_id: string (required) - Match ID
+//   - liga_id: string (optional) - League ID
+//   - liga_nombre: string (optional) - League display name
+//   - local: string (optional) - Home team name
+//   - visita: string (optional) - Away team name
+//   - fecha: string (optional) - ISO/match date string
+//   - minuto: int (optional) - Match minute
+//   - goles_l, goles_v: int (optional) - Live score
+//   - sot_l, sot_v, shots_l, shots_v, cor_l, cor_v: int (optional) - Match stats
+//   - pos_l, pos_v: number (optional) - Possession percentages
+//   - saves_l, saves_v, rojas_l, rojas_v: int (optional) - Saves & red cards
+//   - delta_min, delta_sot_l, delta_sot_v, delta_shots_l, delta_shots_v,
+//     delta_cor_l, delta_cor_v: int (optional) - Window deltas
+//   - lambda_base_l, lambda_base_v, lambda_vivo_l, lambda_vivo_v: number (optional)
+//   - jugada_clave, jugada_mercado: string (optional)
+//   - cerrado: int (optional) - 0 open, 1 settled
+//   - final_l, final_v, goles_restantes_l, goles_restantes_v: int (optional)
+//   - primer_gol_despues: string (optional)
+//   - acierto_jugada: int (optional)
+//
+// Collection: predicciones_ia
+// Document ID: {predId} (string)
+// Fields:
+//   - id: string (required) - Prediction ID
+//   - partido_id, liga, div, fecha, local, visitante: string (optional)
+//   - prob_local, prob_empate, prob_visita: number (optional)
+//   - prob_dc_local, prob_dc_empate, prob_dc_visita: number (optional)
+//   - prob_ml_local, prob_ml_empate, prob_ml_visita: number (optional)
+//   - prob_q_local, prob_q_empate, prob_q_visita: number (optional)
+//   - joint6_json, cuotas_json, metadata_json: string (optional)
+//   - mercado, motivo, marcador_final, fecha_analisis, fecha_resultado: string (optional)
+//   - cuota, log_loss, log_loss_vivo: number (optional)
+//   - aprobado, y_real, acierto, minuto, acierto_vivo, precio_cambio,
+//     precios_reales: int (optional)
+//
+// Collection: calibracion_algoritmo
+// Document ID: {ligaId} (string)
+// Fields:
+//   - liga_id: string (required) - League identifier
+//   - nombre_liga: string (optional) - League name
+//   - total_partidos, aciertos: int (optional)
+//   - tasa_acierto, factor_local, promedio_goles, rho, log_loss_medio: number (optional)
+//   - ultima_actualizacion, ultima_reestimacion: string (optional)
+//
+// Collection: eventos_aprendizaje
+// Document ID: {eventoId} (string/numeric ID)
+// Fields:
+//   - id: int (optional) - Event ID
+//   - fecha, tipo, liga, payload: string (optional)
+//
+// Collection: partidos_monitoreados
+// Document ID: {partidoId} (string)
+// Fields:
+//   - id: string (required) - Match ID
+//   - liga, local, visitante, fecha, estado, marcador: string (optional)
+//   - prob_local, prob_empate, prob_visita: number (optional)
+//   - jugada_recomendada, fecha_analisis: string (optional)
+//   - cuota, acierto_esperado: number (optional)
+//
+// Collection: conversaciones
+// Document ID: {convId} (string/numeric ID) - PRIVATE / SENSITIVE USER LOGS
+// Fields:
+//   - id: int (optional)
+//   - fecha, pregunta, partido, respuesta, motor: string (optional)
+//
+// Collection: memoria_usuario
+// Document ID: {clave} (string) - PRIVATE / SENSITIVE USER PREFERENCES
+// Fields:
+//   - clave: string (required) - Preference/profile key
+//   - valor: string (optional) - Serialized value
+//   - actualizado_el: string (optional) - ISO timestamp string
+//
+// Collection: sistema
+// Document ID: conocimiento_vivo | ratings | parametros_candidato | sync_meta
+// Fields:
+//   - Varied system state maps/metrics synced from local JSON state files
+//     (e.g., version, actualizadoEn, totalSnapshots, pesosAprendidos,
+//     leccionesTacticas, team ratings, candidate model parameters, sync metadata).
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Server-only Admin SDK access: deny all client SDK reads and writes.
+    match /observaciones_vivo/{obsId} {
+      allow read, write: if false;
+    }
+
+    match /predicciones_ia/{predId} {
+      allow read, write: if false;
+    }
+
+    match /calibracion_algoritmo/{ligaId} {
+      allow read, write: if false;
+    }
+
+    match /eventos_aprendizaje/{eventoId} {
+      allow read, write: if false;
+    }
+
+    match /partidos_monitoreados/{partidoId} {
+      allow read, write: if false;
+    }
+
+    // Contains user conversation history: strictly locked down from all client access.
+    match /conversaciones/{convId} {
+      allow read, write: if false;
+    }
+
+    // Contains user profile/preferences: strictly locked down from all client access.
+    match /memoria_usuario/{clave} {
+      allow read, write: if false;
+    }
+
+    // Internal system documents (conocimiento_vivo, ratings, parametros_candidato, sync_meta).
+    match /sistema/{docId} {
+      allow read, write: if false;
+    }
+
+    // Default deny catch-all for any unlisted collections or nested subcollections.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

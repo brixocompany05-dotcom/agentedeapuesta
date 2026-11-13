@@ -1,0 +1,3189 @@
+{
+  "partidosTotales": 12911,
+  "partidosEvaluados": 9474,
+  "precisionLogLoss1X2": {
+    "mercadoB365": 0.9734,
+    "pinnacleCierre": 0.9691,
+    "A) Agente actual": 1.0108,
+    "B) Mejorado (goles)": 0.9915,
+    "C) Mejorado (goles + tiros al arco)": 0.9882,
+    "D) Modelo Avanzado (ratings + Dixon-Coles)": 1.0437
+  },
+  "lineaBase_SiempreFavorito_Bet365": {
+    "apuestas": 9474,
+    "aciertoPct": 53.8,
+    "reembolsos": 0,
+    "gananciaUnidades": -277.6,
+    "yieldPct": -2.93,
+    "ic95Pct": [
+      -4.8,
+      -1
+    ],
+    "porTemporada": {
+      "2021": {
+        "apuestas": 1573,
+        "yieldPct": -5.3
+      },
+      "2122": {
+        "apuestas": 1577,
+        "yieldPct": -5.9
+      },
+      "2223": {
+        "apuestas": 1580,
+        "yieldPct": 0.5
+      },
+      "2324": {
+        "apuestas": 1510,
+        "yieldPct": -0.4
+      },
+      "2425": {
+        "apuestas": 1512,
+        "yieldPct": -5.5
+      },
+      "2526": {
+        "apuestas": 1511,
+        "yieldPct": -2.6
+      },
+      "2627": {
+        "apuestas": 211,
+        "yieldPct": 9.5
+      }
+    },
+    "porMercado": {
+      "Local 1X2": {
+        "apuestas": 6131,
+        "yieldPct": -4.1
+      },
+      "Visita 1X2": {
+        "apuestas": 3336,
+        "yieldPct": -0.7
+      },
+      "Empate 1X2": {
+        "apuestas": 7,
+        "yieldPct": 5
+      }
+    }
+  },
+  "estrategias": {
+    "A) Agente actual": {
+      "Bet365": {
+        "Valor EV>=3%": {
+          "apuestas": 8954,
+          "aciertoPct": 31.8,
+          "reembolsos": 233,
+          "gananciaUnidades": -955.7,
+          "yieldPct": -10.67,
+          "ic95Pct": [
+            -13.6,
+            -7.8
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1507,
+              "yieldPct": -10.2
+            },
+            "2122": {
+              "apuestas": 1504,
+              "yieldPct": -7.9
+            },
+            "2223": {
+              "apuestas": 1473,
+              "yieldPct": -10.6
+            },
+            "2324": {
+              "apuestas": 1423,
+              "yieldPct": -17
+            },
+            "2425": {
+              "apuestas": 1456,
+              "yieldPct": -7
+            },
+            "2526": {
+              "apuestas": 1400,
+              "yieldPct": -10
+            },
+            "2627": {
+              "apuestas": 191,
+              "yieldPct": -22.5
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 295,
+              "yieldPct": -4.1
+            },
+            "Visita 1X2": {
+              "apuestas": 2129,
+              "yieldPct": -13
+            },
+            "Más 2.5": {
+              "apuestas": 2741,
+              "yieldPct": -8.2
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 351,
+              "yieldPct": -16.8
+            },
+            "Visita DNB": {
+              "apuestas": 686,
+              "yieldPct": -6.5
+            },
+            "Empate 1X2": {
+              "apuestas": 90,
+              "yieldPct": -2.9
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1195,
+              "yieldPct": -10.7
+            },
+            "Local 1X2": {
+              "apuestas": 1177,
+              "yieldPct": -13.1
+            },
+            "Local DNB": {
+              "apuestas": 290,
+              "yieldPct": -18.2
+            }
+          }
+        },
+        "Valor EV>=5%": {
+          "apuestas": 8677,
+          "aciertoPct": 31.5,
+          "reembolsos": 230,
+          "gananciaUnidades": -937.9,
+          "yieldPct": -10.81,
+          "ic95Pct": [
+            -13.8,
+            -7.9
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1466,
+              "yieldPct": -9.7
+            },
+            "2122": {
+              "apuestas": 1463,
+              "yieldPct": -8
+            },
+            "2223": {
+              "apuestas": 1430,
+              "yieldPct": -9.6
+            },
+            "2324": {
+              "apuestas": 1381,
+              "yieldPct": -17.3
+            },
+            "2425": {
+              "apuestas": 1408,
+              "yieldPct": -7.5
+            },
+            "2526": {
+              "apuestas": 1348,
+              "yieldPct": -10.8
+            },
+            "2627": {
+              "apuestas": 181,
+              "yieldPct": -28.9
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 265,
+              "yieldPct": -5.5
+            },
+            "Visita 1X2": {
+              "apuestas": 2077,
+              "yieldPct": -12.6
+            },
+            "Más 2.5": {
+              "apuestas": 2622,
+              "yieldPct": -8.8
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 350,
+              "yieldPct": -17.5
+            },
+            "Visita DNB": {
+              "apuestas": 681,
+              "yieldPct": -6.7
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1194,
+              "yieldPct": -10.7
+            },
+            "Local 1X2": {
+              "apuestas": 1139,
+              "yieldPct": -12.6
+            },
+            "Empate 1X2": {
+              "apuestas": 62,
+              "yieldPct": 3.7
+            },
+            "Local DNB": {
+              "apuestas": 287,
+              "yieldPct": -19.1
+            }
+          }
+        },
+        "Valor EV>=10%": {
+          "apuestas": 7833,
+          "aciertoPct": 30.8,
+          "reembolsos": 222,
+          "gananciaUnidades": -819.7,
+          "yieldPct": -10.46,
+          "ic95Pct": [
+            -13.6,
+            -7.3
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1340,
+              "yieldPct": -9.5
+            },
+            "2122": {
+              "apuestas": 1328,
+              "yieldPct": -8.4
+            },
+            "2223": {
+              "apuestas": 1296,
+              "yieldPct": -8.8
+            },
+            "2324": {
+              "apuestas": 1229,
+              "yieldPct": -18.1
+            },
+            "2425": {
+              "apuestas": 1293,
+              "yieldPct": -7.5
+            },
+            "2526": {
+              "apuestas": 1183,
+              "yieldPct": -8.3
+            },
+            "2627": {
+              "apuestas": 164,
+              "yieldPct": -29.6
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 211,
+              "yieldPct": 1.6
+            },
+            "Visita 1X2": {
+              "apuestas": 1906,
+              "yieldPct": -12.7
+            },
+            "Más 2.5": {
+              "apuestas": 2222,
+              "yieldPct": -9.1
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 341,
+              "yieldPct": -16.2
+            },
+            "Visita DNB": {
+              "apuestas": 662,
+              "yieldPct": -5.8
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1179,
+              "yieldPct": -10.5
+            },
+            "Local 1X2": {
+              "apuestas": 1006,
+              "yieldPct": -11.2
+            },
+            "Empate 1X2": {
+              "apuestas": 34,
+              "yieldPct": -5.6
+            },
+            "Local DNB": {
+              "apuestas": 272,
+              "yieldPct": -17.6
+            }
+          }
+        },
+        "Regla \"segura\" del agente": {
+          "apuestas": 5903,
+          "aciertoPct": 50.8,
+          "reembolsos": 136,
+          "gananciaUnidades": -483.3,
+          "yieldPct": -8.19,
+          "ic95Pct": [
+            -10.5,
+            -5.9
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 963,
+              "yieldPct": -11
+            },
+            "2122": {
+              "apuestas": 1035,
+              "yieldPct": -7.6
+            },
+            "2223": {
+              "apuestas": 982,
+              "yieldPct": -7.7
+            },
+            "2324": {
+              "apuestas": 939,
+              "yieldPct": -3.8
+            },
+            "2425": {
+              "apuestas": 939,
+              "yieldPct": -7.1
+            },
+            "2526": {
+              "apuestas": 897,
+              "yieldPct": -11.8
+            },
+            "2627": {
+              "apuestas": 148,
+              "yieldPct": -9.9
+            }
+          },
+          "porMercado": {
+            "Más 2.5": {
+              "apuestas": 3437,
+              "yieldPct": -7
+            },
+            "Menos 2.5": {
+              "apuestas": 132,
+              "yieldPct": -22.4
+            },
+            "Visita 1X2": {
+              "apuestas": 43,
+              "yieldPct": -15.2
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1206,
+              "yieldPct": -7.4
+            },
+            "Visita DNB": {
+              "apuestas": 296,
+              "yieldPct": -12.6
+            },
+            "Local DNB": {
+              "apuestas": 172,
+              "yieldPct": -11.7
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 582,
+              "yieldPct": -9.6
+            },
+            "Local 1X2": {
+              "apuestas": 35,
+              "yieldPct": -13.5
+            }
+          }
+        },
+        "Más probable (>=65%) sin mirar cuota": {
+          "apuestas": 7553,
+          "aciertoPct": 71,
+          "reembolsos": 107,
+          "gananciaUnidades": -342.4,
+          "yieldPct": -4.53,
+          "ic95Pct": [
+            -5.9,
+            -3.1
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1208,
+              "yieldPct": -3.5
+            },
+            "2122": {
+              "apuestas": 1218,
+              "yieldPct": -5.7
+            },
+            "2223": {
+              "apuestas": 1289,
+              "yieldPct": -3.9
+            },
+            "2324": {
+              "apuestas": 1262,
+              "yieldPct": -2.3
+            },
+            "2425": {
+              "apuestas": 1196,
+              "yieldPct": -6.2
+            },
+            "2526": {
+              "apuestas": 1189,
+              "yieldPct": -6
+            },
+            "2627": {
+              "apuestas": 191,
+              "yieldPct": -2.3
+            }
+          },
+          "porMercado": {
+            "Local o Empate (1X)": {
+              "apuestas": 2892,
+              "yieldPct": -5.1
+            },
+            "Más 2.5": {
+              "apuestas": 1532,
+              "yieldPct": -5.6
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 2497,
+              "yieldPct": -3.2
+            },
+            "Local DNB": {
+              "apuestas": 341,
+              "yieldPct": -4.3
+            },
+            "Menos 2.5": {
+              "apuestas": 8,
+              "yieldPct": -26.2
+            },
+            "Visita DNB": {
+              "apuestas": 159,
+              "yieldPct": -0.9
+            },
+            "Local 1X2": {
+              "apuestas": 101,
+              "yieldPct": -12.6
+            },
+            "Visita 1X2": {
+              "apuestas": 23,
+              "yieldPct": 12.3
+            }
+          }
+        }
+      },
+      "Mejor cuota del mercado": {
+        "Valor EV>=3%": {
+          "apuestas": 9277,
+          "aciertoPct": 32.4,
+          "reembolsos": 265,
+          "gananciaUnidades": -570.5,
+          "yieldPct": -6.15,
+          "ic95Pct": [
+            -9.1,
+            -3.2
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1555,
+              "yieldPct": -7.5
+            },
+            "2122": {
+              "apuestas": 1557,
+              "yieldPct": -3.7
+            },
+            "2223": {
+              "apuestas": 1559,
+              "yieldPct": -3.5
+            },
+            "2324": {
+              "apuestas": 1487,
+              "yieldPct": -12.1
+            },
+            "2425": {
+              "apuestas": 1492,
+              "yieldPct": -0.9
+            },
+            "2526": {
+              "apuestas": 1435,
+              "yieldPct": -7.5
+            },
+            "2627": {
+              "apuestas": 192,
+              "yieldPct": -20.5
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 366,
+              "yieldPct": 1
+            },
+            "Visita 1X2": {
+              "apuestas": 2118,
+              "yieldPct": -8.9
+            },
+            "Más 2.5": {
+              "apuestas": 2662,
+              "yieldPct": -5.2
+            },
+            "Visita DNB": {
+              "apuestas": 709,
+              "yieldPct": 4.6
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 443,
+              "yieldPct": -13
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1347,
+              "yieldPct": -5.3
+            },
+            "Empate 1X2": {
+              "apuestas": 125,
+              "yieldPct": -8.4
+            },
+            "Local 1X2": {
+              "apuestas": 1179,
+              "yieldPct": -10.9
+            },
+            "Local DNB": {
+              "apuestas": 328,
+              "yieldPct": -3.7
+            }
+          }
+        },
+        "Valor EV>=5%": {
+          "apuestas": 9106,
+          "aciertoPct": 32.2,
+          "reembolsos": 265,
+          "gananciaUnidades": -586.4,
+          "yieldPct": -6.44,
+          "ic95Pct": [
+            -9.4,
+            -3.5
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1543,
+              "yieldPct": -7.4
+            },
+            "2122": {
+              "apuestas": 1542,
+              "yieldPct": -3.7
+            },
+            "2223": {
+              "apuestas": 1529,
+              "yieldPct": -3.2
+            },
+            "2324": {
+              "apuestas": 1449,
+              "yieldPct": -12.6
+            },
+            "2425": {
+              "apuestas": 1464,
+              "yieldPct": -0.8
+            },
+            "2526": {
+              "apuestas": 1393,
+              "yieldPct": -8.8
+            },
+            "2627": {
+              "apuestas": 186,
+              "yieldPct": -25.7
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 342,
+              "yieldPct": -1.9
+            },
+            "Visita 1X2": {
+              "apuestas": 2088,
+              "yieldPct": -9.7
+            },
+            "Más 2.5": {
+              "apuestas": 2604,
+              "yieldPct": -5.4
+            },
+            "Visita DNB": {
+              "apuestas": 708,
+              "yieldPct": 4.7
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 442,
+              "yieldPct": -12.8
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1346,
+              "yieldPct": -5.2
+            },
+            "Empate 1X2": {
+              "apuestas": 99,
+              "yieldPct": -7.7
+            },
+            "Local 1X2": {
+              "apuestas": 1149,
+              "yieldPct": -10.7
+            },
+            "Local DNB": {
+              "apuestas": 328,
+              "yieldPct": -3.7
+            }
+          }
+        },
+        "Valor EV>=10%": {
+          "apuestas": 8469,
+          "aciertoPct": 31.9,
+          "reembolsos": 260,
+          "gananciaUnidades": -497.7,
+          "yieldPct": -5.88,
+          "ic95Pct": [
+            -9,
+            -2.8
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1464,
+              "yieldPct": -6.3
+            },
+            "2122": {
+              "apuestas": 1451,
+              "yieldPct": -3.9
+            },
+            "2223": {
+              "apuestas": 1415,
+              "yieldPct": -3.8
+            },
+            "2324": {
+              "apuestas": 1354,
+              "yieldPct": -12.8
+            },
+            "2425": {
+              "apuestas": 1367,
+              "yieldPct": 0.4
+            },
+            "2526": {
+              "apuestas": 1248,
+              "yieldPct": -6.5
+            },
+            "2627": {
+              "apuestas": 170,
+              "yieldPct": -26.3
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 285,
+              "yieldPct": -2.7
+            },
+            "Visita 1X2": {
+              "apuestas": 1954,
+              "yieldPct": -8.4
+            },
+            "Más 2.5": {
+              "apuestas": 2355,
+              "yieldPct": -6.1
+            },
+            "Visita DNB": {
+              "apuestas": 696,
+              "yieldPct": 4.7
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 438,
+              "yieldPct": -12
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1339,
+              "yieldPct": -4.8
+            },
+            "Empate 1X2": {
+              "apuestas": 35,
+              "yieldPct": 11.2
+            },
+            "Local 1X2": {
+              "apuestas": 1048,
+              "yieldPct": -9
+            },
+            "Local DNB": {
+              "apuestas": 319,
+              "yieldPct": -2.7
+            }
+          }
+        },
+        "Regla \"segura\" del agente": {
+          "apuestas": 6858,
+          "aciertoPct": 52.2,
+          "reembolsos": 151,
+          "gananciaUnidades": -316.6,
+          "yieldPct": -4.62,
+          "ic95Pct": [
+            -6.8,
+            -2.4
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1162,
+              "yieldPct": -6.2
+            },
+            "2122": {
+              "apuestas": 1216,
+              "yieldPct": -4.5
+            },
+            "2223": {
+              "apuestas": 1158,
+              "yieldPct": -4.2
+            },
+            "2324": {
+              "apuestas": 1125,
+              "yieldPct": 2.3
+            },
+            "2425": {
+              "apuestas": 1065,
+              "yieldPct": -5.1
+            },
+            "2526": {
+              "apuestas": 977,
+              "yieldPct": -9.6
+            },
+            "2627": {
+              "apuestas": 155,
+              "yieldPct": -12.4
+            }
+          },
+          "porMercado": {
+            "Más 2.5": {
+              "apuestas": 3650,
+              "yieldPct": -4.4
+            },
+            "Menos 2.5": {
+              "apuestas": 138,
+              "yieldPct": -18.2
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1564,
+              "yieldPct": -1.5
+            },
+            "Visita 1X2": {
+              "apuestas": 47,
+              "yieldPct": -5.1
+            },
+            "Visita DNB": {
+              "apuestas": 344,
+              "yieldPct": -11.7
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 849,
+              "yieldPct": -3.7
+            },
+            "Local DNB": {
+              "apuestas": 223,
+              "yieldPct": -12.1
+            },
+            "Local 1X2": {
+              "apuestas": 43,
+              "yieldPct": -19.7
+            }
+          }
+        },
+        "Más probable (>=65%) sin mirar cuota": {
+          "apuestas": 8262,
+          "aciertoPct": 73.3,
+          "reembolsos": 95,
+          "gananciaUnidades": -13.5,
+          "yieldPct": -0.16,
+          "ic95Pct": [
+            -1.5,
+            1.2
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1369,
+              "yieldPct": 2.2
+            },
+            "2122": {
+              "apuestas": 1373,
+              "yieldPct": -0.1
+            },
+            "2223": {
+              "apuestas": 1396,
+              "yieldPct": -0.1
+            },
+            "2324": {
+              "apuestas": 1370,
+              "yieldPct": 2.4
+            },
+            "2425": {
+              "apuestas": 1303,
+              "yieldPct": -2.4
+            },
+            "2526": {
+              "apuestas": 1259,
+              "yieldPct": -3.6
+            },
+            "2627": {
+              "apuestas": 192,
+              "yieldPct": 0.9
+            }
+          },
+          "porMercado": {
+            "Local o Empate (1X)": {
+              "apuestas": 3551,
+              "yieldPct": -0.5
+            },
+            "Más 2.5": {
+              "apuestas": 1294,
+              "yieldPct": -2.2
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 2802,
+              "yieldPct": 1.5
+            },
+            "Menos 2.5": {
+              "apuestas": 5,
+              "yieldPct": -8.8
+            },
+            "Visita DNB": {
+              "apuestas": 114,
+              "yieldPct": -4.2
+            },
+            "Local DNB": {
+              "apuestas": 360,
+              "yieldPct": 0.3
+            },
+            "Local 1X2": {
+              "apuestas": 116,
+              "yieldPct": -7.6
+            },
+            "Visita 1X2": {
+              "apuestas": 20,
+              "yieldPct": 17.2
+            }
+          }
+        }
+      }
+    },
+    "B) Mejorado (goles)": {
+      "Bet365": {
+        "Valor EV>=3%": {
+          "apuestas": 7868,
+          "aciertoPct": 38.1,
+          "reembolsos": 80,
+          "gananciaUnidades": -702.3,
+          "yieldPct": -8.93,
+          "ic95Pct": [
+            -11.7,
+            -6.1
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1312,
+              "yieldPct": -8.6
+            },
+            "2122": {
+              "apuestas": 1339,
+              "yieldPct": -8
+            },
+            "2223": {
+              "apuestas": 1307,
+              "yieldPct": -4.2
+            },
+            "2324": {
+              "apuestas": 1238,
+              "yieldPct": -13.9
+            },
+            "2425": {
+              "apuestas": 1250,
+              "yieldPct": -9.1
+            },
+            "2526": {
+              "apuestas": 1243,
+              "yieldPct": -8.8
+            },
+            "2627": {
+              "apuestas": 179,
+              "yieldPct": -17.9
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 1755,
+              "yieldPct": -7.6
+            },
+            "Más 2.5": {
+              "apuestas": 1442,
+              "yieldPct": -7.4
+            },
+            "Local 1X2": {
+              "apuestas": 1412,
+              "yieldPct": -11.9
+            },
+            "Empate 1X2": {
+              "apuestas": 669,
+              "yieldPct": -2.3
+            },
+            "Visita 1X2": {
+              "apuestas": 1695,
+              "yieldPct": -8.4
+            },
+            "Local DNB": {
+              "apuestas": 97,
+              "yieldPct": -34.2
+            },
+            "Visita DNB": {
+              "apuestas": 232,
+              "yieldPct": 2.1
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 426,
+              "yieldPct": -15.9
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 140,
+              "yieldPct": -28.3
+            }
+          }
+        },
+        "Valor EV>=5%": {
+          "apuestas": 7101,
+          "aciertoPct": 37.4,
+          "reembolsos": 78,
+          "gananciaUnidades": -660.7,
+          "yieldPct": -9.3,
+          "ic95Pct": [
+            -12.3,
+            -6.3
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1168,
+              "yieldPct": -9.7
+            },
+            "2122": {
+              "apuestas": 1222,
+              "yieldPct": -8.4
+            },
+            "2223": {
+              "apuestas": 1185,
+              "yieldPct": -4.3
+            },
+            "2324": {
+              "apuestas": 1097,
+              "yieldPct": -14.6
+            },
+            "2425": {
+              "apuestas": 1137,
+              "yieldPct": -11.1
+            },
+            "2526": {
+              "apuestas": 1126,
+              "yieldPct": -6.8
+            },
+            "2627": {
+              "apuestas": 166,
+              "yieldPct": -18.7
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 1595,
+              "yieldPct": -8.1
+            },
+            "Más 2.5": {
+              "apuestas": 1233,
+              "yieldPct": -6.9
+            },
+            "Local 1X2": {
+              "apuestas": 1286,
+              "yieldPct": -11.8
+            },
+            "Empate 1X2": {
+              "apuestas": 551,
+              "yieldPct": -1
+            },
+            "Visita 1X2": {
+              "apuestas": 1574,
+              "yieldPct": -9.5
+            },
+            "Local DNB": {
+              "apuestas": 93,
+              "yieldPct": -36.7
+            },
+            "Visita DNB": {
+              "apuestas": 224,
+              "yieldPct": -2.5
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 409,
+              "yieldPct": -15.7
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 136,
+              "yieldPct": -26.2
+            }
+          }
+        },
+        "Valor EV>=10%": {
+          "apuestas": 5069,
+          "aciertoPct": 35.1,
+          "reembolsos": 65,
+          "gananciaUnidades": -566.4,
+          "yieldPct": -11.17,
+          "ic95Pct": [
+            -14.8,
+            -7.6
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 849,
+              "yieldPct": -10.6
+            },
+            "2122": {
+              "apuestas": 901,
+              "yieldPct": -11.6
+            },
+            "2223": {
+              "apuestas": 860,
+              "yieldPct": -3
+            },
+            "2324": {
+              "apuestas": 779,
+              "yieldPct": -16
+            },
+            "2425": {
+              "apuestas": 784,
+              "yieldPct": -15.5
+            },
+            "2526": {
+              "apuestas": 768,
+              "yieldPct": -10.8
+            },
+            "2627": {
+              "apuestas": 128,
+              "yieldPct": -13.2
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 1117,
+              "yieldPct": -7.8
+            },
+            "Más 2.5": {
+              "apuestas": 758,
+              "yieldPct": -9.3
+            },
+            "Local 1X2": {
+              "apuestas": 909,
+              "yieldPct": -14
+            },
+            "Visita 1X2": {
+              "apuestas": 1233,
+              "yieldPct": -12.1
+            },
+            "Visita DNB": {
+              "apuestas": 192,
+              "yieldPct": 0.8
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 351,
+              "yieldPct": -12.3
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 118,
+              "yieldPct": -25.5
+            },
+            "Local DNB": {
+              "apuestas": 81,
+              "yieldPct": -34.7
+            },
+            "Empate 1X2": {
+              "apuestas": 310,
+              "yieldPct": -10.3
+            }
+          }
+        },
+        "Más probable (>=65%) sin mirar cuota": {
+          "apuestas": 8648,
+          "aciertoPct": 73.3,
+          "reembolsos": 167,
+          "gananciaUnidades": -345.6,
+          "yieldPct": -4,
+          "ic95Pct": [
+            -5.2,
+            -2.8
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1371,
+              "yieldPct": -4.9
+            },
+            "2122": {
+              "apuestas": 1428,
+              "yieldPct": -4.6
+            },
+            "2223": {
+              "apuestas": 1487,
+              "yieldPct": -4.5
+            },
+            "2324": {
+              "apuestas": 1399,
+              "yieldPct": 0.5
+            },
+            "2425": {
+              "apuestas": 1395,
+              "yieldPct": -5.2
+            },
+            "2526": {
+              "apuestas": 1380,
+              "yieldPct": -5.1
+            },
+            "2627": {
+              "apuestas": 188,
+              "yieldPct": -4.6
+            }
+          },
+          "porMercado": {
+            "Más 2.5": {
+              "apuestas": 496,
+              "yieldPct": -0.6
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 3621,
+              "yieldPct": -4.4
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 2577,
+              "yieldPct": -3.6
+            },
+            "Local DNB": {
+              "apuestas": 532,
+              "yieldPct": -4.3
+            },
+            "Local 1X2": {
+              "apuestas": 789,
+              "yieldPct": -5.6
+            },
+            "Visita 1X2": {
+              "apuestas": 198,
+              "yieldPct": -4.2
+            },
+            "Visita DNB": {
+              "apuestas": 236,
+              "yieldPct": -0.8
+            },
+            "Menos 2.5": {
+              "apuestas": 199,
+              "yieldPct": -7.4
+            }
+          }
+        },
+        "Regla \"segura\" del agente": {
+          "apuestas": 5561,
+          "aciertoPct": 54.6,
+          "reembolsos": 205,
+          "gananciaUnidades": -360.5,
+          "yieldPct": -6.48,
+          "ic95Pct": [
+            -8.7,
+            -4.2
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 868,
+              "yieldPct": -5
+            },
+            "2122": {
+              "apuestas": 938,
+              "yieldPct": -7.3
+            },
+            "2223": {
+              "apuestas": 969,
+              "yieldPct": -3.7
+            },
+            "2324": {
+              "apuestas": 900,
+              "yieldPct": -6
+            },
+            "2425": {
+              "apuestas": 889,
+              "yieldPct": -7.1
+            },
+            "2526": {
+              "apuestas": 869,
+              "yieldPct": -9.5
+            },
+            "2627": {
+              "apuestas": 128,
+              "yieldPct": -10.3
+            }
+          },
+          "porMercado": {
+            "Local DNB": {
+              "apuestas": 395,
+              "yieldPct": -8.6
+            },
+            "Más 2.5": {
+              "apuestas": 1273,
+              "yieldPct": -7.7
+            },
+            "Menos 2.5": {
+              "apuestas": 1428,
+              "yieldPct": -3.7
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 932,
+              "yieldPct": -7.1
+            },
+            "Local 1X2": {
+              "apuestas": 387,
+              "yieldPct": -4.8
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 531,
+              "yieldPct": -8.5
+            },
+            "Visita 1X2": {
+              "apuestas": 250,
+              "yieldPct": -8.4
+            },
+            "Visita DNB": {
+              "apuestas": 365,
+              "yieldPct": -7
+            }
+          }
+        }
+      },
+      "Mejor cuota del mercado": {
+        "Valor EV>=3%": {
+          "apuestas": 9027,
+          "aciertoPct": 38.2,
+          "reembolsos": 109,
+          "gananciaUnidades": -397.2,
+          "yieldPct": -4.4,
+          "ic95Pct": [
+            -7.1,
+            -1.7
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1525,
+              "yieldPct": -4
+            },
+            "2122": {
+              "apuestas": 1535,
+              "yieldPct": -2.7
+            },
+            "2223": {
+              "apuestas": 1522,
+              "yieldPct": 2.7
+            },
+            "2324": {
+              "apuestas": 1462,
+              "yieldPct": -9.5
+            },
+            "2425": {
+              "apuestas": 1436,
+              "yieldPct": -6.1
+            },
+            "2526": {
+              "apuestas": 1359,
+              "yieldPct": -5.6
+            },
+            "2627": {
+              "apuestas": 188,
+              "yieldPct": -17.9
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 1728,
+              "yieldPct": -3.3
+            },
+            "Más 2.5": {
+              "apuestas": 1505,
+              "yieldPct": -4
+            },
+            "Local 1X2": {
+              "apuestas": 1692,
+              "yieldPct": -6
+            },
+            "Empate 1X2": {
+              "apuestas": 905,
+              "yieldPct": 0.8
+            },
+            "Visita DNB": {
+              "apuestas": 304,
+              "yieldPct": 17.2
+            },
+            "Visita 1X2": {
+              "apuestas": 1884,
+              "yieldPct": -5.2
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 646,
+              "yieldPct": -8.2
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 231,
+              "yieldPct": -29
+            },
+            "Local DNB": {
+              "apuestas": 132,
+              "yieldPct": -15
+            }
+          }
+        },
+        "Valor EV>=5%": {
+          "apuestas": 8490,
+          "aciertoPct": 37.9,
+          "reembolsos": 107,
+          "gananciaUnidades": -402.7,
+          "yieldPct": -4.74,
+          "ic95Pct": [
+            -7.6,
+            -1.9
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1456,
+              "yieldPct": -4.7
+            },
+            "2122": {
+              "apuestas": 1471,
+              "yieldPct": -2.9
+            },
+            "2223": {
+              "apuestas": 1430,
+              "yieldPct": 1.9
+            },
+            "2324": {
+              "apuestas": 1366,
+              "yieldPct": -10.1
+            },
+            "2425": {
+              "apuestas": 1348,
+              "yieldPct": -6.9
+            },
+            "2526": {
+              "apuestas": 1242,
+              "yieldPct": -4.7
+            },
+            "2627": {
+              "apuestas": 177,
+              "yieldPct": -16.9
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 1669,
+              "yieldPct": -3
+            },
+            "Más 2.5": {
+              "apuestas": 1385,
+              "yieldPct": -3.6
+            },
+            "Local 1X2": {
+              "apuestas": 1576,
+              "yieldPct": -5.6
+            },
+            "Empate 1X2": {
+              "apuestas": 771,
+              "yieldPct": -3.1
+            },
+            "Visita DNB": {
+              "apuestas": 302,
+              "yieldPct": 17.3
+            },
+            "Visita 1X2": {
+              "apuestas": 1803,
+              "yieldPct": -6.2
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 629,
+              "yieldPct": -7
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 224,
+              "yieldPct": -30.6
+            },
+            "Local DNB": {
+              "apuestas": 131,
+              "yieldPct": -14.3
+            }
+          }
+        },
+        "Valor EV>=10%": {
+          "apuestas": 6730,
+          "aciertoPct": 36.5,
+          "reembolsos": 100,
+          "gananciaUnidades": -375,
+          "yieldPct": -5.57,
+          "ic95Pct": [
+            -8.8,
+            -2.3
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1194,
+              "yieldPct": -4.8
+            },
+            "2122": {
+              "apuestas": 1217,
+              "yieldPct": -4.5
+            },
+            "2223": {
+              "apuestas": 1138,
+              "yieldPct": 3.5
+            },
+            "2324": {
+              "apuestas": 1045,
+              "yieldPct": -10.5
+            },
+            "2425": {
+              "apuestas": 1070,
+              "yieldPct": -11.5
+            },
+            "2526": {
+              "apuestas": 919,
+              "yieldPct": -3.9
+            },
+            "2627": {
+              "apuestas": 147,
+              "yieldPct": -22.6
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 1343,
+              "yieldPct": -3.6
+            },
+            "Más 2.5": {
+              "apuestas": 964,
+              "yieldPct": -3.7
+            },
+            "Local 1X2": {
+              "apuestas": 1252,
+              "yieldPct": -5.3
+            },
+            "Empate 1X2": {
+              "apuestas": 482,
+              "yieldPct": -7.3
+            },
+            "Visita DNB": {
+              "apuestas": 288,
+              "yieldPct": 16.1
+            },
+            "Visita 1X2": {
+              "apuestas": 1508,
+              "yieldPct": -7.2
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 576,
+              "yieldPct": -8.3
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 201,
+              "yieldPct": -27.1
+            },
+            "Local DNB": {
+              "apuestas": 116,
+              "yieldPct": -21.2
+            }
+          }
+        },
+        "Más probable (>=65%) sin mirar cuota": {
+          "apuestas": 9070,
+          "aciertoPct": 75.5,
+          "reembolsos": 109,
+          "gananciaUnidades": 30,
+          "yieldPct": 0.33,
+          "ic95Pct": [
+            -0.9,
+            1.5
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1491,
+              "yieldPct": 0.7
+            },
+            "2122": {
+              "apuestas": 1516,
+              "yieldPct": 0.4
+            },
+            "2223": {
+              "apuestas": 1533,
+              "yieldPct": -0.3
+            },
+            "2324": {
+              "apuestas": 1465,
+              "yieldPct": 4.8
+            },
+            "2425": {
+              "apuestas": 1447,
+              "yieldPct": -0.9
+            },
+            "2526": {
+              "apuestas": 1422,
+              "yieldPct": -2.4
+            },
+            "2627": {
+              "apuestas": 196,
+              "yieldPct": -2.9
+            }
+          },
+          "porMercado": {
+            "Local 1X2": {
+              "apuestas": 638,
+              "yieldPct": -2.8
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 4316,
+              "yieldPct": 0.2
+            },
+            "Más 2.5": {
+              "apuestas": 323,
+              "yieldPct": 1.3
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 2896,
+              "yieldPct": 1.1
+            },
+            "Visita DNB": {
+              "apuestas": 150,
+              "yieldPct": 0.6
+            },
+            "Local DNB": {
+              "apuestas": 457,
+              "yieldPct": 1.5
+            },
+            "Menos 2.5": {
+              "apuestas": 156,
+              "yieldPct": -6.9
+            },
+            "Visita 1X2": {
+              "apuestas": 134,
+              "yieldPct": 4.7
+            }
+          }
+        },
+        "Regla \"segura\" del agente": {
+          "apuestas": 6903,
+          "aciertoPct": 57.5,
+          "reembolsos": 266,
+          "gananciaUnidades": -97,
+          "yieldPct": -1.4,
+          "ic95Pct": [
+            -3.4,
+            0.6
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1147,
+              "yieldPct": 1.8
+            },
+            "2122": {
+              "apuestas": 1180,
+              "yieldPct": -0.8
+            },
+            "2223": {
+              "apuestas": 1215,
+              "yieldPct": 1.5
+            },
+            "2324": {
+              "apuestas": 1135,
+              "yieldPct": -0.9
+            },
+            "2425": {
+              "apuestas": 1089,
+              "yieldPct": -2.6
+            },
+            "2526": {
+              "apuestas": 996,
+              "yieldPct": -8.2
+            },
+            "2627": {
+              "apuestas": 141,
+              "yieldPct": -4.4
+            }
+          },
+          "porMercado": {
+            "Local DNB": {
+              "apuestas": 550,
+              "yieldPct": -3.5
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 935,
+              "yieldPct": -1.7
+            },
+            "Más 2.5": {
+              "apuestas": 1419,
+              "yieldPct": -4.1
+            },
+            "Menos 2.5": {
+              "apuestas": 1459,
+              "yieldPct": 0.5
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1310,
+              "yieldPct": 0.4
+            },
+            "Local 1X2": {
+              "apuestas": 488,
+              "yieldPct": 0.3
+            },
+            "Visita 1X2": {
+              "apuestas": 285,
+              "yieldPct": -5.6
+            },
+            "Visita DNB": {
+              "apuestas": 457,
+              "yieldPct": -0.1
+            }
+          }
+        }
+      }
+    },
+    "C) Mejorado (goles + tiros al arco)": {
+      "Bet365": {
+        "Valor EV>=3%": {
+          "apuestas": 7333,
+          "aciertoPct": 32.7,
+          "reembolsos": 137,
+          "gananciaUnidades": -668.2,
+          "yieldPct": -9.11,
+          "ic95Pct": [
+            -12.3,
+            -5.9
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1218,
+              "yieldPct": -10.2
+            },
+            "2122": {
+              "apuestas": 1281,
+              "yieldPct": -3.4
+            },
+            "2223": {
+              "apuestas": 1223,
+              "yieldPct": -7
+            },
+            "2324": {
+              "apuestas": 1130,
+              "yieldPct": -16.5
+            },
+            "2425": {
+              "apuestas": 1186,
+              "yieldPct": -8
+            },
+            "2526": {
+              "apuestas": 1121,
+              "yieldPct": -9.8
+            },
+            "2627": {
+              "apuestas": 174,
+              "yieldPct": -13.6
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 1148,
+              "yieldPct": -8.7
+            },
+            "Más 2.5": {
+              "apuestas": 1045,
+              "yieldPct": -9.2
+            },
+            "Local 1X2": {
+              "apuestas": 1376,
+              "yieldPct": -14.1
+            },
+            "Visita DNB": {
+              "apuestas": 374,
+              "yieldPct": 2.7
+            },
+            "Empate 1X2": {
+              "apuestas": 712,
+              "yieldPct": 2.4
+            },
+            "Visita 1X2": {
+              "apuestas": 1454,
+              "yieldPct": -9
+            },
+            "Local DNB": {
+              "apuestas": 192,
+              "yieldPct": -24.9
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 271,
+              "yieldPct": -25.3
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 761,
+              "yieldPct": -7.8
+            }
+          }
+        },
+        "Valor EV>=5%": {
+          "apuestas": 6424,
+          "aciertoPct": 31.8,
+          "reembolsos": 130,
+          "gananciaUnidades": -596.4,
+          "yieldPct": -9.28,
+          "ic95Pct": [
+            -12.8,
+            -5.8
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1089,
+              "yieldPct": -9.9
+            },
+            "2122": {
+              "apuestas": 1159,
+              "yieldPct": -3.1
+            },
+            "2223": {
+              "apuestas": 1069,
+              "yieldPct": -5.6
+            },
+            "2324": {
+              "apuestas": 976,
+              "yieldPct": -19
+            },
+            "2425": {
+              "apuestas": 1029,
+              "yieldPct": -8.2
+            },
+            "2526": {
+              "apuestas": 952,
+              "yieldPct": -10.4
+            },
+            "2627": {
+              "apuestas": 150,
+              "yieldPct": -15.9
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 977,
+              "yieldPct": -9
+            },
+            "Más 2.5": {
+              "apuestas": 816,
+              "yieldPct": -7.6
+            },
+            "Visita DNB": {
+              "apuestas": 363,
+              "yieldPct": 2.1
+            },
+            "Empate 1X2": {
+              "apuestas": 563,
+              "yieldPct": -1.6
+            },
+            "Local 1X2": {
+              "apuestas": 1224,
+              "yieldPct": -13.9
+            },
+            "Visita 1X2": {
+              "apuestas": 1306,
+              "yieldPct": -7.7
+            },
+            "Local DNB": {
+              "apuestas": 188,
+              "yieldPct": -26.5
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 258,
+              "yieldPct": -24.9
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 729,
+              "yieldPct": -8.4
+            }
+          }
+        },
+        "Valor EV>=10%": {
+          "apuestas": 4378,
+          "aciertoPct": 30,
+          "reembolsos": 107,
+          "gananciaUnidades": -348.5,
+          "yieldPct": -7.96,
+          "ic95Pct": [
+            -12.4,
+            -3.6
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 795,
+              "yieldPct": -9.7
+            },
+            "2122": {
+              "apuestas": 825,
+              "yieldPct": -0.6
+            },
+            "2223": {
+              "apuestas": 718,
+              "yieldPct": -2.5
+            },
+            "2324": {
+              "apuestas": 626,
+              "yieldPct": -24.7
+            },
+            "2425": {
+              "apuestas": 683,
+              "yieldPct": -7
+            },
+            "2526": {
+              "apuestas": 616,
+              "yieldPct": -5
+            },
+            "2627": {
+              "apuestas": 115,
+              "yieldPct": -13
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 571,
+              "yieldPct": -4.8
+            },
+            "Visita DNB": {
+              "apuestas": 295,
+              "yieldPct": 3.9
+            },
+            "Local 1X2": {
+              "apuestas": 845,
+              "yieldPct": -12.2
+            },
+            "Visita 1X2": {
+              "apuestas": 946,
+              "yieldPct": -7.3
+            },
+            "Local DNB": {
+              "apuestas": 156,
+              "yieldPct": -29
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 229,
+              "yieldPct": -29.3
+            },
+            "Empate 1X2": {
+              "apuestas": 310,
+              "yieldPct": 5.7
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 641,
+              "yieldPct": -8
+            },
+            "Más 2.5": {
+              "apuestas": 385,
+              "yieldPct": -3.7
+            }
+          }
+        },
+        "Más probable (>=65%) sin mirar cuota": {
+          "apuestas": 8268,
+          "aciertoPct": 74,
+          "reembolsos": 165,
+          "gananciaUnidades": -319.3,
+          "yieldPct": -3.86,
+          "ic95Pct": [
+            -5.1,
+            -2.6
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1311,
+              "yieldPct": -5.6
+            },
+            "2122": {
+              "apuestas": 1351,
+              "yieldPct": -4.2
+            },
+            "2223": {
+              "apuestas": 1420,
+              "yieldPct": -4.2
+            },
+            "2324": {
+              "apuestas": 1350,
+              "yieldPct": 0.3
+            },
+            "2425": {
+              "apuestas": 1320,
+              "yieldPct": -6.7
+            },
+            "2526": {
+              "apuestas": 1336,
+              "yieldPct": -3.3
+            },
+            "2627": {
+              "apuestas": 180,
+              "yieldPct": -1
+            }
+          },
+          "porMercado": {
+            "Local o Empate (1X)": {
+              "apuestas": 3893,
+              "yieldPct": -4.2
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 2442,
+              "yieldPct": -3.7
+            },
+            "Local DNB": {
+              "apuestas": 538,
+              "yieldPct": -4.5
+            },
+            "Más 2.5": {
+              "apuestas": 416,
+              "yieldPct": 2.6
+            },
+            "Local 1X2": {
+              "apuestas": 572,
+              "yieldPct": -5.2
+            },
+            "Visita DNB": {
+              "apuestas": 231,
+              "yieldPct": -0.8
+            },
+            "Menos 2.5": {
+              "apuestas": 68,
+              "yieldPct": -20.4
+            },
+            "Visita 1X2": {
+              "apuestas": 108,
+              "yieldPct": -5.4
+            }
+          }
+        },
+        "Regla \"segura\" del agente": {
+          "apuestas": 4033,
+          "aciertoPct": 54,
+          "reembolsos": 129,
+          "gananciaUnidades": -324.6,
+          "yieldPct": -8.05,
+          "ic95Pct": [
+            -10.7,
+            -5.4
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 644,
+              "yieldPct": -7.4
+            },
+            "2122": {
+              "apuestas": 688,
+              "yieldPct": -9.3
+            },
+            "2223": {
+              "apuestas": 710,
+              "yieldPct": -6.9
+            },
+            "2324": {
+              "apuestas": 629,
+              "yieldPct": -8.6
+            },
+            "2425": {
+              "apuestas": 638,
+              "yieldPct": -11.7
+            },
+            "2526": {
+              "apuestas": 619,
+              "yieldPct": -5.6
+            },
+            "2627": {
+              "apuestas": 105,
+              "yieldPct": -1.4
+            }
+          },
+          "porMercado": {
+            "Más 2.5": {
+              "apuestas": 855,
+              "yieldPct": -8.1
+            },
+            "Menos 2.5": {
+              "apuestas": 839,
+              "yieldPct": -5.9
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 813,
+              "yieldPct": -9.4
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 873,
+              "yieldPct": -7.6
+            },
+            "Local DNB": {
+              "apuestas": 300,
+              "yieldPct": -14.8
+            },
+            "Visita DNB": {
+              "apuestas": 160,
+              "yieldPct": -6.9
+            },
+            "Local 1X2": {
+              "apuestas": 125,
+              "yieldPct": 7.8
+            },
+            "Visita 1X2": {
+              "apuestas": 68,
+              "yieldPct": -24.6
+            }
+          }
+        }
+      },
+      "Mejor cuota del mercado": {
+        "Valor EV>=3%": {
+          "apuestas": 8851,
+          "aciertoPct": 33,
+          "reembolsos": 187,
+          "gananciaUnidades": -496.6,
+          "yieldPct": -5.61,
+          "ic95Pct": [
+            -8.6,
+            -2.6
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1523,
+              "yieldPct": -5.8
+            },
+            "2122": {
+              "apuestas": 1518,
+              "yieldPct": 0.9
+            },
+            "2223": {
+              "apuestas": 1508,
+              "yieldPct": -2.8
+            },
+            "2324": {
+              "apuestas": 1425,
+              "yieldPct": -12.1
+            },
+            "2425": {
+              "apuestas": 1413,
+              "yieldPct": -6.4
+            },
+            "2526": {
+              "apuestas": 1274,
+              "yieldPct": -8
+            },
+            "2627": {
+              "apuestas": 190,
+              "yieldPct": -7
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 1149,
+              "yieldPct": -5.6
+            },
+            "Más 2.5": {
+              "apuestas": 1188,
+              "yieldPct": -7.3
+            },
+            "Visita DNB": {
+              "apuestas": 480,
+              "yieldPct": 13.3
+            },
+            "Empate 1X2": {
+              "apuestas": 996,
+              "yieldPct": 1.7
+            },
+            "Local 1X2": {
+              "apuestas": 1708,
+              "yieldPct": -11.2
+            },
+            "Local DNB": {
+              "apuestas": 243,
+              "yieldPct": -6.2
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 387,
+              "yieldPct": -13.2
+            },
+            "Visita 1X2": {
+              "apuestas": 1656,
+              "yieldPct": -7.2
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1044,
+              "yieldPct": -4.8
+            }
+          }
+        },
+        "Valor EV>=5%": {
+          "apuestas": 8159,
+          "aciertoPct": 32.3,
+          "reembolsos": 184,
+          "gananciaUnidades": -513.9,
+          "yieldPct": -6.3,
+          "ic95Pct": [
+            -9.4,
+            -3.2
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1429,
+              "yieldPct": -5.6
+            },
+            "2122": {
+              "apuestas": 1451,
+              "yieldPct": -0.2
+            },
+            "2223": {
+              "apuestas": 1399,
+              "yieldPct": -3.6
+            },
+            "2324": {
+              "apuestas": 1307,
+              "yieldPct": -12.4
+            },
+            "2425": {
+              "apuestas": 1297,
+              "yieldPct": -8.3
+            },
+            "2526": {
+              "apuestas": 1113,
+              "yieldPct": -8.5
+            },
+            "2627": {
+              "apuestas": 163,
+              "yieldPct": -11.1
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 1079,
+              "yieldPct": -5.5
+            },
+            "Más 2.5": {
+              "apuestas": 1028,
+              "yieldPct": -8.9
+            },
+            "Visita DNB": {
+              "apuestas": 473,
+              "yieldPct": 12.5
+            },
+            "Empate 1X2": {
+              "apuestas": 817,
+              "yieldPct": -1.3
+            },
+            "Local 1X2": {
+              "apuestas": 1571,
+              "yieldPct": -11.1
+            },
+            "Local DNB": {
+              "apuestas": 242,
+              "yieldPct": -5.8
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 382,
+              "yieldPct": -13.9
+            },
+            "Visita 1X2": {
+              "apuestas": 1538,
+              "yieldPct": -7.5
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1029,
+              "yieldPct": -5.3
+            }
+          }
+        },
+        "Valor EV>=10%": {
+          "apuestas": 6094,
+          "aciertoPct": 31.1,
+          "reembolsos": 170,
+          "gananciaUnidades": -307.9,
+          "yieldPct": -5.05,
+          "ic95Pct": [
+            -8.8,
+            -1.3
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1094,
+              "yieldPct": -7
+            },
+            "2122": {
+              "apuestas": 1167,
+              "yieldPct": 1.6
+            },
+            "2223": {
+              "apuestas": 1046,
+              "yieldPct": -0.7
+            },
+            "2324": {
+              "apuestas": 938,
+              "yieldPct": -15.5
+            },
+            "2425": {
+              "apuestas": 954,
+              "yieldPct": -7.9
+            },
+            "2526": {
+              "apuestas": 763,
+              "yieldPct": -0.9
+            },
+            "2627": {
+              "apuestas": 132,
+              "yieldPct": -10.9
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 764,
+              "yieldPct": -4.6
+            },
+            "Más 2.5": {
+              "apuestas": 595,
+              "yieldPct": -6.7
+            },
+            "Visita DNB": {
+              "apuestas": 440,
+              "yieldPct": 14.8
+            },
+            "Empate 1X2": {
+              "apuestas": 396,
+              "yieldPct": 2.5
+            },
+            "Local 1X2": {
+              "apuestas": 1172,
+              "yieldPct": -8.5
+            },
+            "Local DNB": {
+              "apuestas": 223,
+              "yieldPct": -12.7
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 360,
+              "yieldPct": -17.8
+            },
+            "Visita 1X2": {
+              "apuestas": 1184,
+              "yieldPct": -6.7
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 960,
+              "yieldPct": -3.8
+            }
+          }
+        },
+        "Más probable (>=65%) sin mirar cuota": {
+          "apuestas": 8914,
+          "aciertoPct": 75.9,
+          "reembolsos": 107,
+          "gananciaUnidades": 38.2,
+          "yieldPct": 0.43,
+          "ic95Pct": [
+            -0.8,
+            1.6
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1484,
+              "yieldPct": -0.1
+            },
+            "2122": {
+              "apuestas": 1485,
+              "yieldPct": 0.8
+            },
+            "2223": {
+              "apuestas": 1501,
+              "yieldPct": 0
+            },
+            "2324": {
+              "apuestas": 1456,
+              "yieldPct": 4.6
+            },
+            "2425": {
+              "apuestas": 1403,
+              "yieldPct": -2.2
+            },
+            "2526": {
+              "apuestas": 1395,
+              "yieldPct": -0.8
+            },
+            "2627": {
+              "apuestas": 190,
+              "yieldPct": 1
+            }
+          },
+          "porMercado": {
+            "Local 1X2": {
+              "apuestas": 534,
+              "yieldPct": -4.2
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 4595,
+              "yieldPct": 0.3
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 2763,
+              "yieldPct": 1.1
+            },
+            "Visita DNB": {
+              "apuestas": 150,
+              "yieldPct": 0.6
+            },
+            "Más 2.5": {
+              "apuestas": 272,
+              "yieldPct": 6.3
+            },
+            "Local DNB": {
+              "apuestas": 455,
+              "yieldPct": 1.5
+            },
+            "Menos 2.5": {
+              "apuestas": 52,
+              "yieldPct": -17
+            },
+            "Visita 1X2": {
+              "apuestas": 93,
+              "yieldPct": 3.4
+            }
+          }
+        },
+        "Regla \"segura\" del agente": {
+          "apuestas": 5827,
+          "aciertoPct": 56.8,
+          "reembolsos": 211,
+          "gananciaUnidades": -198.5,
+          "yieldPct": -3.41,
+          "ic95Pct": [
+            -5.6,
+            -1.2
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1020,
+              "yieldPct": -4.4
+            },
+            "2122": {
+              "apuestas": 993,
+              "yieldPct": -3.8
+            },
+            "2223": {
+              "apuestas": 1046,
+              "yieldPct": -0.6
+            },
+            "2324": {
+              "apuestas": 971,
+              "yieldPct": -2.9
+            },
+            "2425": {
+              "apuestas": 916,
+              "yieldPct": -6.4
+            },
+            "2526": {
+              "apuestas": 756,
+              "yieldPct": -2.5
+            },
+            "2627": {
+              "apuestas": 125,
+              "yieldPct": -2.8
+            }
+          },
+          "porMercado": {
+            "Local DNB": {
+              "apuestas": 497,
+              "yieldPct": -5.8
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 1368,
+              "yieldPct": -5.8
+            },
+            "Más 2.5": {
+              "apuestas": 1074,
+              "yieldPct": -3.1
+            },
+            "Menos 2.5": {
+              "apuestas": 944,
+              "yieldPct": -2.9
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 1412,
+              "yieldPct": -1.7
+            },
+            "Local 1X2": {
+              "apuestas": 184,
+              "yieldPct": 4.5
+            },
+            "Visita DNB": {
+              "apuestas": 270,
+              "yieldPct": -3.7
+            },
+            "Visita 1X2": {
+              "apuestas": 78,
+              "yieldPct": -5.5
+            }
+          }
+        }
+      }
+    },
+    "D) Modelo Avanzado (ratings + Dixon-Coles)": {
+      "Bet365": {
+        "Valor EV>=3%": {
+          "apuestas": 9171,
+          "aciertoPct": 46.1,
+          "reembolsos": 59,
+          "gananciaUnidades": -587.5,
+          "yieldPct": -6.41,
+          "ic95Pct": [
+            -8.7,
+            -4.1
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1508,
+              "yieldPct": -4.6
+            },
+            "2122": {
+              "apuestas": 1526,
+              "yieldPct": -8.8
+            },
+            "2223": {
+              "apuestas": 1518,
+              "yieldPct": -6
+            },
+            "2324": {
+              "apuestas": 1470,
+              "yieldPct": -6.2
+            },
+            "2425": {
+              "apuestas": 1483,
+              "yieldPct": -6.7
+            },
+            "2526": {
+              "apuestas": 1456,
+              "yieldPct": -5.3
+            },
+            "2627": {
+              "apuestas": 210,
+              "yieldPct": -11.6
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 463,
+              "yieldPct": -10
+            },
+            "Visita 1X2": {
+              "apuestas": 2229,
+              "yieldPct": -4.1
+            },
+            "Más 2.5": {
+              "apuestas": 4802,
+              "yieldPct": -5.6
+            },
+            "Visita DNB": {
+              "apuestas": 212,
+              "yieldPct": -9.4
+            },
+            "Empate 1X2": {
+              "apuestas": 132,
+              "yieldPct": -3.6
+            },
+            "Local 1X2": {
+              "apuestas": 1056,
+              "yieldPct": -10.5
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 30,
+              "yieldPct": 10.6
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 219,
+              "yieldPct": -14.2
+            },
+            "Local DNB": {
+              "apuestas": 28,
+              "yieldPct": -57
+            }
+          }
+        },
+        "Valor EV>=5%": {
+          "apuestas": 8987,
+          "aciertoPct": 46,
+          "reembolsos": 59,
+          "gananciaUnidades": -577.3,
+          "yieldPct": -6.42,
+          "ic95Pct": [
+            -8.7,
+            -4.1
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1474,
+              "yieldPct": -4.7
+            },
+            "2122": {
+              "apuestas": 1500,
+              "yieldPct": -8.5
+            },
+            "2223": {
+              "apuestas": 1491,
+              "yieldPct": -5.7
+            },
+            "2324": {
+              "apuestas": 1441,
+              "yieldPct": -7.6
+            },
+            "2425": {
+              "apuestas": 1455,
+              "yieldPct": -6.4
+            },
+            "2526": {
+              "apuestas": 1418,
+              "yieldPct": -4.8
+            },
+            "2627": {
+              "apuestas": 208,
+              "yieldPct": -12.4
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 436,
+              "yieldPct": -8.6
+            },
+            "Visita 1X2": {
+              "apuestas": 2206,
+              "yieldPct": -4.3
+            },
+            "Más 2.5": {
+              "apuestas": 4735,
+              "yieldPct": -5.8
+            },
+            "Visita DNB": {
+              "apuestas": 210,
+              "yieldPct": -10.8
+            },
+            "Empate 1X2": {
+              "apuestas": 116,
+              "yieldPct": -4.7
+            },
+            "Local 1X2": {
+              "apuestas": 1011,
+              "yieldPct": -9.9
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 30,
+              "yieldPct": 10.6
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 215,
+              "yieldPct": -12.6
+            },
+            "Local DNB": {
+              "apuestas": 28,
+              "yieldPct": -57
+            }
+          }
+        },
+        "Valor EV>=10%": {
+          "apuestas": 8400,
+          "aciertoPct": 45.9,
+          "reembolsos": 55,
+          "gananciaUnidades": -542.6,
+          "yieldPct": -6.46,
+          "ic95Pct": [
+            -8.9,
+            -4.1
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1384,
+              "yieldPct": -5.1
+            },
+            "2122": {
+              "apuestas": 1416,
+              "yieldPct": -8.4
+            },
+            "2223": {
+              "apuestas": 1399,
+              "yieldPct": -5.8
+            },
+            "2324": {
+              "apuestas": 1335,
+              "yieldPct": -6.8
+            },
+            "2425": {
+              "apuestas": 1360,
+              "yieldPct": -6.9
+            },
+            "2526": {
+              "apuestas": 1308,
+              "yieldPct": -4.9
+            },
+            "2627": {
+              "apuestas": 198,
+              "yieldPct": -11.8
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 348,
+              "yieldPct": -8.6
+            },
+            "Visita 1X2": {
+              "apuestas": 2115,
+              "yieldPct": -4.4
+            },
+            "Más 2.5": {
+              "apuestas": 4476,
+              "yieldPct": -5.5
+            },
+            "Visita DNB": {
+              "apuestas": 199,
+              "yieldPct": -13.1
+            },
+            "Empate 1X2": {
+              "apuestas": 91,
+              "yieldPct": -8.1
+            },
+            "Local 1X2": {
+              "apuestas": 919,
+              "yieldPct": -11.8
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 26,
+              "yieldPct": 27.6
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 204,
+              "yieldPct": -12.7
+            },
+            "Local DNB": {
+              "apuestas": 22,
+              "yieldPct": -58.9
+            }
+          }
+        },
+        "Regla \"segura\" del agente": {
+          "apuestas": 8038,
+          "aciertoPct": 52.1,
+          "reembolsos": 194,
+          "gananciaUnidades": -519.8,
+          "yieldPct": -6.47,
+          "ic95Pct": [
+            -8.5,
+            -4.5
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1335,
+              "yieldPct": -4.5
+            },
+            "2122": {
+              "apuestas": 1369,
+              "yieldPct": -11.4
+            },
+            "2223": {
+              "apuestas": 1371,
+              "yieldPct": -5.5
+            },
+            "2324": {
+              "apuestas": 1238,
+              "yieldPct": -1.6
+            },
+            "2425": {
+              "apuestas": 1260,
+              "yieldPct": -6.7
+            },
+            "2526": {
+              "apuestas": 1277,
+              "yieldPct": -7.9
+            },
+            "2627": {
+              "apuestas": 188,
+              "yieldPct": -12
+            }
+          },
+          "porMercado": {
+            "Más 2.5": {
+              "apuestas": 4685,
+              "yieldPct": -4.8
+            },
+            "Menos 2.5": {
+              "apuestas": 449,
+              "yieldPct": -11.4
+            },
+            "Visita DNB": {
+              "apuestas": 524,
+              "yieldPct": -9.1
+            },
+            "Visita 1X2": {
+              "apuestas": 872,
+              "yieldPct": -9.1
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 550,
+              "yieldPct": -4.6
+            },
+            "Local DNB": {
+              "apuestas": 236,
+              "yieldPct": -6.6
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 147,
+              "yieldPct": -15.4
+            },
+            "Local 1X2": {
+              "apuestas": 575,
+              "yieldPct": -9.7
+            }
+          }
+        },
+        "Más probable (>=65%) sin mirar cuota": {
+          "apuestas": 9110,
+          "aciertoPct": 68.4,
+          "reembolsos": 136,
+          "gananciaUnidades": -433.7,
+          "yieldPct": -4.76,
+          "ic95Pct": [
+            -6.1,
+            -3.4
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1510,
+              "yieldPct": -5.5
+            },
+            "2122": {
+              "apuestas": 1507,
+              "yieldPct": -6.7
+            },
+            "2223": {
+              "apuestas": 1526,
+              "yieldPct": -4.5
+            },
+            "2324": {
+              "apuestas": 1468,
+              "yieldPct": -1.1
+            },
+            "2425": {
+              "apuestas": 1456,
+              "yieldPct": -4.6
+            },
+            "2526": {
+              "apuestas": 1438,
+              "yieldPct": -6.3
+            },
+            "2627": {
+              "apuestas": 205,
+              "yieldPct": -3.8
+            }
+          },
+          "porMercado": {
+            "Local o Empate (1X)": {
+              "apuestas": 2274,
+              "yieldPct": -4.7
+            },
+            "Más 2.5": {
+              "apuestas": 2755,
+              "yieldPct": -5.6
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 2402,
+              "yieldPct": -3.5
+            },
+            "Local DNB": {
+              "apuestas": 426,
+              "yieldPct": -5.2
+            },
+            "Visita 1X2": {
+              "apuestas": 224,
+              "yieldPct": 0.9
+            },
+            "Menos 2.5": {
+              "apuestas": 157,
+              "yieldPct": -21.9
+            },
+            "Local 1X2": {
+              "apuestas": 659,
+              "yieldPct": -4.9
+            },
+            "Visita DNB": {
+              "apuestas": 213,
+              "yieldPct": -0.5
+            }
+          }
+        }
+      },
+      "Mejor cuota del mercado": {
+        "Valor EV>=3%": {
+          "apuestas": 9391,
+          "aciertoPct": 45.7,
+          "reembolsos": 67,
+          "gananciaUnidades": -311.1,
+          "yieldPct": -3.31,
+          "ic95Pct": [
+            -5.7,
+            -1
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1559,
+              "yieldPct": 0.2
+            },
+            "2122": {
+              "apuestas": 1568,
+              "yieldPct": -4.5
+            },
+            "2223": {
+              "apuestas": 1571,
+              "yieldPct": -3.8
+            },
+            "2324": {
+              "apuestas": 1502,
+              "yieldPct": -3
+            },
+            "2425": {
+              "apuestas": 1501,
+              "yieldPct": -4.4
+            },
+            "2526": {
+              "apuestas": 1480,
+              "yieldPct": -3.3
+            },
+            "2627": {
+              "apuestas": 210,
+              "yieldPct": -11.9
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 444,
+              "yieldPct": -8
+            },
+            "Visita 1X2": {
+              "apuestas": 2272,
+              "yieldPct": -1.2
+            },
+            "Más 2.5": {
+              "apuestas": 4685,
+              "yieldPct": -3.3
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 322,
+              "yieldPct": -6
+            },
+            "Local 1X2": {
+              "apuestas": 1154,
+              "yieldPct": -7.9
+            },
+            "Visita DNB": {
+              "apuestas": 244,
+              "yieldPct": 9.9
+            },
+            "Empate 1X2": {
+              "apuestas": 176,
+              "yieldPct": 8.1
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 51,
+              "yieldPct": -10
+            },
+            "Local DNB": {
+              "apuestas": 43,
+              "yieldPct": -41.4
+            }
+          }
+        },
+        "Valor EV>=5%": {
+          "apuestas": 9285,
+          "aciertoPct": 45.6,
+          "reembolsos": 66,
+          "gananciaUnidades": -311.7,
+          "yieldPct": -3.36,
+          "ic95Pct": [
+            -5.7,
+            -1
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1543,
+              "yieldPct": 0.6
+            },
+            "2122": {
+              "apuestas": 1551,
+              "yieldPct": -5.2
+            },
+            "2223": {
+              "apuestas": 1556,
+              "yieldPct": -3.9
+            },
+            "2324": {
+              "apuestas": 1487,
+              "yieldPct": -2.9
+            },
+            "2425": {
+              "apuestas": 1489,
+              "yieldPct": -4.5
+            },
+            "2526": {
+              "apuestas": 1449,
+              "yieldPct": -3.1
+            },
+            "2627": {
+              "apuestas": 210,
+              "yieldPct": -11.9
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 430,
+              "yieldPct": -7.5
+            },
+            "Visita 1X2": {
+              "apuestas": 2262,
+              "yieldPct": -1.4
+            },
+            "Más 2.5": {
+              "apuestas": 4657,
+              "yieldPct": -3.3
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 319,
+              "yieldPct": -5.1
+            },
+            "Local 1X2": {
+              "apuestas": 1132,
+              "yieldPct": -8.1
+            },
+            "Visita DNB": {
+              "apuestas": 244,
+              "yieldPct": 9.9
+            },
+            "Empate 1X2": {
+              "apuestas": 149,
+              "yieldPct": 7.8
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 50,
+              "yieldPct": -8.2
+            },
+            "Local DNB": {
+              "apuestas": 42,
+              "yieldPct": -42.4
+            }
+          }
+        },
+        "Valor EV>=10%": {
+          "apuestas": 8867,
+          "aciertoPct": 45.6,
+          "reembolsos": 63,
+          "gananciaUnidades": -301.5,
+          "yieldPct": -3.4,
+          "ic95Pct": [
+            -5.8,
+            -1
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1470,
+              "yieldPct": 0.2
+            },
+            "2122": {
+              "apuestas": 1497,
+              "yieldPct": -5.2
+            },
+            "2223": {
+              "apuestas": 1481,
+              "yieldPct": -3.4
+            },
+            "2324": {
+              "apuestas": 1431,
+              "yieldPct": -3.7
+            },
+            "2425": {
+              "apuestas": 1436,
+              "yieldPct": -4.5
+            },
+            "2526": {
+              "apuestas": 1350,
+              "yieldPct": -2.5
+            },
+            "2627": {
+              "apuestas": 202,
+              "yieldPct": -12.5
+            }
+          },
+          "porMercado": {
+            "Menos 2.5": {
+              "apuestas": 387,
+              "yieldPct": -7.5
+            },
+            "Visita 1X2": {
+              "apuestas": 2208,
+              "yieldPct": -1.5
+            },
+            "Más 2.5": {
+              "apuestas": 4496,
+              "yieldPct": -2.9
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 309,
+              "yieldPct": -6.7
+            },
+            "Local 1X2": {
+              "apuestas": 1053,
+              "yieldPct": -8.7
+            },
+            "Visita DNB": {
+              "apuestas": 235,
+              "yieldPct": 7.1
+            },
+            "Empate 1X2": {
+              "apuestas": 94,
+              "yieldPct": 2
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 45,
+              "yieldPct": -4.4
+            },
+            "Local DNB": {
+              "apuestas": 40,
+              "yieldPct": -39.5
+            }
+          }
+        },
+        "Más probable (>=65%) sin mirar cuota": {
+          "apuestas": 9253,
+          "aciertoPct": 70.7,
+          "reembolsos": 94,
+          "gananciaUnidades": -61.9,
+          "yieldPct": -0.67,
+          "ic95Pct": [
+            -2,
+            0.7
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1538,
+              "yieldPct": -0.7
+            },
+            "2122": {
+              "apuestas": 1541,
+              "yieldPct": -1.8
+            },
+            "2223": {
+              "apuestas": 1545,
+              "yieldPct": 0.5
+            },
+            "2324": {
+              "apuestas": 1488,
+              "yieldPct": 2.8
+            },
+            "2425": {
+              "apuestas": 1472,
+              "yieldPct": -0.6
+            },
+            "2526": {
+              "apuestas": 1464,
+              "yieldPct": -4.1
+            },
+            "2627": {
+              "apuestas": 205,
+              "yieldPct": -2.4
+            }
+          },
+          "porMercado": {
+            "Local 1X2": {
+              "apuestas": 503,
+              "yieldPct": -3.5
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 2862,
+              "yieldPct": -0.3
+            },
+            "Más 2.5": {
+              "apuestas": 2433,
+              "yieldPct": -2.3
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 2683,
+              "yieldPct": 1.2
+            },
+            "Visita DNB": {
+              "apuestas": 132,
+              "yieldPct": -2.4
+            },
+            "Menos 2.5": {
+              "apuestas": 131,
+              "yieldPct": -16.4
+            },
+            "Visita 1X2": {
+              "apuestas": 126,
+              "yieldPct": 9.3
+            },
+            "Local DNB": {
+              "apuestas": 383,
+              "yieldPct": 0
+            }
+          }
+        },
+        "Regla \"segura\" del agente": {
+          "apuestas": 8539,
+          "aciertoPct": 53.1,
+          "reembolsos": 226,
+          "gananciaUnidades": -256.1,
+          "yieldPct": -3,
+          "ic95Pct": [
+            -5,
+            -1
+          ],
+          "porTemporada": {
+            "2021": {
+              "apuestas": 1429,
+              "yieldPct": 0.3
+            },
+            "2122": {
+              "apuestas": 1471,
+              "yieldPct": -7.6
+            },
+            "2223": {
+              "apuestas": 1449,
+              "yieldPct": -2.9
+            },
+            "2324": {
+              "apuestas": 1351,
+              "yieldPct": 2.5
+            },
+            "2425": {
+              "apuestas": 1346,
+              "yieldPct": -3.1
+            },
+            "2526": {
+              "apuestas": 1303,
+              "yieldPct": -6.4
+            },
+            "2627": {
+              "apuestas": 190,
+              "yieldPct": -8.1
+            }
+          },
+          "porMercado": {
+            "Más 2.5": {
+              "apuestas": 4760,
+              "yieldPct": -1.7
+            },
+            "Local o Empate (1X)": {
+              "apuestas": 244,
+              "yieldPct": -11.3
+            },
+            "Menos 2.5": {
+              "apuestas": 457,
+              "yieldPct": -8.8
+            },
+            "Visita DNB": {
+              "apuestas": 555,
+              "yieldPct": -2.7
+            },
+            "Visita 1X2": {
+              "apuestas": 891,
+              "yieldPct": -4.8
+            },
+            "Visita o Empate (X2)": {
+              "apuestas": 682,
+              "yieldPct": -2.9
+            },
+            "Local DNB": {
+              "apuestas": 298,
+              "yieldPct": -0.3
+            },
+            "Local 1X2": {
+              "apuestas": 652,
+              "yieldPct": -4.3
+            }
+          }
+        }
+      }
+    }
+  }
+}

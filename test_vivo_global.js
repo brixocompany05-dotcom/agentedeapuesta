@@ -1,0 +1,266 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const VIVO = require('./ia/vivo_global');
+const CON = require('./ia/conocimiento_vivo');
+const MC = require('./ia/memoria_casos');
+const AF = require('./analitica_futbol');
+const CENT = require('./centinela_quant');
+const { DatabaseSync } = require('node:sqlite');
+const fs = require('node:fs');
+
+test('todos los módulos cargan sin referencias rotas a ticket_system o bankroll_engine', () => {
+    assert.equal(typeof VIVO.resolverConsultaEnVivo, 'function');
+    assert.equal(typeof CON.evaluarJugadaReal, 'function');
+    assert.equal(typeof AF.procesarConsulta, 'function');
+    assert.equal(typeof CENT.responderEnVivo, 'function');
+    assert.doesNotThrow(() => require('./cerebro_adaptativo'));
+    assert.doesNotThrow(() => require('./nvidia_cerebro'));
+    assert.doesNotThrow(() => require('./ia/mercados'));
+});
+
+test('rechaza partidos que NO están en vivo', () => {
+    const sel = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: '1', ligaNombre: 'Test', minuto: 0, estado: '15:00',
+            esEnVivo: false, esFinal: false, telemetriaDisponible: false,
+            local: { nombre: 'Barca', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Madrid', goles: 0, rojas: 0 }
+        },
+        estado: VIVO.calcularEstadoEnVivo({
+            minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+            lambdaBaseL: 1.5, lambdaBaseV: 1.2, rho: -0.05
+        })
+    });
+    assert.equal(sel.operar, false);
+    assert.match(sel.decision, /NO ESTÁ EN VIVO/);
+});
+
+test('rechaza partidos en vivo sin telemetría a partir del min 10 (no adivina a ciegas)', () => {
+    const info = {
+        partidoId: '2', ligaNombre: 'Liga Amistosa', minuto: 35, estado: "35'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: false,
+        local: { nombre: 'Equipo A', goles: 0, rojas: 0 },
+        visitante: { nombre: 'Equipo B', goles: 0, rojas: 0 }
+    };
+    const estado = VIVO.calcularEstadoEnVivo({
+        minuto: 35, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+        lambdaBaseL: 1.4, lambdaBaseV: 1.1, rho: 0
+    });
+    const sel = VIVO.seleccionarJugadaEnVivo({ info, estado });
+    assert.equal(sel.operar, false);
+    assert.match(sel.decision, /SIN ESTADÍSTICAS/);
+});
+
+test('veto por tarjeta roja y posesión estéril, más bloqueo en descuento (>=84)', () => {
+    const baseInfo = {
+        partidoId: '3', ligaNombre: 'Liga Test', minuto: 55, estado: "55'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+        local: { nombre: 'Rojo FC', goles: 0, rojas: 1 },
+        visitante: { nombre: 'Azul FC', goles: 0, rojas: 0 }
+    };
+    // Local tiene roja pero tuvo posesión estéril (68% con 1 tiro al arco)
+    const estado = VIVO.calcularEstadoEnVivo({
+        minuto: 55, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 7, corners: 3, possessionPct: 68, saves: 1, redCards: 1 },
+        statsV: { shotsOnTarget: 1, totalShots: 4, corners: 2, possessionPct: 32, saves: 1, redCards: 0 },
+        rojasLocal: 1, rojasVisita: 0, telemetriaDisponible: true,
+        lambdaBaseL: 1.5, lambdaBaseV: 1.1, rho: -0.05
+    });
+    assert.equal(estado.posesionEsterilL, true);
+    const sel = VIVO.seleccionarJugadaEnVivo({ info: baseInfo, estado });
+    if (sel.operar && sel.jugada) {
+        assert.notEqual(sel.jugada.clave, 'L');
+        assert.notEqual(sel.jugada.clave, 'PROX_GOL_L');
+    }
+
+    // Minuto 85 bloquea entrada nueva
+    const selTarde = VIVO.seleccionarJugadaEnVivo({
+        info: { ...baseInfo, minuto: 85, estado: "85'", local: { nombre: 'Rojo FC', goles: 1, rojas: 0 } },
+        estado: { ...estado, minuto: 85 }
+    });
+    assert.equal(selTarde.operar, false);
+});
+
+test('produce probabilidades y lambdas distintas según forma y presión real (no estático 42.8/26.6/30.6)', () => {
+    const fFuerte = { pj: 10, gfMedio: 2.3, gcMedio: 0.7 };
+    const fDebil = { pj: 10, gfMedio: 0.6, gcMedio: 2.1 };
+    const base1 = VIVO.estimarFuerzaBase({ ligaId: 'liga.cualquiera', local: 'A', visita: 'B', formaL: fFuerte, formaV: fDebil });
+    const base2 = VIVO.estimarFuerzaBase({ ligaId: 'liga.cualquiera', local: 'C', visita: 'D', formaL: fDebil, formaV: fFuerte });
+    assert.ok(base1.lambdaBaseL > base2.lambdaBaseL);
+    assert.ok(base2.lambdaBaseV > base1.lambdaBaseV);
+
+    const est = VIVO.calcularEstadoEnVivo({
+        minuto: 38, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 7, totalShots: 14, corners: 6, possessionPct: 60, saves: 0, redCards: 0 },
+        statsV: { shotsOnTarget: 0, totalShots: 2, corners: 1, possessionPct: 40, saves: 6, redCards: 0 },
+        telemetriaDisponible: true,
+        lambdaBaseL: base1.lambdaBaseL, lambdaBaseV: base1.lambdaBaseV, rho: base1.rho
+    });
+    const info = {
+        partidoId: '999', ligaNombre: 'Primera Division', minuto: 38, estado: "38'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+        local: { nombre: 'Equipo Dominante', goles: 0, rojas: 0 },
+        visitante: { nombre: 'Equipo Encerrado', goles: 0, rojas: 0 }
+    };
+    const sel = VIVO.seleccionarJugadaEnVivo({ info, estado: est, formaL: fFuerte, formaV: fDebil });
+    assert.equal(sel.operar, true);
+    assert.ok(sel.jugada);
+
+    const salida = VIVO.formatearAnalisisEnVivo({ info, estado: est, seleccion: sel });
+    assert.equal(/%/.test(salida), false, 'No debe mostrar porcentajes');
+    assert.equal(/@\d/.test(salida), false, 'No debe inventar cuotas');
+    assert.equal(/\/anotar|\/confirmar|bankroll|monto|capital|ticket_borrador/i.test(salida), false, 'No debe mencionar tickets ni montos');
+});
+
+test('conocimiento_vivo evalúa Próximo Gol, 1X2, DNB, Over/Under y eventos ESPN correctamente', () => {
+    // Caso 1: Próximo Gol Local cuando iban 1-0 y termina 2-0 -> GANADA
+    assert.equal(CON.evaluarJugadaReal({
+        clave: 'PROX_GOL_L', mercado: 'Próximo Gol: Barca', local: 'Barca', visita: 'Madrid',
+        gL: 2, gV: 0, golesAlMomento: { local: 1, visita: 0 }
+    }), 'GANADA');
+
+    // Caso 2: Ambos anotan después (1-0 -> 2-1); usar summary mock para resolver quién marcó el 2do gol
+    const scorer = CON.extraerProximoGolScorerDeSummary({
+        header: {
+            competitions: [{
+                details: [
+                    { scoringPlay: true, clock: { value: 600 }, team: { id: 'L1' } },
+                    { scoringPlay: true, clock: { value: 2400 }, team: { id: 'V1' } },
+                    { scoringPlay: true, clock: { value: 3600 }, team: { id: 'L1' } }
+                ]
+            }]
+        }
+    }, 'L1', 'V1', { local: 1, visita: 0 });
+    assert.equal(scorer, 'visitante');
+    assert.equal(CON.evaluarJugadaReal({
+        clave: 'PROX_GOL_L', mercado: 'Próximo Gol: Barca', local: 'Barca', visita: 'Madrid',
+        gL: 2, gV: 1, golesAlMomento: { local: 1, visita: 0 }, proximoGolScorer: scorer
+    }), 'PERDIDA');
+
+    // Caso 3: Over / Under / DNB
+    assert.equal(CON.evaluarJugadaReal({ clave: 'OVER_2.5', mercado: 'Más de 2.5 Goles', gL: 2, gV: 1 }), 'GANADA');
+    assert.equal(CON.evaluarJugadaReal({ clave: 'UNDER_2.5', mercado: 'Menos de 2.5 Goles', gL: 1, gV: 1 }), 'GANADA');
+    assert.equal(CON.evaluarJugadaReal({ clave: 'DNB_L', mercado: 'Barca (DNB)', local: 'Barca', visita: 'Madrid', gL: 1, gV: 1 }), 'PUSH');
+
+    const resumen = CON.formatearResumenAprendizaje();
+    assert.match(resumen, /APRENDIZAJE/i);
+});
+
+test('coincideNombre empareja alias, abreviaciones y typos sin ReferenceError', () => {
+    assert.equal(VIVO.coincideNombre('Barca', 'Barcelona'), true);
+    assert.equal(VIVO.coincideNombre('Mozambique', 'Mozambique'), true);
+    assert.equal(VIVO.coincideNombre('Real Madrd', 'Real Madrid'), true);
+    assert.equal(VIVO.coincideNombre('Arsenal', 'Chelsea'), false);
+});
+
+test('procesarConsulta bloquea próximos partidos y responde /start y /aprendizaje sin tickets ni montos', async () => {
+    const rProx = await AF.procesarConsulta('/proximos', []);
+    assert.match(rProx, /SOLO ANALIZO PARTIDOS EN VIVO/);
+
+    const rStart = await AF.procesarConsulta('/start', []);
+    assert.equal(/\/anotar|\/confirmar|\/tickets|\/bankroll|\/monto/i.test(rStart), false);
+    assert.match(rStart, /\/radar/);
+    assert.match(rStart, /\/aprendizaje/);
+
+    const rApr = await AF.procesarConsulta('/aprendizaje', []);
+    assert.match(rApr, /RETROALIMENTACI/i);
+});
+
+test('memoria_casos calcula deltas recientes (wonCorners), cierra casos, recupera similares (RAG) y valida walk-forward en SQLite en memoria', () => {
+    const dbMem = new DatabaseSync(':memory:');
+    MC.asegurarTablaObservaciones(dbMem);
+
+    // 1. Delta reciente con wonCorners
+    MC.guardarObservacionVivo({
+        partidoId: 'P_DELTA', ligaId: 'test', ligaNombre: 'Test', local: 'L', visita: 'V',
+        minuto: 30, golesL: 0, golesV: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 50, saves: 1, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 2, wonCorners: 1, possessionPct: 50, saves: 1, redCards: 0 }
+    }, dbMem);
+
+    const delta = MC.calcularDeltaReciente('P_DELTA', 45,
+        { shotsOnTarget: 5, totalShots: 9, wonCorners: 4 },
+        { shotsOnTarget: 1, totalShots: 3, wonCorners: 1 },
+        dbMem
+    );
+    assert.equal(delta.disponible, true);
+    assert.equal(delta.deltaMin, 15);
+    assert.equal(delta.deltaSotL, 4);
+    assert.equal(delta.deltaCorL, 3);
+
+    // 2. Poblar 32 partidos cerrados para RAG + walk-forward (con señal real en sot/deltas)
+    const existiaModelo = fs.existsSync(MC.RUTA_MODELO_VIVO);
+    const backupModelo = existiaModelo ? fs.readFileSync(MC.RUTA_MODELO_VIVO, 'utf8') : null;
+    try {
+        for (let i = 0; i < 32; i++) {
+            const pid = `HIST_${i}`;
+            const hayGol = i % 2 === 0;
+            for (const min of [35, 58]) {
+                MC.guardarObservacionVivo({
+                    partidoId: pid, ligaId: 'test', ligaNombre: 'Test', local: 'A', visita: 'B',
+                    fecha: new Date(Date.UTC(2026, 0, 1 + i, 12, min)).toISOString(),
+                    minuto: min, golesL: 0, golesV: 0,
+                    statsL: { shotsOnTarget: hayGol ? 6 : 1, totalShots: hayGol ? 12 : 3, wonCorners: hayGol ? 5 : 1, possessionPct: 55, saves: 1, redCards: 0 },
+                    statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 45, saves: 2, redCards: 0 },
+                    delta: { deltaMin: 15, deltaSotL: hayGol ? 3 : 0, deltaSotV: 0, deltaShotsL: 5, deltaShotsV: 1, deltaCorL: 2, deltaCorV: 0 },
+                    lambdaBaseL: 1.5, lambdaBaseV: 1.0, lambdaVivoL: hayGol ? 2.2 : 0.7, lambdaVivoV: 0.8,
+                    jugadaClave: hayGol ? 'PROX_GOL_L' : 'UNDER_1.5',
+                    jugadaMercado: hayGol ? 'Próximo Gol: A' : 'Menos de 1.5 Goles'
+                }, dbMem);
+            }
+            const cRes = MC.cerrarObservacionesPartido({
+                partidoId: pid, local: 'A', visita: 'B',
+                gL: hayGol ? 1 : 0, gV: 0, dbOverride: dbMem
+            });
+            assert.equal(cRes.cerradas, 2);
+        }
+
+        const sim = MC.buscarCasosSimilares({
+            minuto: 56, gL: 0, gV: 0, sotL: 5, sotV: 1, corL: 5, corV: 1, rojasL: 0, rojasV: 0, deltaSotL: 3, deltaSotV: 0
+        }, 10, dbMem);
+        assert.ok(sim.totalSimilares >= 5);
+        assert.match(sim.resumenTexto, /Experiencia previa/);
+
+        const wf = MC.entrenarWalkForward(dbMem);
+        assert.equal(wf.entrenado, true);
+        assert.equal(wf.validadoWalkForward, true);
+        assert.ok(wf.logLossOutOfSample < wf.logLossBaseline);
+    } finally {
+        if (existiaModelo) fs.writeFileSync(MC.RUTA_MODELO_VIVO, backupModelo, 'utf8');
+        else if (fs.existsSync(MC.RUTA_MODELO_VIVO)) fs.unlinkSync(MC.RUTA_MODELO_VIVO);
+    }
+});
+
+test('firebase_sync sanitiza documentos, protege IDs y se desactiva automáticamente en node --test', () => {
+    const FB = require('./ia/firebase_sync');
+    assert.equal(FB.syncDeshabilitado(), true);
+    assert.equal(FB.docIdSeguro('a/b\\c'), 'a_b_c');
+    assert.equal(FB.docIdSeguro('..'), 'item');
+    const clean = FB.sanitizarDoc({
+        a: 1,
+        b: Number.NaN,
+        c: undefined,
+        d: Infinity,
+        'con.punto': { nested: [1, undefined, 2] }
+    });
+    assert.equal(clean.a, 1);
+    assert.equal(clean.b, null);
+    assert.equal('c' in clean, false);
+    assert.equal(clean.d, null);
+    assert.deepEqual(clean.con_punto, { nested: [1, null, 2] });
+
+    const prevJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    try {
+        process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({ project_id: 'demo-render', client_email: 'a@b.iam.gserviceaccount.com' });
+        const cred = FB.cargarCredencial();
+        assert.equal(cred.credJson.project_id, 'demo-render');
+        assert.equal(cred.origen, 'env:FIREBASE_SERVICE_ACCOUNT_JSON');
+    } finally {
+        if (prevJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+        else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevJson;
+    }
+});
+
