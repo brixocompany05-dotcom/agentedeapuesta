@@ -506,6 +506,34 @@ function construirBloqueContextoProfundo(analisis) {
     return lineas.join('\n');
 }
 
+function sanitizarTextoTelegram(raw) {
+    const txt = String(raw || '').trim();
+    if (!txt || /bankroll|capital|presupuesto|apuesta responsable/i.test(txt)) return '';
+    return txt
+        .replace(/^```(?:json|html|markdown|md)?\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+        .replace(/__([^_\n]+)__/g, '<b>$1</b>')
+        .replace(/^#{1,6}\s+/gm, '')
+        .replace(/\s*\([^()\n]*%[^()\n]*\)/g, '')
+        .replace(/(\d+(?:[.,]\d+)?)\s*%/g, '$1 pct')
+        .replace(/%/g, '')
+        .replace(/\s*@\s*/g, ' en ')
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+function decodificarCadenaJson(s) {
+    return String(s || '')
+        .replace(/\\n/g, '\n')
+        .replace(/\\r/g, '')
+        .replace(/\\t/g, ' ')
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, '\\')
+        .trim();
+}
+
 function parsearRespuestaCriticaLLM(raw) {
     const limpio = String(raw || '').trim();
     if (!limpio) return { okJson: false, vetoContextual: false, razonVeto: '', respuesta: '' };
@@ -528,7 +556,28 @@ function parsearRespuestaCriticaLLM(raw) {
             }
         } catch (e) {}
     }
-    return { okJson: false, vetoContextual: false, razonVeto: '', respuesta: limpio };
+
+    // Rescate tolerante cuando el JSON tiene saltos de línea sin escapar o truncado menor
+    const mResp = sinFence.match(/"respuesta"\s*:\s*"((?:[^"\\]|\\.)*)"?/s);
+    if (mResp && mResp[1]) {
+        const respRescatada = decodificarCadenaJson(mResp[1]).replace(/["}\s]+$/, '').trim();
+        if (respRescatada.length >= 12) {
+            const mVeto = sinFence.match(/"veto_contextual"\s*:\s*(true|false)/i);
+            const mRazon = sinFence.match(/"razon_veto"\s*:\s*"((?:[^"\\]|\\.)*)"/s);
+            return {
+                okJson: true,
+                vetoContextual: Boolean(mVeto && mVeto[1].toLowerCase() === 'true'),
+                razonVeto: mRazon ? decodificarCadenaJson(mRazon[1]) : '',
+                respuesta: respRescatada
+            };
+        }
+    }
+
+    // Nunca filtrar JSON roto o llaves crudas como texto final
+    if (/^\s*\{/.test(sinFence) || /"veto_contextual"|"razon_veto"|"respuesta"\s*:/.test(sinFence)) {
+        return { okJson: false, vetoContextual: false, razonVeto: '', respuesta: '' };
+    }
+    return { okJson: false, vetoContextual: false, razonVeto: '', respuesta: sinFence };
 }
 
 /**
@@ -580,17 +629,19 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
 
             if (!resp || !resp.ok || !resp.texto) return textoBaseLocal;
             const parsed = parsearRespuestaCriticaLLM(resp.texto);
-            if (!parsed.respuesta || /%/.test(parsed.respuesta) || /bankroll|capital|presupuesto|apuesta responsable/i.test(parsed.respuesta)) {
-                return textoBaseLocal;
+            const respLimpia = sanitizarTextoTelegram(parsed.respuesta);
+            if (!respLimpia) return textoBaseLocal;
+            if (parsed.vetoContextual && parsed.razonVeto) {
+                const razonLimpia = sanitizarTextoTelegram(parsed.razonVeto);
+                if (razonLimpia) {
+                    seleccion.operar = false;
+                    seleccion.decision = 'VETADO POR AUDITORÍA CONTEXTUAL IA';
+                    seleccion.jugada = null;
+                    seleccion.alternativa = null;
+                    seleccion.motivos = [`Auditoría contextual IA: ${razonLimpia}`, ...(seleccion.motivos || [])];
+                }
             }
-            if (parsed.vetoContextual && parsed.razonVeto && !/%/.test(parsed.razonVeto)) {
-                seleccion.operar = false;
-                seleccion.decision = 'VETADO POR AUDITORÍA CONTEXTUAL IA';
-                seleccion.jugada = null;
-                seleccion.alternativa = null;
-                seleccion.motivos = [`Auditoría contextual IA: ${parsed.razonVeto}`, ...(seleccion.motivos || [])];
-            }
-            return parsed.respuesta;
+            return respLimpia;
         }
 
         const systemHumano =
@@ -616,10 +667,9 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
         ]);
 
         if (!resp || !resp.ok || !resp.texto) return textoBaseLocal;
-        if (/%/.test(resp.texto) || /bankroll|capital|presupuesto|apuesta responsable/i.test(resp.texto)) {
-            return textoBaseLocal;
-        }
-        return resp.texto.trim();
+        const parsedHumano = parsearRespuestaCriticaLLM(resp.texto);
+        const limpio = sanitizarTextoTelegram(parsedHumano.respuesta || resp.texto);
+        return limpio || textoBaseLocal;
     } catch (e) {
         return textoBaseLocal;
     }
@@ -774,6 +824,7 @@ module.exports = {
     redactarConVocabularioInteligente,
     construirBloqueContextoProfundo,
     parsearRespuestaCriticaLLM,
+    sanitizarTextoTelegram,
     responderConversacionHumana,
     formatearResumenAprendizaje
 };

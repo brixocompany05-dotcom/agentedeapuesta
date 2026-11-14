@@ -284,9 +284,115 @@ function formatearAuditoriaTexto(audit) {
     return lineas.join('\n');
 }
 
+/**
+ * Devuelve los últimos `limite` picks únicos cerrados del Paper Trading (1 por partido,
+ * tomando el primer snapshot aprobado de cada partido para consistencia con la auditoría)
+ * ordenados del más reciente al más antiguo, junto con el balance acumulado total.
+ */
+function obtenerHistorialReciente(limite = 12, dbOverride = null) {
+    const vacio = { totalUnicos: 0, resumen: calcularSerieFinanciera([]), picks: [] };
+    try {
+        const db = dbOverride || obtenerDBPorDefecto();
+        let cols = new Set();
+        try {
+            cols = new Set(db.prepare('PRAGMA table_info(predicciones_ia)').all().map(c => c.name));
+        } catch (e) {
+            return vacio;
+        }
+        if (!cols.has('partido_id') || !cols.has('acierto') || !cols.has('cuota')) return vacio;
+
+        const selLiga = cols.has('liga') ? 'liga' : 'NULL AS liga';
+        const selMarc = cols.has('marcador_final') ? 'marcador_final' : 'NULL AS marcador_final';
+        const selMeta = cols.has('metadata_json') ? 'metadata_json' : 'NULL AS metadata_json';
+
+        const rows = db.prepare(`
+            SELECT partido_id, ${selLiga}, fecha, fecha_analisis, minuto,
+                   local, visitante, mercado, cuota, acierto, ${selMarc}, ${selMeta}
+            FROM predicciones_ia
+            WHERE y_real IS NOT NULL AND aprobado = 1 AND cuota > 1.01 AND cuota <= 15
+              AND acierto IN (0, 1)
+            ORDER BY COALESCE(fecha_analisis, fecha) ASC, COALESCE(minuto, 0) ASC
+        `).all();
+
+        const unicos = [];
+        const vistos = new Set();
+        for (const r of rows) {
+            if (!r.partido_id || vistos.has(r.partido_id)) continue;
+            vistos.add(r.partido_id);
+            const cuota = Number(r.cuota);
+            const gano = Number(r.acierto) === 1;
+            let marcador = r.marcador_final || null;
+            if (!marcador && r.metadata_json) {
+                try {
+                    const meta = JSON.parse(r.metadata_json);
+                    if (meta && meta.marcadorFinal) marcador = meta.marcadorFinal;
+                } catch (e) {}
+            }
+            unicos.push({
+                partidoId: r.partido_id,
+                liga: r.liga || '',
+                fecha: r.fecha_analisis || r.fecha || '',
+                minuto: Number.isFinite(Number(r.minuto)) ? Number(r.minuto) : null,
+                local: r.local || 'Local',
+                visitante: r.visitante || 'Visita',
+                mercado: r.mercado || 'Mercado',
+                cuota: Number(cuota.toFixed(2)),
+                gano,
+                netUnidades: Number((gano ? (cuota - 1) : -1).toFixed(2)),
+                marcadorFinal: marcador
+            });
+        }
+
+        const resumen = calcularSerieFinanciera(unicos);
+        const topN = Math.max(1, Number(limite) || 12);
+        const picks = unicos.slice(-topN).reverse();
+        return { totalUnicos: unicos.length, resumen, picks };
+    } catch (e) {
+        return vacio;
+    }
+}
+
+/**
+ * Formatea el historial reciente de Paper Trading en HTML limpio para Telegram (sin % ni @).
+ */
+function formatearHistorialTexto(hist) {
+    if (!hist || !Array.isArray(hist.picks) || hist.picks.length === 0) {
+        return `📋 <b>HISTORIAL PAPER TRADING</b>\n\n` +
+               `<i>Aún no hay picks aprobados cerrados en el registro para mostrar.</i>\n` +
+               `Usa <b>/radar</b> o consulta partidos en vivo para empezar a acumular historial verificado.`;
+    }
+
+    const r = hist.resumen || calcularSerieFinanciera([]);
+    const signoBal = r.profitUnidades >= 0 ? '+' : '';
+    const lineas = [
+        `📋 <b>HISTORIAL PAPER TRADING (últimos ${hist.picks.length} de ${hist.totalUnicos} únicos)</b>`,
+        `⚖️ <b>Balance global:</b> ${r.ganados}-${r.perdidos} · ${signoBal}${r.profitUnidades}u · DD max ${r.maxDrawdownUnidades}u`,
+        ``
+    ];
+
+    hist.picks.forEach((p, idx) => {
+        const ico = p.gano ? '✅' : '❌';
+        const signo = p.netUnidades >= 0 ? '+' : '';
+        const minTxt = p.minuto !== null ? ` · min ${p.minuto}'` : '';
+        const marcTxt = p.marcadorFinal ? ` (${p.marcadorFinal})` : '';
+        const mktLimpio = String(p.mercado || '').replace(/%/g, 'pct').replace(/\s*@\s*/g, ' en ').replace(/\s{2,}/g, ' ').trim();
+        const parTxt = `${String(p.local).replace(/@/g, '').trim()} vs ${String(p.visitante).replace(/@/g, '').trim()}`;
+        const cuotaTxt = Number(p.cuota).toFixed(2);
+        const netTxt = Number(p.netUnidades).toFixed(2);
+        lineas.push(
+            `${idx + 1}. ${ico} <b>${parTxt}</b>${marcTxt}\n` +
+            `   🎯 ${mktLimpio}${minTxt} · Cuota ${cuotaTxt} · <b>${signo}${netTxt}u</b>`
+        );
+    });
+
+    return lineas.join('\n');
+}
+
 module.exports = {
     evaluarCalibracionWalkForward,
     auditarPaperTrading,
     auditarSistemaCompleto,
-    formatearAuditoriaTexto
+    formatearAuditoriaTexto,
+    obtenerHistorialReciente,
+    formatearHistorialTexto
 };

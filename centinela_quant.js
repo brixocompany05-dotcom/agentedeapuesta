@@ -123,7 +123,7 @@ function guardarAlertaEnHistorial(alerta) {
 }
 
 // Comandos locales de consulta directa (cero tickets, cero bankroll, cero sermones)
-const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|partidos|proximos|proximos partidos|ratings|alineaciones|aprendizaje|conocimiento|\/clear|\/new|\/reset|\/start|\/ayuda|\/menu|\/ratings|\/alineaciones|\/aprendizaje|\/conocimiento|\/lecciones|\/partidos|\/agenda|\/proximos)\b/i;
+const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|partidos|proximos|proximos partidos|ratings|alineaciones|aprendizaje|conocimiento|historial|paper|\/clear|\/new|\/reset|\/start|\/ayuda|\/menu|\/ratings|\/alineaciones|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/paper|\/partidos|\/agenda|\/proximos)\b/i;
 
 /**
  * Motor único EN VIVO: busca cualquier partido/equipo del mundo jugándose AHORA
@@ -186,6 +186,7 @@ async function escucharMensajesTelegram() {
                 if (texto === '/ratings') texto = 'ratings';
                 if (texto === '/alineaciones') texto = 'alineaciones';
                 if (texto === '/aprendizaje' || texto === '/conocimiento' || texto === '/lecciones') texto = 'aprendizaje';
+                if (texto === '/historial' || texto === '/paper') texto = 'historial';
                 if (texto === '/clear' || texto === '/new' || texto === '/reset') texto = '/clear';
                 if (texto === '/start' || texto === '/ayuda' || texto === '/menu') texto = 'hola';
 
@@ -425,6 +426,7 @@ async function configurarComandosBot() {
         const comandos = [
             { command: "radar", description: "📡 Buscar mejores jugadas EN VIVO ahora mismo" },
             { command: "partidos", description: "🔴 Ver partidos en vivo en curso ahora" },
+            { command: "historial", description: "📋 Últimos picks cerrados del Paper Trading" },
             { command: "aprendizaje", description: "🧠 Ver conocimiento y evolución del motor" },
             { command: "clear", description: "🧹 Limpiar chat y reiniciar contexto" },
             { command: "ayuda", description: "ℹ️ Cómo pedir jugadas en vivo" }

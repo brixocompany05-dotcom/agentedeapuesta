@@ -859,6 +859,78 @@ test('separa proyección del algoritmo vs decisión operativa aún cuando no rec
     assert.equal(dossier.includes('%'), false);
 });
 
+test('19. Historial Paper Trading (/historial, /paper) y sanitización/rescate LLM tolerante', async () => {
+    const BT = require('./ia/backtest_roi');
+    const dbMem = new DatabaseSync(':memory:');
+    dbMem.exec(`
+        CREATE TABLE predicciones_ia (
+            id TEXT PRIMARY KEY, partido_id TEXT, liga TEXT, div TEXT, fecha TEXT,
+            local TEXT, visitante TEXT, prob_local REAL, prob_empate REAL, prob_visita REAL,
+            mercado TEXT, cuota REAL, aprobado INTEGER, marcador_final TEXT,
+            y_real INTEGER, acierto INTEGER, minuto INTEGER, metadata_json TEXT, fecha_analisis TEXT
+        );
+    `);
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P1_25', 'M1', 'eng.1', 'E0', '2026-11-13', 'Arsenal', 'Chelsea', 0.65, 0.20, 0.15,
+        'Arsenal (1X2)', 1.85, 1, '2-0', 0, 1, 25, '{}', '2026-11-13T15:00:00Z'
+    );
+    // Snapshot duplicado del mismo M1 (debe quedar 1 solo registro)
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P1_60', 'M1', 'eng.1', 'E0', '2026-11-13', 'Arsenal', 'Chelsea', 0.80, 0.12, 0.08,
+        'Arsenal (1X2)', 1.25, 1, '2-0', 0, 1, 60, '{}', '2026-11-13T15:35:00Z'
+    );
+    // Partido más reciente M2 (fallado)
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P2_40', 'M2', 'esp.1', 'SP1', '2026-11-14', 'Sevilla', 'Betis', 0.52, 0.28, 0.20,
+        'Sevilla @ Casa (1X2)', 2.10, 1, '1-1', 1, 0, 40, '{}', '2026-11-14T18:00:00Z'
+    );
+
+    const hist = BT.obtenerHistorialReciente(10, dbMem);
+    assert.equal(hist.totalUnicos, 2);
+    assert.equal(hist.picks.length, 2);
+    // Más reciente primero (M2 antes que M1) y sin duplicar M1
+    assert.equal(hist.picks[0].partidoId, 'M2');
+    assert.equal(hist.picks[1].partidoId, 'M1');
+    assert.equal(hist.picks[1].cuota, 1.85);
+    assert.equal(hist.resumen.ganados, 1);
+    assert.equal(hist.resumen.perdidos, 1);
+    assert.equal(hist.resumen.profitUnidades, -0.15);
+
+    const html = BT.formatearHistorialTexto(hist);
+    assert.match(html, /HISTORIAL PAPER TRADING/);
+    assert.match(html, /Sevilla vs Betis<\/b> \(1-1\)/);
+    assert.match(html, /Arsenal vs Chelsea<\/b> \(2-0\)/);
+    assert.match(html, /Sevilla en Casa \(1X2\)/);
+    assert.equal(html.includes('%'), false);
+    assert.equal(html.includes('@'), false);
+
+    // Enrutamiento en AF.procesarConsulta para /historial y /paper
+    const rHist = await AF.procesarConsulta('/historial', []);
+    const rPaper = await AF.procesarConsulta('/paper', []);
+    assert.match(rHist, /HISTORIAL PAPER TRADING/);
+    assert.match(rPaper, /HISTORIAL PAPER TRADING/);
+    assert.equal(rHist.includes('%'), false);
+
+    // Rescate de JSON con salto de línea sin escapar + limpieza de ** y %
+    const jsonRoto = `{"veto_contextual": false, "razon_veto": "", "respuesta": "**Buen momento** del local (68%)\nLlega con 65% de control en campo rival."}`;
+    const parsed = CON.parsearRespuestaCriticaLLM(jsonRoto);
+    assert.equal(parsed.okJson, true);
+    assert.equal(parsed.vetoContextual, false);
+    const limpia = CON.sanitizarTextoTelegram(parsed.respuesta);
+    assert.match(limpia, /<b>Buen momento<\/b>/);
+    assert.match(limpia, /65 pct de control/);
+    assert.equal(limpia.includes('%'), false);
+    assert.equal(limpia.includes('**'), false);
+
+    // JSON irrecuperable no debe filtrarse como texto crudo
+    const jsonBasura = `{"veto_contextual": true, "razon_veto": "algo"`;
+    const parsedBasura = CON.parsearRespuestaCriticaLLM(jsonBasura);
+    assert.equal(parsedBasura.respuesta, '');
+
+    // Bloqueo explícito de menciones de bankroll
+    assert.equal(CON.sanitizarTextoTelegram('Cuida tu bankroll siempre.'), '');
+});
+
 
 
 

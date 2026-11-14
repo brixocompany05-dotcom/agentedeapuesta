@@ -811,6 +811,7 @@ async function procesarConsulta(mensaje, partidos) {
                `⚡ <b>Comandos:</b>\n` +
                `• <b>/radar</b> — Buscar mejores jugadas EN VIVO ahora mismo\n` +
                `• <b>/partidos</b> — Ver lista de partidos en curso\n` +
+               `• <b>/historial</b> — Ver últimos picks cerrados (Paper Trading)\n` +
                `• <b>/aprendizaje</b> — Ver evolución y conocimiento aprendido`;
     }
 
@@ -822,6 +823,7 @@ async function procesarConsulta(mensaje, partidos) {
                `• Escríbeme un partido o equipo en curso: ej. <code>Barca vs Madrid</code>, <code>Arsenal</code>, <code>Boca</code>\n` +
                `• <b>/radar</b> — Buscar las mejores jugadas EN VIVO ahora\n` +
                `• <b>/partidos</b> — Ver partidos jugándose en este instante\n` +
+               `• <b>/historial</b> — Ver últimos picks cerrados (Paper Trading)\n` +
                `• <b>/aprendizaje</b> — Ver qué ha aprendido el motor\n` +
                `• <b>/clear</b> — Limpiar el contexto del chat`;
     }
@@ -830,6 +832,12 @@ async function procesarConsulta(mensaje, partidos) {
     if (/^(aprendizaje|conocimiento|lecciones|errores|memoria|\/aprendizaje|\/conocimiento|\/lecciones)$/i.test(texto)) {
         const { formatearResumenAprendizaje } = require('./ia/conocimiento_vivo');
         return formatearResumenAprendizaje();
+    }
+
+    // 4.5 Historial reciente de Paper Trading (/historial, /paper)
+    if (/^(historial|paper|\/historial|\/paper)$/i.test(texto)) {
+        const BT = require('./ia/backtest_roi');
+        return BT.formatearHistorialTexto(BT.obtenerHistorialReciente(12));
     }
 
     // 6.5 Ratings online
