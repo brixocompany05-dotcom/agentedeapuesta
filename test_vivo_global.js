@@ -569,5 +569,93 @@ test('Fase 2: LLM recibe telemetría profunda completa, parsea veto contextual J
     assert.equal(row.blk_v, 4);
 });
 
+test('Machine Learning real (GBDT binario + GBDT 1X2 multiclase + captura cuotas live) entrena, valida out-of-sample y predice', () => {
+    const fs = require('fs');
+    const { DatabaseSync } = require('node:sqlite');
+    const GBM = require('./ia/ml_gbm');
+    const MC = require('./ia/memoria_casos');
+
+    // 1. GBDT binario captura patrones no lineales y mejora log-loss sobre la tasa base
+    const X = [], y = [];
+    for (let i = 0; i < 80; i++) {
+        const alto = (i % 2 === 0);
+        X.push([1, 0.55, alto ? 0.6 : -0.6, alto ? 0.8 : -0.8, 0.5]);
+        y.push(alto ? 1 : 0);
+    }
+    const modBin = GBM.entrenarBinario({ X, y, nArboles: 20, maxDepth: 2, minHojas: 6, lr: 0.12 });
+    assert.ok(modBin && modBin.arboles.length === 20);
+    assert.ok(GBM.predecirBinario(modBin, [1, 0.55, 0.6, 0.8, 0.5]) > 0.8);
+    assert.ok(GBM.predecirBinario(modBin, [1, 0.55, -0.6, -0.8, 0.5]) < 0.2);
+
+    // 2. GBDT multiclase 1X2 produce distribución normalizada coherente con clases [L, E, V]
+    const Xm = [], ym = [];
+    for (let i = 0; i < 90; i++) {
+        const c = i % 3;
+        Xm.push([1, 0.6, c === 0 ? 1 : (c === 2 ? -1 : 0), c === 0 ? 0.7 : (c === 2 ? -0.7 : 0)]);
+        ym.push(c);
+    }
+    const mod1X2 = GBM.entrenarMulticlase({ X: Xm, y: ym, clases: 3, nArboles: 10, maxDepth: 2, minHojas: 6 });
+    const pL = GBM.predecirMulticlase(mod1X2, [1, 0.6, 1, 0.7]);
+    const pV = GBM.predecirMulticlase(mod1X2, [1, 0.6, -1, -0.7]);
+    assert.equal(pL.length, 3);
+    assert.ok(Math.abs(pL[0] + pL[1] + pL[2] - 1) < 1e-6);
+    assert.ok(pL[0] > pL[1] && pL[0] > pL[2], 'Clase local dominante debe liderar 1X2');
+    assert.ok(pV[2] > pV[0] && pV[2] > pV[1], 'Clase visita dominante debe liderar 1X2');
+
+    // 3. memoria_casos guarda cuotas live y entrenarWalkForward promueve GBDT + 1X2
+    const dbMem = new DatabaseSync(':memory:');
+    const existiaModelo = fs.existsSync(MC.RUTA_MODELO_VIVO);
+    const backupModelo = existiaModelo ? fs.readFileSync(MC.RUTA_MODELO_VIVO, 'utf8') : null;
+    try {
+        for (let i = 0; i < 36; i++) {
+            const pid = `GBM_${i}`;
+            const escenario = i % 3; // 0: domina L y gana/anota; 1: empate cerrado sin gol; 2: domina V y gana/anota
+            const hayGol = escenario !== 1;
+            for (const min of [32, 60]) {
+                MC.guardarObservacionVivo({
+                    partidoId: pid, ligaId: 'eng.1', ligaNombre: 'Premier', local: 'L', visita: 'V',
+                    fecha: new Date(Date.UTC(2026, 1, 1 + i, 15, min)).toISOString(),
+                    minuto: min,
+                    golesL: escenario === 0 ? 1 : 0,
+                    golesV: escenario === 2 ? 1 : 0,
+                    statsL: { shotsOnTarget: escenario === 0 ? 7 : 1, totalShots: escenario === 0 ? 14 : 3, wonCorners: escenario === 0 ? 6 : 1, possessionPct: escenario === 0 ? 64 : 38, effectiveClearance: 6, blockedShots: 2 },
+                    statsV: { shotsOnTarget: escenario === 2 ? 7 : 1, totalShots: escenario === 2 ? 14 : 3, wonCorners: escenario === 2 ? 6 : 1, possessionPct: escenario === 2 ? 64 : 38, effectiveClearance: 6, blockedShots: 2 },
+                    delta: { deltaMin: 15, deltaSotL: escenario === 0 ? 3 : 0, deltaSotV: escenario === 2 ? 3 : 0 },
+                    lambdaBaseL: 1.5, lambdaBaseV: 1.2,
+                    lambdaVivoL: escenario === 0 ? 2.3 : 0.7,
+                    lambdaVivoV: escenario === 2 ? 2.3 : 0.7,
+                    cuotas: { live: { H: 1.85, D: 3.5, A: 4.4, lineaTotales: 2.5, Over: 1.9, Under: 1.9 } }
+                }, dbMem);
+            }
+            MC.cerrarObservacionesPartido({
+                partidoId: pid, local: 'L', visita: 'V',
+                gL: escenario === 0 ? 2 : 0,
+                gV: escenario === 2 ? 2 : 0,
+                dbOverride: dbMem
+            });
+        }
+        const filaLive = dbMem.prepare('SELECT live_h, live_d, live_a, live_linea, live_over, live_under FROM observaciones_vivo LIMIT 1').get();
+        assert.equal(filaLive.live_h, 1.85);
+        assert.equal(filaLive.live_linea, 2.5);
+
+        const wf = MC.entrenarWalkForward(dbMem);
+        assert.equal(wf.entrenado, true);
+        assert.equal(wf.validadoWalkForward, true);
+        assert.ok(['LOGREG', 'GBDT', 'ENSEMBLE'].includes(wf.tipoGolGanador));
+        assert.ok(wf.logLossOutOfSample < wf.logLossBaseline);
+        assert.equal(wf.validado1X2, true);
+        assert.ok(wf.logLoss1X2OutOfSample < wf.logLoss1X2Baseline);
+
+        const probGol = MC.predecirProbGolAdicionalML({ minuto: 55, goles_l: 1, goles_v: 0, sot_l: 7, sot_v: 1, shots_l: 14, shots_v: 3, cor_l: 6, cor_v: 1, pos_l: 64, pos_v: 36, delta_sot_l: 3, delta_sot_v: 0, lambda_vivo_l: 2.3, lambda_vivo_v: 0.7 });
+        assert.ok(Number.isFinite(probGol) && probGol > 0.5);
+        const prob1X2 = MC.predecir1X2ML({ minuto: 55, goles_l: 1, goles_v: 0, sot_l: 7, sot_v: 1, shots_l: 14, shots_v: 3, cor_l: 6, cor_v: 1, pos_l: 64, pos_v: 36, delta_sot_l: 3, delta_sot_v: 0, lambda_vivo_l: 2.3, lambda_vivo_v: 0.7 });
+        assert.ok(Array.isArray(prob1X2) && prob1X2.length === 3 && prob1X2[0] > prob1X2[2]);
+    } finally {
+        if (existiaModelo) fs.writeFileSync(MC.RUTA_MODELO_VIVO, backupModelo, 'utf8');
+        else if (fs.existsSync(MC.RUTA_MODELO_VIVO)) fs.unlinkSync(MC.RUTA_MODELO_VIVO);
+    }
+});
+
+
 
 

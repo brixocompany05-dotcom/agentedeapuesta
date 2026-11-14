@@ -830,10 +830,12 @@ function calcularEstadoEnVivo(ctx) {
 
     // Si el modelo walk-forward ya acumuló muestra real y pasó validación out-of-sample, mezclar
     if (MEMORIA_CASOS && ctx.telemetriaDisponible && min >= 10) {
-        const pML = MEMORIA_CASOS.predecirProbGolAdicionalML({
+        const mlInput = {
             minuto: min,
             goles_l: g0L, goles_v: g0V,
             sot_l: sotL, sot_v: sotV,
+            shots_l: shotsL, shots_v: shotsV,
+            pos_l: posL, pos_v: posV,
             cor_l: corL, cor_v: corV,
             clr_l: clrL, clr_v: clrV,
             blk_l: blkL, blk_v: blkV,
@@ -841,10 +843,19 @@ function calcularEstadoEnVivo(ctx) {
             delta_sot_v: delta?.deltaSotV || 0,
             rojas_l: rojasL, rojas_v: rojasV,
             lambda_vivo_l: lambdaVivoL, lambda_vivo_v: lambdaVivoV
-        });
+        };
+        const pML = MEMORIA_CASOS.predecirProbGolAdicionalML(mlInput);
         if (Number.isFinite(pML)) {
             nAlMenosUnGol = U.clamp(0.65 * nAlMenosUnGol + 0.35 * pML, 0.02, 0.98);
             nSinGol = 1 - nAlMenosUnGol;
+        }
+        const pML1X2 = MEMORIA_CASOS.predecir1X2ML ? MEMORIA_CASOS.predecir1X2ML(mlInput) : null;
+        if (Array.isArray(pML1X2) && pML1X2.length === 3) {
+            nL = 0.78 * nL + 0.22 * pML1X2[0];
+            nE = 0.78 * nE + 0.22 * pML1X2[1];
+            nV = 0.78 * nV + 0.22 * pML1X2[2];
+            const suma1X2 = nL + nE + nV;
+            if (suma1X2 > 0) { nL /= suma1X2; nE /= suma1X2; nV /= suma1X2; }
         }
     }
     const shareL = lambdaVivoL / Math.max(lambdaVivoL + lambdaVivoV, 1e-6);
@@ -1429,7 +1440,8 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                     lambdaVivoL: estado.lambdaVivoL,
                     lambdaVivoV: estado.lambdaVivoV,
                     jugadaClave: seleccion.jugada?.clave || null,
-                    jugadaMercado: seleccion.jugada?.mercado || null
+                    jugadaMercado: seleccion.jugada?.mercado || null,
+                    cuotas: info.cuotas || null
                 });
             }
         } catch (e) {}

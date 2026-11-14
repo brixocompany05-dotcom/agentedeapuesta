@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const U = require('./util');
+const GBM = require('./ml_gbm');
 
 const RUTA_MODELO_VIVO = path.join(__dirname, 'modelo_vivo_aprendido.json');
 
@@ -79,7 +80,13 @@ function asegurarTablaObservaciones(db) {
         'clr_l INTEGER DEFAULT 0',
         'clr_v INTEGER DEFAULT 0',
         'blk_l INTEGER DEFAULT 0',
-        'blk_v INTEGER DEFAULT 0'
+        'blk_v INTEGER DEFAULT 0',
+        'live_h REAL',
+        'live_d REAL',
+        'live_a REAL',
+        'live_linea REAL',
+        'live_over REAL',
+        'live_under REAL'
     ]) {
         try { db.exec(`ALTER TABLE observaciones_vivo ADD COLUMN ${col}`); } catch (e) {}
     }
@@ -151,6 +158,7 @@ function guardarObservacionVivo(obs, dbOverride = null) {
         const d = obs.delta || {};
         const sL = obs.statsL || {};
         const sV = obs.statsV || {};
+        const cLive = obs.cuotas?.live || null;
 
         db.prepare(`
             INSERT INTO observaciones_vivo (
@@ -158,10 +166,11 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 minuto, goles_l, goles_v,
                 sot_l, sot_v, shots_l, shots_v, cor_l, cor_v, pos_l, pos_v, saves_l, saves_v, rojas_l, rojas_v,
                 clr_l, clr_v, blk_l, blk_v,
+                live_h, live_d, live_a, live_linea, live_over, live_under,
                 delta_min, delta_sot_l, delta_sot_v, delta_shots_l, delta_shots_v, delta_cor_l, delta_cor_v,
                 lambda_base_l, lambda_base_v, lambda_vivo_l, lambda_vivo_v,
                 jugada_clave, jugada_mercado
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 goles_l=excluded.goles_l, goles_v=excluded.goles_v,
                 sot_l=excluded.sot_l, sot_v=excluded.sot_v,
@@ -172,6 +181,12 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 rojas_l=excluded.rojas_l, rojas_v=excluded.rojas_v,
                 clr_l=excluded.clr_l, clr_v=excluded.clr_v,
                 blk_l=excluded.blk_l, blk_v=excluded.blk_v,
+                live_h=COALESCE(excluded.live_h, observaciones_vivo.live_h),
+                live_d=COALESCE(excluded.live_d, observaciones_vivo.live_d),
+                live_a=COALESCE(excluded.live_a, observaciones_vivo.live_a),
+                live_linea=COALESCE(excluded.live_linea, observaciones_vivo.live_linea),
+                live_over=COALESCE(excluded.live_over, observaciones_vivo.live_over),
+                live_under=COALESCE(excluded.live_under, observaciones_vivo.live_under),
                 delta_min=excluded.delta_min, delta_sot_l=excluded.delta_sot_l, delta_sot_v=excluded.delta_sot_v,
                 delta_shots_l=excluded.delta_shots_l, delta_shots_v=excluded.delta_shots_v,
                 delta_cor_l=excluded.delta_cor_l, delta_cor_v=excluded.delta_cor_v,
@@ -190,6 +205,8 @@ function guardarObservacionVivo(obs, dbOverride = null) {
             Number(obs.rojasL ?? sL.redCards) || 0, Number(obs.rojasV ?? sV.redCards) || 0,
             Number(sL.effectiveClearance) || 0, Number(sV.effectiveClearance) || 0,
             Number(sL.blockedShots) || 0, Number(sV.blockedShots) || 0,
+            U.num(cLive?.H), U.num(cLive?.D), U.num(cLive?.A),
+            U.num(cLive?.lineaTotales), U.num(cLive?.Over), U.num(cLive?.Under),
             Number(d.deltaMin) || 0,
             Number(d.deltaSotL) || 0, Number(d.deltaSotV) || 0,
             Number(d.deltaShotsL) || 0, Number(d.deltaShotsV) || 0,
@@ -350,17 +367,23 @@ function buscarCasosSimilares(actual, k = 10, dbOverride = null) {
 }
 
 function extraerVectorML(r) {
+    const gL = Number(r.goles_l) || 0, gV = Number(r.goles_v) || 0;
     const minFrac = U.clamp((Number(r.minuto) || 0) / 90, 0, 1);
-    const gDiff = U.clamp(((Number(r.goles_l) || 0) - (Number(r.goles_v) || 0)) / 3, -1, 1);
+    const gDiff = U.clamp((gL - gV) / 3, -1, 1);
     const sotDiff = U.clamp(((Number(r.sot_l) || 0) - (Number(r.sot_v) || 0)) / 6, -1.5, 1.5);
     const sotSum = U.clamp(((Number(r.sot_l) || 0) + (Number(r.sot_v) || 0)) / 10, 0, 2);
     const corSum = U.clamp(((Number(r.cor_l) || 0) + (Number(r.cor_v) || 0)) / 12, 0, 2);
     const dSotSum = U.clamp(((Number(r.delta_sot_l) || 0) + (Number(r.delta_sot_v) || 0)) / 4, 0, 2);
     const rojasAbs = U.clamp((Number(r.rojas_l) || 0) + (Number(r.rojas_v) || 0), 0, 3) / 3;
-    const lamSum = U.clamp(((Number(r.lambda_vivo_l) || 1.2) + (Number(r.lambda_vivo_v) || 1.1)) / 3, 0.2, 2);
+    const lamL = Number(r.lambda_vivo_l) || 1.2, lamV = Number(r.lambda_vivo_v) || 1.1;
+    const lamSum = U.clamp((lamL + lamV) / 3, 0.2, 2);
+    const shotsSum = U.clamp(((Number(r.shots_l) || 0) + (Number(r.shots_v) || 0)) / 25, 0, 2);
+    const posDiff = U.clamp(((Number(r.pos_l) ?? 50) - (Number(r.pos_v) ?? 50)) / 50, -1, 1);
     const clrSum = U.clamp(((Number(r.clr_l) || 0) + (Number(r.clr_v) || 0)) / 35, 0, 1.5);
     const blkSum = U.clamp(((Number(r.blk_l) || 0) + (Number(r.blk_v) || 0)) / 10, 0, 1.5);
-    return [1, minFrac, gDiff, sotDiff, sotSum, corSum, dSotSum, rojasAbs, lamSum, clrSum, blkSum];
+    const lamDiff = U.clamp((lamL - lamV) / 2, -1.5, 1.5);
+    const absGDiff = U.clamp(Math.abs(gL - gV) / 3, 0, 1);
+    return [1, minFrac, gDiff, sotDiff, sotSum, corSum, dSotSum, rojasAbs, lamSum, shotsSum, posDiff, clrSum, blkSum, lamDiff, absGDiff];
 }
 
 const sigmoid = z => 1 / (1 + Math.exp(-U.clamp(z, -20, 20)));
@@ -368,9 +391,10 @@ const dot = (w, x) => w.reduce((s, wi, i) => s + wi * x[i], 0);
 
 /**
  * Entrenamiento real walk-forward sobre `observaciones_vivo`:
- * Entrena regresión logística L2 sobre el 70% más antiguo de partidos y valida
- * fuera de muestra sobre el 30% más reciente. Solo promueve el modelo si
- * reduce realmente el log-loss frente al promedio base.
+ * Entrena Regresión Logística L2 Y Gradient Boosted Decision Trees (GBDT)
+ * sobre el 70% más antiguo de partidos y compite fuera de muestra sobre el
+ * 30% más reciente (split estricto por partido, cero fuga de datos).
+ * Solo promueve el ganador si supera al promedio base en log-loss.
  */
 function entrenarWalkForward(dbOverride = null) {
     try {
@@ -391,7 +415,6 @@ function entrenarWalkForward(dbOverride = null) {
             };
         }
 
-        // Split estricto por partido en orden temporal (sin fuga entre snapshots del mismo partido)
         const ordenPartidos = Array.from(partidosUnicos);
         const corte = Math.floor(ordenPartidos.length * 0.70);
         const setTrain = new Set(ordenPartidos.slice(0, corte));
@@ -401,50 +424,104 @@ function entrenarWalkForward(dbOverride = null) {
             return { entrenado: false, validadoWalkForward: false, motivo: 'Split train/test insuficiente' };
         }
 
-        const w = new Array(11).fill(0);
-        const lr = 0.08;
-        const l2 = 0.02;
+        const yBin = r => ((Number(r.goles_restantes_l) || 0) + (Number(r.goles_restantes_v) || 0)) > 0 ? 1 : 0;
+        const xTrainFull = train.map(extraerVectorML);
+        const xTestFull = test.map(extraerVectorML);
+        const xTrainTree = xTrainFull.map(x => x.slice(1));
+        const xTestTree = xTestFull.map(x => x.slice(1));
+        const yTrain = train.map(yBin);
+        const yTest = test.map(yBin);
+
+        // 1) Regresión Logística L2 (baseline lineal)
+        const w = new Array(xTrainFull[0].length).fill(0);
+        const lr = 0.08, l2 = 0.02;
         for (let ep = 0; ep < 180; ep++) {
             const grad = new Array(w.length).fill(0);
-            for (const r of train) {
-                const x = extraerVectorML(r);
-                const y = ((Number(r.goles_restantes_l) || 0) + (Number(r.goles_restantes_v) || 0)) > 0 ? 1 : 0;
-                const p = sigmoid(dot(w, x));
-                const err = p - y;
-                for (let j = 0; j < w.length; j++) grad[j] += err * x[j];
+            for (let i = 0; i < train.length; i++) {
+                const p = sigmoid(dot(w, xTrainFull[i]));
+                const err = p - yTrain[i];
+                for (let j = 0; j < w.length; j++) grad[j] += err * xTrainFull[i][j];
             }
             for (let j = 0; j < w.length; j++) {
-                const reg = j === 0 ? 0 : l2 * w[j];
-                w[j] -= lr * (grad[j] / train.length + reg);
+                w[j] -= lr * (grad[j] / train.length + (j === 0 ? 0 : l2 * w[j]));
             }
         }
 
-        const yBase = U.clamp(
-            train.reduce((s, r) => s + (((Number(r.goles_restantes_l) || 0) + (Number(r.goles_restantes_v) || 0)) > 0 ? 1 : 0), 0) / train.length,
-            0.05, 0.95
-        );
+        // 2) Gradient Boosted Decision Trees (no lineal, interacciones de cancha)
+        const gbmGol = GBM.entrenarBinario({
+            X: xTrainTree, y: yTrain,
+            nArboles: 24, maxDepth: 3, lr: 0.08, minHojas: 8, l2: 2.5
+        });
 
-        let llModelo = 0, llBase = 0;
-        for (const r of test) {
-            const x = extraerVectorML(r);
-            const y = ((Number(r.goles_restantes_l) || 0) + (Number(r.goles_restantes_v) || 0)) > 0 ? 1 : 0;
-            const pm = U.clamp(sigmoid(dot(w, x)), 1e-6, 1 - 1e-6);
-            llModelo += -(y * Math.log(pm) + (1 - y) * Math.log(1 - pm));
-            llBase += -(y * Math.log(yBase) + (1 - y) * Math.log(1 - yBase));
+        const yBase = U.clamp(yTrain.reduce((s, v) => s + v, 0) / train.length, 0.05, 0.95);
+        const llDe = preds => +(preds.reduce((s, p, i) => {
+            const pm = U.clamp(p, 1e-6, 1 - 1e-6);
+            return s - (yTest[i] * Math.log(pm) + (1 - yTest[i]) * Math.log(1 - pm));
+        }, 0) / test.length).toFixed(5);
+
+        const predsLR = xTestFull.map(x => sigmoid(dot(w, x)));
+        const predsGBDT = gbmGol ? xTestTree.map(x => GBM.predecirBinario(gbmGol, x)) : predsLR;
+        const predsEns = predsLR.map((p, i) => 0.4 * p + 0.6 * predsGBDT[i]);
+
+        const llBase = llDe(yTest.map(() => yBase));
+        const llLR = llDe(predsLR);
+        const llGBDT = llDe(predsGBDT);
+        const llEns = llDe(predsEns);
+
+        const opciones = [
+            { tipo: 'GBDT', ll: llGBDT },
+            { tipo: 'ENSEMBLE', ll: llEns },
+            { tipo: 'LOGREG', ll: llLR }
+        ].sort((a, b) => a.ll - b.ll);
+        const mejor = opciones[0];
+        const validado = mejor.ll < (llBase - 0.003);
+
+        // 3) Modelo multiclase 1X2 (L / E / V en vivo) con GBDT
+        const yRes = r => Number(r.final_l) > Number(r.final_v) ? 0 : (Number(r.final_l) === Number(r.final_v) ? 1 : 2);
+        const yTrain3 = train.map(yRes);
+        const yTest3 = test.map(yRes);
+        const gbm1X2 = GBM.entrenarMulticlase({
+            X: xTrainTree, y: yTrain3,
+            nArboles: 18, maxDepth: 2, lr: 0.08, minHojas: 10, l2: 3.5
+        });
+        const cnt3 = [1, 1, 1];
+        for (const k of yTrain3) cnt3[k]++;
+        const tot3 = cnt3[0] + cnt3[1] + cnt3[2];
+        const pBase3 = cnt3.map(c => c / tot3);
+
+        let ll1X2 = Infinity, ll1X2Base = Infinity;
+        if (gbm1X2) {
+            let sG = 0, sB = 0;
+            for (let i = 0; i < test.length; i++) {
+                const p3 = GBM.predecirMulticlase(gbm1X2, xTestTree[i]) || pBase3;
+                const y = yTest3[i];
+                sG += -Math.log(Math.max(p3[y], 1e-6));
+                sB += -Math.log(Math.max(pBase3[y], 1e-6));
+            }
+            ll1X2 = +(sG / test.length).toFixed(5);
+            ll1X2Base = +(sB / test.length).toFixed(5);
         }
-        llModelo = +(llModelo / test.length).toFixed(5);
-        llBase = +(llBase / test.length).toFixed(5);
+        const validado1X2 = Number.isFinite(ll1X2) && ll1X2 < (ll1X2Base - 0.01);
 
-        const validado = llModelo < (llBase - 0.003);
         const payload = {
             actualizadoEn: new Date().toISOString(),
+            tipoGolGanador: validado ? mejor.tipo : null,
             observacionesTrain: train.length,
             observacionesTest: test.length,
             partidosDistintos: ordenPartidos.length,
-            logLossOutOfSample: llModelo,
+            numFeatures: xTrainFull[0].length,
+            logLossOutOfSample: mejor.ll,
             logLossBaseline: llBase,
+            logLossLogReg: llLR,
+            logLossGBDT: llGBDT,
+            logLossEnsemble: llEns,
             validadoWalkForward: validado,
-            pesosGolAdicional: validado ? w.map(v => +v.toFixed(6)) : null
+            pesosGolAdicional: validado ? w.map(v => +v.toFixed(6)) : null,
+            gbmGol: (validado && (mejor.tipo === 'GBDT' || mejor.tipo === 'ENSEMBLE')) ? gbmGol : null,
+            validado1X2,
+            logLoss1X2OutOfSample: ll1X2,
+            logLoss1X2Baseline: ll1X2Base,
+            gbm1X2: validado1X2 ? gbm1X2 : null
         };
         if (validado) {
             fs.writeFileSync(RUTA_MODELO_VIVO, JSON.stringify(payload, null, 2), 'utf8');
@@ -460,7 +537,7 @@ function leerModeloAprendido() {
     try {
         if (!fs.existsSync(RUTA_MODELO_VIVO)) return null;
         const m = JSON.parse(fs.readFileSync(RUTA_MODELO_VIVO, 'utf8').replace(/^\uFEFF/, ''));
-        return m && m.validadoWalkForward && Array.isArray(m.pesosGolAdicional) ? m : null;
+        return m && m.validadoWalkForward ? m : null;
     } catch (e) {
         return null;
     }
@@ -469,9 +546,27 @@ function leerModeloAprendido() {
 function predecirProbGolAdicionalML(obs) {
     const m = leerModeloAprendido();
     if (!m) return null;
-    const x = extraerVectorML(obs);
-    if (x.length !== m.pesosGolAdicional.length) return null;
-    return +U.clamp(sigmoid(dot(m.pesosGolAdicional, x)), 0.05, 0.95).toFixed(4);
+    const xFull = extraerVectorML(obs);
+    const xTree = xFull.slice(1);
+    const pLR = (Array.isArray(m.pesosGolAdicional) && xFull.length === m.pesosGolAdicional.length)
+        ? sigmoid(dot(m.pesosGolAdicional, xFull))
+        : null;
+    const pGB = m.gbmGol ? GBM.predecirBinario(m.gbmGol, xTree) : null;
+
+    let p = null;
+    if (m.tipoGolGanador === 'GBDT' && Number.isFinite(pGB)) p = pGB;
+    else if (m.tipoGolGanador === 'ENSEMBLE' && Number.isFinite(pGB) && Number.isFinite(pLR)) p = 0.4 * pLR + 0.6 * pGB;
+    else if (Number.isFinite(pGB)) p = pGB;
+    else if (Number.isFinite(pLR)) p = pLR;
+
+    return Number.isFinite(p) ? +U.clamp(p, 0.05, 0.95).toFixed(4) : null;
+}
+
+function predecir1X2ML(obs) {
+    const m = leerModeloAprendido();
+    if (!m || !m.validado1X2 || !m.gbm1X2) return null;
+    const xTree = extraerVectorML(obs).slice(1);
+    return GBM.predecirMulticlase(m.gbm1X2, xTree);
 }
 
 function resumenObservaciones(dbOverride = null) {
@@ -508,5 +603,6 @@ module.exports = {
     entrenarWalkForward,
     leerModeloAprendido,
     predecirProbGolAdicionalML,
+    predecir1X2ML,
     resumenObservaciones
 };

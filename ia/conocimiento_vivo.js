@@ -718,8 +718,9 @@ function formatearResumenAprendizaje() {
         if (cfg.activo && cfg.apiKey) estadoLLM = `Léxico evolutivo + NVIDIA (${cfg.model})`;
     } catch (e) {}
 
-    const estadoML = mc?.modeloWalkForward
-        ? `Activo y validado (log-loss ${mc.modeloWalkForward.logLossOutOfSample} vs base ${mc.modeloWalkForward.logLossBaseline}, n=${mc.modeloWalkForward.partidosDistintos} partidos)`
+    const mw = mc?.modeloWalkForward;
+    const estadoML = mw
+        ? `Activo y validado [${mw.tipoGolGanador || 'LOGREG'}] (log-loss ${mw.logLossOutOfSample} vs base ${mw.logLossBaseline}${mw.validado1X2 ? ` | 1X2: ${mw.logLoss1X2OutOfSample} vs ${mw.logLoss1X2Baseline}` : ''}, n=${mw.partidosDistintos} partidos)`
         : `Recopilando muestra (${mc?.cerradas || 0}/60 observaciones cerradas y ${mc?.partidosCerrados || 0}/25 partidos para validar walk-forward)`;
 
     return `🧠 <b>ESTADO DE APRENDIZAJE Y RETROALIMENTACIÓN</b>\n\n` +
