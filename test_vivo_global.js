@@ -755,7 +755,9 @@ test('EV en vivo prioriza cuotas.live, veta apuestas con EV negativo y Platt rec
     assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'L' }, cuotasMix), 1.45);
     assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_1.5' }, cuotasMix), 1.72);
     assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'UNDER_1.5' }, cuotasMix), 2.05);
-    assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, cuotasMix), 1.95);
+    // Si ya hay feed Live Odds (linea 1.5), nunca devolver la cuota pre-partido obsoleta (OVER_2.5 @ 1.95)
+    assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, cuotasMix), null);
+    assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, { H: 1.9, D: 3.4, A: 4.1, lineaTotales: 2.5, Over: 1.95, Under: 1.85 }, { minuto: 45, golesActuales: 2 }), null);
 
     // 2. seleccionarJugadaEnVivo veta EV claramente negativo frente a DraftKings Live y aprueba con EV positivo
     const estFuerte = {

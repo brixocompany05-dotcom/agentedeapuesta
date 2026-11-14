@@ -1442,7 +1442,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                 p, pDC: p, pML: p, pQ: p,
                 cuotas: c ? { H: c.H, D: c.D, A: c.A, Over: c.Over, Under: c.Under } : null,
                 mercado: seleccion.jugada?.mercado || null,
-                cuota: seleccion.jugada?.cuotaMercado ?? resolverCuotaRealParaMercado(seleccion.jugada, info.cuotas),
+                cuota: seleccion.jugada?.cuotaMercado ?? resolverCuotaRealParaMercado(seleccion.jugada, info.cuotas, { minuto: info.minuto, golesActuales: estado.golesActuales }),
                 aprobado: seleccion.operar ? 1 : 0,
                 motivo: seleccion.decision,
                 minuto: info.minuto,
@@ -1493,9 +1493,10 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
     return { info, base, formaL, formaV, delta, casosSimilares, estado, seleccion };
 }
 
-function resolverCuotaDetalleParaMercado(jugada, cuotas) {
+function resolverCuotaDetalleParaMercado(jugada, cuotas, ctx = {}) {
     if (!jugada || !cuotas) return null;
     const live = cuotas.live || null;
+    const hayLive = !!(live && (live.H > 1.01 || live.D > 1.01 || live.A > 1.01 || live.Over > 1.01 || live.Under > 1.01));
     const probarFuente = (src, esLive) => {
         if (!src) return null;
         if (jugada.clave === 'L' && src.H > 1.01) return { cuota: src.H, esLive };
@@ -1512,6 +1513,7 @@ function resolverCuotaDetalleParaMercado(jugada, cuotas) {
         }
         const mTot = String(jugada.clave || '').match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
         if (mTot && Number.isFinite(src.lineaTotales)) {
+            if (!esLive && ((Number(ctx.minuto) || 0) >= 10 || (Number(ctx.golesActuales) || 0) > 0)) return null;
             const linea = Number(mTot[2]);
             if (Math.abs(src.lineaTotales - linea) < 0.05) {
                 const c = mTot[1] === 'OVER' ? src.Over : src.Under;
@@ -1520,17 +1522,25 @@ function resolverCuotaDetalleParaMercado(jugada, cuotas) {
         }
         return null;
     };
-    return probarFuente(live, true) || probarFuente(cuotas, false);
+    const resLive = probarFuente(live, true);
+    if (resLive) return resLive;
+    // Si ya existe feed Live Odds para el partido, nunca usar cuotas pre-partido obsoletas como precio actual
+    if (hayLive) return null;
+    if ((Number(ctx.minuto) || 0) >= 10) return null;
+    return probarFuente(cuotas, false);
 }
 
-function resolverCuotaRealParaMercado(jugada, cuotas) {
-    return resolverCuotaDetalleParaMercado(jugada, cuotas)?.cuota || null;
+function resolverCuotaRealParaMercado(jugada, cuotas, ctx = {}) {
+    return resolverCuotaDetalleParaMercado(jugada, cuotas, ctx)?.cuota || null;
 }
 
 function evaluarEVJugada(jugada, estado, cuotas) {
     if (!jugada || !estado?.probs || !cuotas) return null;
-    const det = resolverCuotaDetalleParaMercado(jugada, cuotas);
-    if (!det || !(det.cuota > 1.01)) return null;
+    const det = resolverCuotaDetalleParaMercado(jugada, cuotas, {
+        minuto: estado.minuto,
+        golesActuales: estado.golesActuales
+    });
+    if (!det || !det.esLive || !(det.cuota > 1.01)) return null;
     const p = estado.probs;
     let prob = null;
     if (jugada.clave === 'L') prob = p.L;
