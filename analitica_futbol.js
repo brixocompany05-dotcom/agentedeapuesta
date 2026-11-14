@@ -11,7 +11,6 @@
 const readline = require('readline');
 const { razonarConGemini, generarDictamenDeterminista, responderConversacionNatural } = require('./gemini_cerebro');
 const { guardarConversacion, obtenerHistorial } = require('./historial');
-const { auditarPartidoCompleto } = require('./motor_cuantico');
 const { auditarEvolucionConversacion } = require('./cerebro_adaptativo');
 const { fetchConTimeout } = require('./utilidades_red');
 
@@ -720,35 +719,12 @@ async function auditarPartidoEnProfundidad(partidoObj) {
         }
 
         const statsEnVivo = await obtenerEstadisticasEnVivo(partidoObj.ligaId, partidoObj.id);
-        // El estado de un partido programado es una FECHA ("Thu, November 12th...").
-        // parsearMinuto() extraería "12" y lo confundiría con el minuto 12, lo que
-        // invalidaría el precio pre-partido y dejaría el EV en null. Solo los
-        // partidos en vivo tienen minuto real; los programados están en el 0.
         const minutoNum = partidoObj.esEnVivo
             ? parsearMinuto(partidoObj.estado)
             : (partidoObj.esFinal ? 90 : 0);
 
-        const suite = auditarPartidoCompleto({
-            lambdaL: lambdaLocal,
-            lambdaV: lambdaVisita,
-            minutoActual: minutoNum,
-            estadoTexto: partidoObj.estado,
-            marcadorActual: { local: partidoObj.local.goles, visitante: partidoObj.visitante.goles },
-            statsL: statsEnVivo?.statsLocal,
-            statsV: statsEnVivo?.statsVisita,
-            rojasLocal: partidoObj.local.rojas,
-            rojasVisita: partidoObj.visitante.rojas,
-            cuotaMercado: statsEnVivo?.cuotasMercado?.cuotaDecimalLocal,
-            cuotasMercado: statsEnVivo?.cuotasMercado,
-            nombreLocal: partidoObj.local.nombre,
-            nombreVisita: partidoObj.visitante.nombre,
-            ligaId: partidoObj.ligaId,
-            tablaLocal: sLoc,
-            tablaVisita: sVis,
-            // Necesario para que el motor IA guarde el snapshot y luego se
-            // pueda unir con el marcador final (auto-alimentación real).
-            partidoId: partidoObj.id
-        });
+        const vivo = require('./ia/vivo_global');
+        const analisis = await vivo.analizarPartidoEnVivo(partidoObj, { guardarSnapshot: false });
 
         return {
             ...partidoObj,
@@ -758,7 +734,7 @@ async function auditarPartidoEnProfundidad(partidoObj) {
             minutoNum,
             lambdaLocal,
             lambdaVisita,
-            suite
+            suite: analisis?.estado || null
         };
     } catch (e) {
         return null;

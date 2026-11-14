@@ -351,8 +351,8 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marc
     const upd = db.prepare(`UPDATE predicciones_ia
         SET marcador_final=?, y_real=?, acierto=?, log_loss=?,
             log_loss_vivo=?, acierto_vivo=?, fecha_resultado=? WHERE id=?`);
-    const loglosses = [], loglossesVivo = [];
-    let aciertos = 0, aciertosVivo = 0;
+    const loglosses = [];
+    let aciertos = 0;
     for (const f of filas) {
         const p = [f.prob_local, f.prob_empate, f.prob_visita].map(v => U.finito(v, 1 / 3));
         const ll = +(-Math.log(Math.max(p[y] || 1e-9, 1e-9))).toFixed(5);
@@ -377,24 +377,12 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marc
         }
         loglosses.push(ll); if (ac === 1) aciertos += 1;
 
-        // A/B: ¿la actualización de Lüders ayudó en ESTE snapshot?
-        let llVivo = null, acVivo = null;
-        try {
-            const pv = meta?.pVivo;
-            if (Array.isArray(pv) && pv.length === 3) {
-                llVivo = +(-Math.log(Math.max(U.finito(pv[y], 1e-9), 1e-9))).toFixed(5);
-                acVivo = (pv.indexOf(Math.max(...pv)) === y) ? 1 : 0;
-                loglossesVivo.push(llVivo); aciertosVivo += acVivo;
-            }
-        } catch (e) {}
         if (f.y_real === null || f.y_real === undefined)
-            upd.run(texto, y, ac, ll, llVivo, acVivo, ahora, f.id);
+            upd.run(texto, y, ac, ll, null, null, ahora, f.id);
     }
     fbSync()?.syncPrediccionesPartido(String(partidoId), db);
     const logloss = +U.media(loglosses).toFixed(5);
     const acierto = aciertos === filas.length ? 1 : 0;
-    const logLossVivo = loglossesVivo.length ? +U.media(loglossesVivo).toFixed(5) : null;
-    const aciertoVivo = loglossesVivo.length ? (aciertosVivo === loglossesVivo.length ? 1 : 0) : null;
 
     // 1) ratings online REAL (SGD con el marcador)
     let rating = null;
@@ -412,13 +400,11 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marc
 
     registrarEvento('RESULTADO_REAL', ligaId, {
         partidoId, y, marcador: texto, logloss, acierto,
-        logLossVivo, aciertoVivo,
         snapshots: filas.length, reestimacion: re, lecciones: lec.descubiertas
     });
 
     return {
         ok: true, y, logloss, acierto, snapshots: filas.length,
-        abCuantico: { logLossVivo, aciertoVivo, n: loglossesVivo.length, validado: false },
         reestimacion: re, lecciones: lec.descubiertas, rating
     };
 }
@@ -458,30 +444,15 @@ function resumen() {
         const r = db.prepare(`SELECT COUNT(*) AS total,
             SUM(CASE WHEN y_real IS NOT NULL THEN 1 ELSE 0 END) AS conResultado,
             AVG(log_loss) AS logLoss,
-            AVG(log_loss_vivo) AS logLossVivo,
-            COUNT(log_loss_vivo) AS nVivo,
             SUM(CASE WHEN precios_reales = 1 THEN 1 ELSE 0 END) AS conPrecioReal,
             SUM(CASE WHEN precio_cambio = 1 THEN 1 ELSE 0 END) AS cambiosPrecio
             FROM predicciones_ia`).get();
         const ev = db.prepare(`SELECT COUNT(*) AS n FROM eventos_aprendizaje`).get();
-        const ab = (Number.isFinite(r?.logLoss) && Number.isFinite(r?.logLossVivo))
-            ? {
-                logLossPre: +r.logLoss.toFixed(5),
-                logLossVivo: +r.logLossVivo.toFixed(5),
-                diferencia: +(r.logLossVivo - r.logLoss).toFixed(5),
-                n: r.nVivo,
-                interpretacion: r.logLossVivo < r.logLoss
-                    ? 'La capa Lüders mejora (AÚN NO significativo hasta acumular n)'
-                    : 'La capa Lüders NO mejora por ahora',
-                validado: false
-            }
-            : null;
         return {
             predicciones: r?.total || 0,
             conResultadoReal: r?.conResultado || 0,
             logLossMedio: r?.logLoss ?? null,
             eventos: ev?.n || 0,
-            abCuanticoEnVivo: ab,
             preciosReales: {
                 snapshotsConPrecioReal: r?.conPrecioReal || 0,
                 snapshotsSinPrecioReal: (r?.total || 0) - (r?.conPrecioReal || 0),

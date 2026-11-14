@@ -16,7 +16,6 @@ function vacio() {
         config: null,
         ligas: {},
         ml: null,
-        cuantico: null,
         metricas: null,
         gate: { pasado: false, motivo: 'Sin entrenar' }
     };

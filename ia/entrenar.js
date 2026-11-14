@@ -31,9 +31,8 @@ const DC = require('./fit_dixon_coles');
 const ML = require('./modelo_ml');
 
 // Módulos escritos por agentes paralelos: carga perezosa y degradación honesta.
-let FS = null, QC = null, AVISO_QC = null;
+let FS = null;
 try { FS = require('./feature_store'); } catch (e) { console.error('[FATAL] feature_store:', e.message); }
-try { QC = require('./cerebro_cuantico'); } catch (e) { AVISO_QC = e.message; }
 
 const TEMP_SELECCION = ['2122', '2223', '2324'];
 const TEMP_HOLDOUT = ['2425', '2526', '2627'];
@@ -97,21 +96,6 @@ function logLossSobre(partidos, preds, tempsSet) {
 
 const reconstruirJoint = U.reconstruirJoint;
 
-function medirCuantico(j6, qparams) {
-    if (!QC || !qparams) return null;
-    try {
-        const rho = QC.construirRho(j6, qparams);
-        const p = QC.medir1X2(rho, qparams);
-        return Array.isArray(p) && p.length === 3 ? U.normalizar(p) : null;
-    } catch (e) {
-        try {
-            const r = QC.predecir(j6, qparams);
-            const p = r?.p1X2 || r?.p;
-            return Array.isArray(p) && p.length === 3 ? U.normalizar(p) : null;
-        } catch (e2) { return null; }
-    }
-}
-
 /** Construye las filas de entrenamiento ML (usa predicciones DC fuera de muestra). */
 function filasML(partidos, preds, hastaTemp = null, soloTemp = null) {
     const out = [];
@@ -131,37 +115,13 @@ function filasML(partidos, preds, hastaTemp = null, soloTemp = null) {
 }
 
 /** Log-loss de una capa ML sobre un conjunto de filas. */
-function evaluarML(modelo, filas, qparams = null, pesoQ = 0) {
+function evaluarML(modelo, filas) {
     const P = [], Y = [];
     for (const f of filas) {
-        const pML = ML.predecir(modelo, f.x);
-        let pFinal = pML;
-        if (qparams && pesoQ > 0) {
-            const j = reconstruirJoint(f.j6, pML);
-            const pQ = medirCuantico(j, qparams);
-            if (pQ) pFinal = ML.mezclar(pML, pQ, pesoQ);
-        }
-        P.push(pFinal); Y.push(f.y);
+        P.push(ML.predecir(modelo, f.x));
+        Y.push(f.y);
     }
     return { n: P.length, logLoss: U.logLoss(P, Y), preds: P, etiquetas: Y };
-}
-
-/** Prepara las muestras para el MLE cuántico usando el marginal CLÁSICO ya predicho. */
-function datosCuanticos(filas, modelo) {
-    return filas.map(f => {
-        const pClasica = modelo ? ML.predecir(modelo, f.x) : [1 / 3, 1 / 3, 1 / 3];
-        return { pJoint: reconstruirJoint(f.j6, pClasica), y: f.y };
-    });
-}
-
-function ajustarCerebro(datos, paramsIniciales) {
-    if (!QC || !datos || !datos.length) return null;
-    try {
-        const r = QC.ajustar(datos, {
-            paramsIniciales, iteraciones: 25, maxMuestras: 900, log: false
-        });
-        return r && Number.isFinite(r.logLossFinal) ? r.params : null;
-    } catch (e) { console.warn('[CUANTICO] ajuste omitido:', e.message); return null; }
 }
 
 // ------------------------------------------------------------------ MÉTRICAS FINALES
@@ -285,41 +245,19 @@ function ejecutar() {
     const storeFinal = FS.construirFeatureStore({ ventana: mejor.ventana, forzar: false });
     const partidos = storeFinal.partidos;
 
-    // ---------------- D) cerebro cuántico + peso de mezcla
-    console.log(`${t()} [D] Ajuste del cerebro cuántico y peso de mezcla...`);
-    const trainQ = filasML(partidos, oos.preds, splitTrainTemp);
-    const testQ = filasML(partidos, oos.preds, null, splitTrainTemp);
-    const modeloQ = ML.entrenar(trainQ, { lr: mejor.lr, epocas: mejor.epocas, l2: mejor.l2ML });
-    const qparams = ajustarCerebro(datosCuanticos(trainQ, modeloQ), QC ? QC.crearParametros() : null);
-    if (qparams) {
-        try { console.log(`${t()}     ${QC.validar(qparams).ok ? 'OK' : 'FALLO'} · ${QC.describir().slice(0, 110)}...`); } catch (e) {}
-    } else {
-        console.log(`${t()}     Cerebro cuántico no disponible -> peso forzado a 0 (sin maquillaje).`);
-    }
-    let mejorPeso = 0, mejorLLQ = Infinity;
-    const pesos = qparams ? GRID.pesoCuantico : [0];
-    for (const w of pesos) {
-        const m = evaluarML(modeloQ, testQ, qparams, w);
-        console.log(`${t()}     pesoCuantico=${w} -> logLoss ${m.logLoss.toFixed(4)}`);
-        if (m.logLoss < mejorLLQ) { mejorLLQ = m.logLoss; mejorPeso = w; }
-    }
-    console.log(`${t()} [D] GANADOR: pesoCuantico=${mejorPeso} (logLoss ${mejorLLQ.toFixed(4)})\n`);
-
     const CFG = {
         ventana: mejor.ventana,
         halflifeDias: cfgDC.halflifeDias,
         l2DC: cfgDC.l2,
         iteracionesDC: cfgDC.iteraciones,
         lrML: mejor.lr, epocasML: mejor.epocas, l2ML: mejor.l2ML,
-        pesoCuantico: mejorPeso,
         umbralEV: UMBRAL_EV,
         temporadasSeleccion: TEMP_SELECCION,
-        temporadasHoldout: TEMP_HOLDOUT,
-        capacidadCuantica: !!qparams
+        temporadasHoldout: TEMP_HOLDOUT
     };
 
-    // ---------------- E) WALK-FORWARD FINAL EN HOLDOUT INTACTO
-    console.log(`${t()} [E] WALK-FORWARD FINAL sobre holdout intacto (${TEMP_HOLDOUT.join(', ')})...`);
+    // ---------------- D) WALK-FORWARD FINAL EN HOLDOUT INTACTO
+    console.log(`${t()} [D] WALK-FORWARD FINAL sobre holdout intacto (${TEMP_HOLDOUT.join(', ')})...`);
     const todasFilas = [];
     const todasPreds = [];
     const detalleFolds = [];
@@ -328,18 +266,7 @@ function ejecutar() {
         const test = filasML(partidos, oos.preds, null, temp);
         if (!test.length) continue;
         const modelo = ML.entrenar(train, { lr: CFG.lrML, epocas: CFG.epocasML, l2: CFG.l2ML });
-        const qp = ajustarCerebro(datosCuanticos(train, modelo), qparams || (QC ? QC.crearParametros() : null));
-        const predsFold = [];
-        for (const f of test) {
-            const pML = ML.predecir(modelo, f.x);
-            let pFinal = pML;
-            if (qp && CFG.pesoCuantico > 0) {
-                const j = reconstruirJoint(f.j6, pML);
-                const pQ = medirCuantico(j, qp);
-                if (pQ) pFinal = ML.mezclar(pML, pQ, CFG.pesoCuantico);
-            }
-            predsFold.push(U.normalizar(pFinal));
-        }
+        const predsFold = test.map(f => U.normalizar(ML.predecir(modelo, f.x)));
         const m = metricasFinales(test, predsFold, temp);
         detalleFolds.push({ temp, n: m.n, logLossModelo: m.logLossModelo, logLossPinnacle: m.logLossPinnacle, yieldPct: m.yieldPct });
         const f4 = v => Number.isFinite(v) ? v.toFixed(4) : 's/d (sin cuotas de cierre)';
@@ -371,7 +298,6 @@ function ejecutar() {
     const ligasProd = DC.ajustarTodasLasLigas(partidos, cfgDC);
     const filasProd = filasML(partidos, oos.preds, null, null);
     const mlProd = ML.entrenar(filasProd, { lr: CFG.lrML, epocas: CFG.epocasML, l2: CFG.l2ML });
-    const qProd = ajustarCerebro(datosCuanticos(filasProd, mlProd), qparams || (QC ? QC.crearParametros() : null));
 
     const candidato = {
         version: '3.0.0-ia-real',
@@ -380,12 +306,11 @@ function ejecutar() {
         config: CFG,
         ligas: ligasProd,
         ml: mlProd,
-        cuantico: qProd,
         metricas: M,
         gate: { pasado: false, motivo: 'Pendiente' }
     };
     PARAM.escribirCandidato(candidato);
-    U.escribirJSON(RUTAS.informe, { generadoEn: candidato.generadoEn, config: CFG, metricas: M, descripcionCuantica: QC ? QC.describir() : null });
+    U.escribirJSON(RUTAS.informe, { generadoEn: candidato.generadoEn, config: CFG, metricas: M });
 
     const prom = PARAM.promover();
     console.log(`\n${t()} GATE: ${prom.promovido ? '✅ APROBADO' : '❌ RECHAZADO'}`);
@@ -406,6 +331,6 @@ if (require.main === module) {
 
 module.exports = {
     ejecutar, oosDC, metricasFinales, filasML, evaluarML,
-    reconstruirJoint, medirCuantico, pCierre, pApertura, clave,
+    reconstruirJoint, pCierre, pApertura, clave,
     TEMP_SELECCION, TEMP_HOLDOUT, UMBRAL_EV
 };

@@ -21,8 +21,6 @@ const PARAM = require('./parametros');
 const ODDS = require('./odds_feed');
 const { fetchConTimeout } = require('../utilidades_red');
 
-let QC = null;
-try { QC = require('./cerebro_cuantico'); } catch (e) { /* opcional para A/B */ }
 let AA = null;
 try { AA = require('./auto_alimentacion'); } catch (e) { /* opcional para registro */ }
 let CONOCIMIENTO = null;
@@ -1381,34 +1379,6 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
 
     const seleccion = seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta, casosSimilares });
 
-    // A/B silencioso de capa cuántica en vivo + auto-alimentación (no bloquea ni altera la jugada)
-    let pVivo = null, gananciaInfo = null;
-    if (QC && info.esEnVivo && info.telemetriaDisponible) {
-        try {
-            const entrenado = PARAM.leerEntrenado();
-            const qparams = entrenado?.cuantico || QC.crearParametros();
-            const pPre = [estado.probs.L, estado.probs.E, estado.probs.V];
-            const dcBase = U.matrizDixonColes(base.lambdaBaseL, base.lambdaBaseV, base.rho, 8);
-            const j6 = U.reconstruirJoint(U.joint6(dcBase.matriz), pPre);
-            const rhoQ = QC.construirRho(j6, qparams);
-            const r = QC.actualizarConEvidencia(rhoQ, {
-                golesLocal: info.local.goles,
-                golesVisita: info.visitante.goles,
-                minuto: info.minuto,
-                tirosArcoL: estado.sotL,
-                tirosArcoV: estado.sotV,
-                cornersL: estado.corL,
-                cornersV: estado.corV,
-                rojasL: estado.rojasL,
-                rojasV: estado.rojasV,
-                lambdaL: base.lambdaBaseL,
-                lambdaV: base.lambdaBaseV
-            }, qparams);
-            pVivo = U.normalizar(QC.medir1X2(r.rho, qparams));
-            gananciaInfo = r.gananciaInfo;
-        } catch (e) {}
-    }
-
     if (guardarSnapshot && AA && info.esEnVivo) {
         try {
             const p = [estado.probs.L, estado.probs.E, estado.probs.V];
@@ -1418,7 +1388,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                 ligaId: info.ligaId,
                 local: info.local.nombre,
                 visita: info.visitante.nombre,
-                p, pDC: p, pML: p, pQ: pVivo || p,
+                p, pDC: p, pML: p, pQ: p,
                 cuotas: c ? { H: c.H, D: c.D, A: c.A, Over: c.Over, Under: c.Under } : null,
                 mercado: seleccion.jugada?.mercado || null,
                 cuota: resolverCuotaRealParaMercado(seleccion.jugada, info.cuotas),
@@ -1433,9 +1403,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                     marcador: { local: info.local.goles, visitante: info.visitante.goles },
                     golesAlMomento: { local: info.local.goles, visita: info.visitante.goles },
                     statsL: info.statsL,
-                    statsV: info.statsV,
-                    pVivo,
-                    gananciaInfo
+                    statsV: info.statsV
                 }
             });
             if (CONOCIMIENTO) CONOCIMIENTO.registrarSnapshotVivo();

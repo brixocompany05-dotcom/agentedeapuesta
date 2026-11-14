@@ -140,11 +140,6 @@ function construirContextoReal() {
         if (cal) partes.push(`Re-estimación MLE por resultados reales: promedio_goles=${cal.promedio_goles}, factor_local=${cal.factor_local}, rho=${cal.rho} (${cal.reestimadoEn})`);
     } catch (e) { partes.push(`(contexto de BD no disponible: ${e.message})`); }
 
-    try {
-        const QC = require('./cerebro_cuantico');
-        partes.push(`Capa cuántica: ${QC.describir().split('\n')[0]}`);
-    } catch (e) {}
-
     partes.push('=== FIN DEL ESTADO MEDIDO ===');
     return partes.join('\n');
 }

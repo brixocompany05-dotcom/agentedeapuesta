@@ -43,8 +43,7 @@ const GRID = {
     l2DC: [0.002, 0.02],                 // regularización de ratings
     lrML: [0.05, 0.15],                  // learning rate de la regresión logística
     epocasML: [220, 400],
-    l2ML: [0.0005, 0.005],
-    pesoCuantico: [0, 0.25, 0.5, 0.75, 1]  // mezcla entre capa clásica y medición cuántica
+    l2ML: [0.0005, 0.005]
 };
 
 /** Temporadas que se usan SÓLO para calentar (nunca se evalúan ni apuestan). */

@@ -1,15 +1,12 @@
 /**
  * API DE PREDICCIÓN EN VIVO (lo que consume el agente)
  * =====================================================
- * Une las tres capas REALES:
+ * Une las dos capas REALES validadas:
  *   1) Dixon-Coles con parámetros ESTIMADOS por MLE (no constantes)
- *   2) Regresión logística calibrada (aprendida de 12.911 partidos)
- *   3) Cerebro cuántico: matriz de densidad + POVM + actualización de Lüders
- *      con evidencia en vivo (el estado CAMBIA con cada dato real)
+ *   2) Regresión logística calibrada (aprendida de histórico real)
  *
  * REGLAS:
  *  - SOLO usa cuotas REALES. Si no hay cuota real -> NO hay EV ni recomendación.
- *    (Antes se fabricaba la cuota con (1/p)*0.945.)
  *  - No existe "% de confianza". Solo probabilidades calibradas.
  *  - Si el gate rechazó el modelo, `recomendar=false` y se dice "sin edge".
  *  - Toda predicción se persiste para poder aprender del resultado real.
@@ -21,8 +18,6 @@ const ML = require('./modelo_ml');
 const PARAM = require('./parametros');
 const AA = require('./auto_alimentacion');
 
-let QC = null;
-try { QC = require('./cerebro_cuantico'); } catch (e) { /* degradación honesta */ }
 let _crudos = null;
 
 function crudos() {
@@ -119,14 +114,6 @@ function construirFeatures(div, localCsv, visitaCsv, cuotasReales) {
     };
 }
 
-function medir(rho, params) {
-    if (!QC || !rho || !params) return null;
-    try {
-        const p = QC.medir1X2(rho, params);
-        return Array.isArray(p) && p.length === 3 ? U.normalizar(p) : null;
-    } catch (e) { return null; }
-}
-
 /**
  * Predicción principal.
  * @param {Object} req { ligaId, local, visita, cuotasReales:{H,D,A}, partidoId, minuto, marcador, metadata }
@@ -158,44 +145,7 @@ function predecirPartido(req = {}) {
     const x = ML.vector({ features }, predDC);
     const pML = ML.predecir(activos.ml, x);
     const joint = U.reconstruirJoint(predDC.joint6, pML);
-    const rho = (QC && activos.cuantico) ? (() => { try { return QC.construirRho(joint, activos.cuantico); } catch (e) { return null; } })() : null;
-    const pQ = medir(rho, activos.cuantico);
-    const p = U.normalizar(ML.mezclar(pML, pQ || pML, cfg.pesoCuantico || 0));
-
-    // --- ESTADO EN VIVO (Lüders) -------------------------------------------
-    // La evidencia real (marcador, minuto, tiros, córners, rojas) actualiza la
-    // matriz de densidad. NO está validada históricamente: no existe ningún
-    // dataset en-juego. Por eso NO sustituye a `p` (la predicción validada),
-    // sino que se guarda APARTE y marcada como no validada. Cada resultado real
-    // permitirá medir `log_loss(p)` vs `log_loss(pVivo)`: un A/B acumulativo y
-    // falsable de la capa cuántica en vivo.
-    const leerStat = (s, ...nombres) => {
-        if (!s) return 0;
-        for (const n of nombres) { const v = U.num(s[n]); if (v !== null) return v; }
-        return 0;
-    };
-    const minuto = Number(req.minuto) || 0;
-    let pVivo = null, gananciaInfo = null;
-    if (rho && QC && activos.cuantico && minuto > 0) {
-        try {
-            const marc = req.marcador || {};
-            const evidencia = {
-                golesLocal: U.num(marc.local) || 0,
-                golesVisita: U.num(marc.visitante) || 0,
-                minuto,
-                tirosArcoL: leerStat(req.statsL, 'shotsOnTarget', 'Shots on Target', 'sOnTarget'),
-                tirosArcoV: leerStat(req.statsV, 'shotsOnTarget', 'Shots on Target', 'sOnTarget'),
-                cornersL: leerStat(req.statsL, 'corners', 'Corner Kicks', 'cornerKicks'),
-                cornersV: leerStat(req.statsV, 'corners', 'Corner Kicks', 'cornerKicks'),
-                rojasL: U.num(req.rojasLocal) || 0,
-                rojasV: U.num(req.rojasVisita) || 0,
-                lambdaL: predDC.lambdaL, lambdaV: predDC.lambdaV
-            };
-            const r = QC.actualizarConEvidencia(rho, evidencia, activos.cuantico);
-            pVivo = U.normalizar(QC.medir1X2(r.rho, activos.cuantico));
-            gananciaInfo = r.gananciaInfo;
-        } catch (e) { /* no bloquea la predicción validada */ }
-    }
+    const p = U.normalizar(pML);
 
     // EV con cuota REAL. Sin cuota real NO se calcula (antes se fabricaba).
     let mejor = null;
@@ -216,7 +166,7 @@ function predecirPartido(req = {}) {
 
     const resultado = {
         aprobado, recomendar, motivo,
-        p, pDC: predDC.p, pML, pQ,
+        p, pDC: predDC.p, pML, pQ: p,
         lambdaL: predDC.lambdaL, lambdaV: predDC.lambdaV, rhoDC: predDC.rho,
         joint6: joint,
         ev: mejor ? +mejor.ev.toFixed(4) : null,
@@ -230,13 +180,7 @@ function predecirPartido(req = {}) {
         cuotaReal: cuotaValida,
         formaDisponible: !!features._formaDisponible,
         equiposEmparejados: { local: localCsv, visita: visitaCsv },
-        pVivo,
-        pVivoNoValidado: !!pVivo,
-        gananciaInfo,
-        cuantico: { disponible: !!rho, descripcion: QC ? QC.describir() : null },
-        parametros: { div, halflifeDias: cfg.halflifeDias, pesoCuantico: cfg.pesoCuantico },
-        // rho se devuelve en memoria para la actualización de Lüders; NO se serializa a JSON
-        _rho: rho
+        parametros: { div, halflifeDias: cfg.halflifeDias }
     };
 
     // El guardado es EXPLÍCITO y controlado por quien llama: así el centinela
@@ -247,7 +191,7 @@ function predecirPartido(req = {}) {
             AA.guardarPrediccion({
                 partidoId: req.partidoId, ligaId: req.ligaId,
                 local: req.local, visita: req.visita,
-                p, pDC: predDC.p, pML, pQ: pQ || pML,
+                p, pDC: predDC.p, pML, pQ: p,
                 joint6: joint, cuotas,
                 mercado: resultado.mercado, cuota: resultado.cuota,
                 aprobado, motivo, minuto: req.minuto,
@@ -259,9 +203,7 @@ function predecirPartido(req = {}) {
                     statsL: req.statsL || null, statsV: req.statsV || null,
                     rojasLocal: req.rojasLocal || 0, rojasVisita: req.rojasVisita || 0,
                     estadoTexto: req.estadoTexto || null,
-                    snapshot: req.snapshot || null,
-                    // Estado en-vivo NO validado: se guarda para el A/B futuro.
-                    pVivo, pVivoNoValidado: !!pVivo, gananciaInfo
+                    snapshot: req.snapshot || null
                 }
             });
             resultado.prediccionGuardada = true;
@@ -271,27 +213,6 @@ function predecirPartido(req = {}) {
     return resultado;
 }
 
-/**
- * AUTO-ALIMENTACIÓN EN TIEMPO REAL: la evidencia del partido actualiza el
- * ESTADO cuántico (regla de Lüders), no un contador. `gananciaInfo` (KL)
- * mide cuánto cambió realmente la predicción con el nuevo dato.
- */
-function actualizarEnVivo(rho, evidencia, req = {}) {
-    const activos = PARAM.leerEntrenado();
-    if (!QC || !rho || !activos.cuantico) {
-        return { disponible: false, p: null, motivo: 'Cerebro cuántico no disponible' };
-    }
-    try {
-        const r = QC.actualizarConEvidencia(rho, evidencia, activos.cuantico);
-        const p = U.normalizar(QC.medir1X2(r.rho, activos.cuantico));
-        return {
-            disponible: true, p, rho: r.rho,
-            gananciaInfo: r.gananciaInfo, traza: r.traza,
-            etiqueta: `Estado actualizado por evidencia real (KL=${Number(r.gananciaInfo || 0).toFixed(5)})`
-        };
-    } catch (e) { return { disponible: false, p: null, motivo: e.message }; }
-}
-
 function registrarResultado(datos) { return AA.registrarResultadoReal(datos); }
 
 function estado() {
@@ -299,7 +220,6 @@ function estado() {
     return {
         ...a,
         autoAlimentacion: AA.resumen(),
-        cuantico: QC ? QC.describir() : 'No disponible',
         reglas: [
             'Solo cuotas reales (sin cuotas sintéticas)',
             'Sin % de confianza inventado',
@@ -311,6 +231,6 @@ function estado() {
 }
 
 module.exports = {
-    predecirPartido, actualizarEnVivo, registrarResultado, estado,
+    predecirPartido, registrarResultado, estado,
     formaReciente, construirFeatures, emparejar, norm
 };
