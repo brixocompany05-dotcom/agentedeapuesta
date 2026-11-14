@@ -86,7 +86,13 @@ function asegurarTablaObservaciones(db) {
         'live_a REAL',
         'live_linea REAL',
         'live_over REAL',
-        'live_under REAL'
+        'live_under REAL',
+        'pre_h REAL',
+        'pre_d REAL',
+        'pre_a REAL',
+        'rank_diff REAL DEFAULT 0',
+        'pts_diff REAL DEFAULT 0',
+        'form_gf_diff REAL DEFAULT 0'
     ]) {
         try { db.exec(`ALTER TABLE observaciones_vivo ADD COLUMN ${col}`); } catch (e) {}
     }
@@ -159,6 +165,13 @@ function guardarObservacionVivo(obs, dbOverride = null) {
         const sL = obs.statsL || {};
         const sV = obs.statsV || {};
         const cLive = obs.cuotas?.live || null;
+        const cPre = obs.cuotas || null;
+        const rL = Number(obs.tabla?.local?.rank), rV = Number(obs.tabla?.visita?.rank);
+        const rankDiff = (Number.isFinite(rL) && Number.isFinite(rV) && rL > 0 && rV > 0) ? (rV - rL) : (Number(obs.rankDiff) || 0);
+        const pL = Number(obs.tabla?.local?.points), pV = Number(obs.tabla?.visita?.points);
+        const ptsDiff = (Number.isFinite(pL) && Number.isFinite(pV)) ? (pL - pV) : (Number(obs.ptsDiff) || 0);
+        const gfL = Number(obs.formaL?.gfMedio), gfV = Number(obs.formaV?.gfMedio);
+        const formGfDiff = (Number.isFinite(gfL) && Number.isFinite(gfV)) ? +(gfL - gfV).toFixed(4) : (Number(obs.formGfDiff) || 0);
 
         db.prepare(`
             INSERT INTO observaciones_vivo (
@@ -167,10 +180,11 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 sot_l, sot_v, shots_l, shots_v, cor_l, cor_v, pos_l, pos_v, saves_l, saves_v, rojas_l, rojas_v,
                 clr_l, clr_v, blk_l, blk_v,
                 live_h, live_d, live_a, live_linea, live_over, live_under,
+                pre_h, pre_d, pre_a, rank_diff, pts_diff, form_gf_diff,
                 delta_min, delta_sot_l, delta_sot_v, delta_shots_l, delta_shots_v, delta_cor_l, delta_cor_v,
                 lambda_base_l, lambda_base_v, lambda_vivo_l, lambda_vivo_v,
                 jugada_clave, jugada_mercado
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 goles_l=excluded.goles_l, goles_v=excluded.goles_v,
                 sot_l=excluded.sot_l, sot_v=excluded.sot_v,
@@ -187,6 +201,12 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 live_linea=COALESCE(excluded.live_linea, observaciones_vivo.live_linea),
                 live_over=COALESCE(excluded.live_over, observaciones_vivo.live_over),
                 live_under=COALESCE(excluded.live_under, observaciones_vivo.live_under),
+                pre_h=COALESCE(excluded.pre_h, observaciones_vivo.pre_h),
+                pre_d=COALESCE(excluded.pre_d, observaciones_vivo.pre_d),
+                pre_a=COALESCE(excluded.pre_a, observaciones_vivo.pre_a),
+                rank_diff=CASE WHEN excluded.rank_diff != 0 THEN excluded.rank_diff ELSE observaciones_vivo.rank_diff END,
+                pts_diff=CASE WHEN excluded.pts_diff != 0 THEN excluded.pts_diff ELSE observaciones_vivo.pts_diff END,
+                form_gf_diff=CASE WHEN excluded.form_gf_diff != 0 THEN excluded.form_gf_diff ELSE observaciones_vivo.form_gf_diff END,
                 delta_min=excluded.delta_min, delta_sot_l=excluded.delta_sot_l, delta_sot_v=excluded.delta_sot_v,
                 delta_shots_l=excluded.delta_shots_l, delta_shots_v=excluded.delta_shots_v,
                 delta_cor_l=excluded.delta_cor_l, delta_cor_v=excluded.delta_cor_v,
@@ -207,6 +227,8 @@ function guardarObservacionVivo(obs, dbOverride = null) {
             Number(sL.blockedShots) || 0, Number(sV.blockedShots) || 0,
             U.num(cLive?.H), U.num(cLive?.D), U.num(cLive?.A),
             U.num(cLive?.lineaTotales), U.num(cLive?.Over), U.num(cLive?.Under),
+            U.num(cPre?.H), U.num(cPre?.D), U.num(cPre?.A),
+            rankDiff, ptsDiff, formGfDiff,
             Number(d.deltaMin) || 0,
             Number(d.deltaSotL) || 0, Number(d.deltaSotV) || 0,
             Number(d.deltaShotsL) || 0, Number(d.deltaShotsV) || 0,
@@ -383,7 +405,47 @@ function extraerVectorML(r) {
     const blkSum = U.clamp(((Number(r.blk_l) || 0) + (Number(r.blk_v) || 0)) / 10, 0, 1.5);
     const lamDiff = U.clamp((lamL - lamV) / 2, -1.5, 1.5);
     const absGDiff = U.clamp(Math.abs(gL - gV) / 3, 0, 1);
-    return [1, minFrac, gDiff, sotDiff, sotSum, corSum, dSotSum, rojasAbs, lamSum, shotsSum, posDiff, clrSum, blkSum, lamDiff, absGDiff];
+
+    // Contexto pre-partido (cuota inicial 1X2, diferencia en tabla y racha reciente de goles)
+    const ph = Number(r.pre_h), pd = Number(r.pre_d), pa = Number(r.pre_a);
+    let preDiff = 0;
+    if (ph > 1.01 && pa > 1.01) {
+        const invH = 1 / ph, invD = pd > 1.01 ? 1 / pd : 0.28, invA = 1 / pa;
+        const tot = invH + invD + invA;
+        if (tot > 0) preDiff = U.clamp((invH - invA) / tot, -0.8, 0.8);
+    }
+    const rankDiffNorm = U.clamp((Number(r.rank_diff) || 0) / 15, -1, 1);
+    const formGfDiffNorm = U.clamp((Number(r.form_gf_diff) || 0) / 2, -1, 1);
+
+    return [1, minFrac, gDiff, sotDiff, sotSum, corSum, dSotSum, rojasAbs, lamSum, shotsSum, posDiff, clrSum, blkSum, lamDiff, absGDiff, preDiff, rankDiffNorm, formGfDiffNorm];
+}
+
+function backfillPreCuotasDesdePredicciones(db) {
+    try {
+        const faltantes = db.prepare(`SELECT DISTINCT partido_id FROM observaciones_vivo WHERE pre_h IS NULL`).all();
+        if (!faltantes.length) return 0;
+        const qPred = db.prepare(`
+            SELECT cuotas_json FROM predicciones_ia
+            WHERE partido_id = ? AND cuotas_json IS NOT NULL
+            ORDER BY COALESCE(minuto, 0) ASC LIMIT 1
+        `);
+        const upd = db.prepare(`UPDATE observaciones_vivo SET pre_h = ?, pre_d = ?, pre_a = ? WHERE partido_id = ? AND pre_h IS NULL`);
+        let n = 0;
+        for (const f of faltantes) {
+            const p = qPred.get(f.partido_id);
+            if (!p?.cuotas_json) continue;
+            try {
+                const c = JSON.parse(p.cuotas_json);
+                if (c && c.H > 1.01 && c.A > 1.01) {
+                    const info = upd.run(U.num(c.H), U.num(c.D), U.num(c.A), f.partido_id);
+                    n += info?.changes || 0;
+                }
+            } catch (e) {}
+        }
+        return n;
+    } catch (e) {
+        return 0;
+    }
 }
 
 const sigmoid = z => 1 / (1 + Math.exp(-U.clamp(z, -20, 20)));
@@ -400,6 +462,7 @@ function entrenarWalkForward(dbOverride = null) {
     try {
         const db = dbOverride || obtenerDBPorDefecto();
         asegurarTablaObservaciones(db);
+        backfillPreCuotasDesdePredicciones(db);
         const filas = db.prepare(`
             SELECT * FROM observaciones_vivo
             WHERE cerrado = 1 AND minuto BETWEEN 10 AND 83
@@ -595,6 +658,8 @@ function resumenObservaciones(dbOverride = null) {
 module.exports = {
     RUTA_MODELO_VIVO,
     asegurarTablaObservaciones,
+    extraerVectorML,
+    backfillPreCuotasDesdePredicciones,
     necesitaCaptura,
     calcularDeltaReciente,
     guardarObservacionVivo,

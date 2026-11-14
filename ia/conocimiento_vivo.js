@@ -699,6 +699,12 @@ function formatearResumenAprendizaje() {
     try { aa = require('./auto_alimentacion').resumen(); } catch (e) {}
     let mc = null;
     try { mc = require('./memoria_casos').resumenObservaciones(); } catch (e) {}
+    let bloqueAuditoria = '';
+    try {
+        const BT = require('./backtest_roi');
+        const txtAud = BT.formatearAuditoriaTexto(BT.auditarSistemaCompleto());
+        if (txtAud) bloqueAuditoria = `\n${txtAud}`;
+    } catch (e) {}
 
     const lineasMercados = Object.entries(c.estadisticasPorMercado)
         .filter(([, s]) => s.total > 0)
@@ -728,7 +734,7 @@ function formatearResumenAprendizaje() {
         `🏁 <b>Partidos cerrados con resultado real:</b> ${Math.max(c.partidosCerrados || 0, mc?.partidosCerrados || 0)} (BD global: ${aa?.predicciones ?? 0})\n` +
         `🤖 <b>Modelo ML Walk-Forward:</b> ${estadoML}\n` +
         `⚙️ <b>Pesos calibrados en cancha:</b> Tiros al arco ${c.pesosAprendidos.pesoSot} · Tiros ${c.pesosAprendidos.pesoShots} · Córners ${c.pesosAprendidos.pesoCorners}\n` +
-        `🗣️ <b>Vocabulario y redacción:</b> ${estadoLLM}\n\n` +
+        `🗣️ <b>Vocabulario y redacción:</b> ${estadoLLM}${bloqueAuditoria ? `\n${bloqueAuditoria}` : ''}\n\n` +
         `📊 <b>Rendimiento por tipo de jugada:</b>\n${textoMercados}\n\n` +
         `💡 <b>Patrones aprendidos:</b>\n${textoLecciones}`;
 }

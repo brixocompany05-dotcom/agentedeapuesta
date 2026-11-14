@@ -830,6 +830,10 @@ function calcularEstadoEnVivo(ctx) {
 
     // Si el modelo walk-forward ya acumuló muestra real y pasó validación out-of-sample, mezclar
     if (MEMORIA_CASOS && ctx.telemetriaDisponible && min >= 10) {
+        const rL = Number(ctx.tabla?.local?.rank), rV = Number(ctx.tabla?.visita?.rank);
+        const rankDiff = (Number.isFinite(rL) && Number.isFinite(rV) && rL > 0 && rV > 0) ? (rV - rL) : 0;
+        const gfL = Number(ctx.formaL?.gfMedio), gfV = Number(ctx.formaV?.gfMedio);
+        const formGfDiff = (Number.isFinite(gfL) && Number.isFinite(gfV)) ? (gfL - gfV) : 0;
         const mlInput = {
             minuto: min,
             goles_l: g0L, goles_v: g0V,
@@ -842,7 +846,12 @@ function calcularEstadoEnVivo(ctx) {
             delta_sot_l: delta?.deltaSotL || 0,
             delta_sot_v: delta?.deltaSotV || 0,
             rojas_l: rojasL, rojas_v: rojasV,
-            lambda_vivo_l: lambdaVivoL, lambda_vivo_v: lambdaVivoV
+            lambda_vivo_l: lambdaVivoL, lambda_vivo_v: lambdaVivoV,
+            pre_h: ctx.cuotasPre?.H || null,
+            pre_d: ctx.cuotasPre?.D || null,
+            pre_a: ctx.cuotasPre?.A || null,
+            rank_diff: rankDiff,
+            form_gf_diff: formGfDiff
         };
         const pML = MEMORIA_CASOS.predecirProbGolAdicionalML(mlInput);
         if (Number.isFinite(pML)) {
@@ -1371,7 +1380,11 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
         lambdaBaseV: base.lambdaBaseV,
         rho: base.rho,
         delta,
-        cuotasLive: info.cuotas?.live || null
+        cuotasLive: info.cuotas?.live || null,
+        cuotasPre: info.cuotas || null,
+        tabla: info.tabla || null,
+        formaL,
+        formaV
     });
 
     const casosSimilares = (MEMORIA_CASOS && info.esEnVivo && info.telemetriaDisponible)
@@ -1441,7 +1454,10 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                     lambdaVivoV: estado.lambdaVivoV,
                     jugadaClave: seleccion.jugada?.clave || null,
                     jugadaMercado: seleccion.jugada?.mercado || null,
-                    cuotas: info.cuotas || null
+                    cuotas: info.cuotas || null,
+                    tabla: info.tabla || null,
+                    formaL,
+                    formaV
                 });
             }
         } catch (e) {}

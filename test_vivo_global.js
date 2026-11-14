@@ -656,6 +656,85 @@ test('Machine Learning real (GBDT binario + GBDT 1X2 multiclase + captura cuotas
     }
 });
 
+test('backtest_roi audita Brier out-of-sample, deduplica Paper Trading y features pre-partido suman 18', () => {
+    const fs = require('fs');
+    const { DatabaseSync } = require('node:sqlite');
+    const BT = require('./ia/backtest_roi');
+
+    // 1. Vector de 18 features con cuotas pre-partido, tabla y forma
+    const vFav = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 1.45, pre_d: 4.5, pre_a: 7.0, rank_diff: 10, form_gf_diff: 1.2 });
+    const vDog = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 6.5, pre_d: 4.2, pre_a: 1.5, rank_diff: -8, form_gf_diff: -1.0 });
+    assert.equal(vFav.length, 18);
+    assert.ok(vFav[15] > vDog[15] && vFav[16] > vDog[16] && vFav[17] > vDog[17]);
+
+    // 2. Paper trading deduplicado por partido + calibración en SQLite en memoria
+    const dbMem = new DatabaseSync(':memory:');
+    MC.asegurarTablaObservaciones(dbMem);
+    dbMem.exec(`
+        CREATE TABLE predicciones_ia (
+            id TEXT PRIMARY KEY, partido_id TEXT, liga TEXT, div TEXT, fecha TEXT,
+            local TEXT, visitante TEXT, prob_local REAL, prob_empate REAL, prob_visita REAL,
+            mercado TEXT, cuota REAL, aprobado INTEGER, y_real INTEGER, acierto INTEGER,
+            minuto INTEGER, metadata_json TEXT, fecha_analisis TEXT
+        );
+    `);
+    // Dos snapshots del mismo partido ganador -> debe contar UNA sola entrada (+1.0u, no +2.0u)
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P1_30', 'M1', 'eng.1', 'E0', '2026-11-14', 'TeamA', 'TeamB', 0.65, 0.20, 0.15,
+        'TeamA (Ganador Directo 1X2)', 2.0, 1, 0, 1, 30, '{"claveJugada":"L"}', '2026-11-14T10:00:00Z'
+    );
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P1_45', 'M1', 'eng.1', 'E0', '2026-11-14', 'TeamA', 'TeamB', 0.68, 0.18, 0.14,
+        'TeamA (Ganador Directo 1X2)', 2.0, 1, 0, 1, 45, '{"claveJugada":"L"}', '2026-11-14T10:15:00Z'
+    );
+    // Un partido perdedor -> -1.0u => balance neto 0.0u en n=2
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P2_50', 'M2', 'eng.1', 'E0', '2026-11-14', 'TeamC', 'TeamD', 0.50, 0.25, 0.25,
+        'TeamC (Ganador Directo 1X2)', 1.9, 1, 2, 0, 50, '{"claveJugada":"L"}', '2026-11-14T10:20:00Z'
+    );
+
+    const existiaModelo = fs.existsSync(MC.RUTA_MODELO_VIVO);
+    const backupModelo = existiaModelo ? fs.readFileSync(MC.RUTA_MODELO_VIVO, 'utf8') : null;
+    try {
+        for (let i = 0; i < 32; i++) {
+            const pid = `CAL_${i}`;
+            const hayGol = i % 2 === 0;
+            for (const min of [28, 56]) {
+                MC.guardarObservacionVivo({
+                    partidoId: pid, ligaId: 'eng.1', ligaNombre: 'Premier', local: 'A', visita: 'B',
+                    fecha: new Date(Date.UTC(2026, 2, 1 + i, 12, min)).toISOString(),
+                    minuto: min, golesL: 0, golesV: 0,
+                    statsL: { shotsOnTarget: hayGol ? 6 : 1, totalShots: hayGol ? 13 : 3, wonCorners: hayGol ? 5 : 1, possessionPct: 58 },
+                    statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 42 },
+                    cuotas: { H: hayGol ? 1.55 : 2.8, D: 3.6, A: 4.5 },
+                    tabla: { local: { rank: 3, points: 45 }, visita: { rank: 14, points: 20 } },
+                    formaL: { gfMedio: 2.1 }, formaV: { gfMedio: 0.9 },
+                    lambdaBaseL: 1.5, lambdaBaseV: 1.0, lambdaVivoL: hayGol ? 2.2 : 0.7, lambdaVivoV: 0.8
+                }, dbMem);
+            }
+            MC.cerrarObservacionesPartido({ partidoId: pid, local: 'A', visita: 'B', gL: hayGol ? 1 : 0, gV: 0, dbOverride: dbMem });
+        }
+
+        const wf = MC.entrenarWalkForward(dbMem);
+        assert.equal(wf.numFeatures, 18);
+        const aud = BT.auditarSistemaCompleto(dbMem, wf);
+        assert.equal(aud.calibracion.disponible, true);
+        assert.ok(aud.calibracion.brierGolModelo < aud.calibracion.brierGolBaseline);
+        assert.equal(aud.paperTrading.aprobados.n, 2);
+        assert.equal(aud.paperTrading.aprobados.profitUnidades, 0);
+        assert.equal(aud.paperTrading.aprobados.maxDrawdownUnidades, 1);
+
+        const txt = BT.formatearAuditoriaTexto(aud);
+        assert.match(txt, /Calibración/);
+        assert.match(txt, /Paper Trading/);
+        assert.equal(txt.includes('%'), false);
+    } finally {
+        if (existiaModelo) fs.writeFileSync(MC.RUTA_MODELO_VIVO, backupModelo, 'utf8');
+        else if (fs.existsSync(MC.RUTA_MODELO_VIVO)) fs.unlinkSync(MC.RUTA_MODELO_VIVO);
+    }
+});
+
+
 
 
 
