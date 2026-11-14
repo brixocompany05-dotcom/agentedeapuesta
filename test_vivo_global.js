@@ -850,7 +850,7 @@ test('separa proyección del algoritmo vs decisión operativa aún cuando no rec
     assert.equal(tend.includes('%'), false);
 
     const htmlWait = VIVO.formatearAnalisisEnVivo(analisisWait);
-    assert.match(htmlWait, /Proyección del algoritmo/);
+    assert.match(htmlWait, /Proyección:/);
     assert.match(htmlWait, /empate/i);
     assert.equal(htmlWait.includes('%'), false);
 
@@ -1140,6 +1140,41 @@ test('22. Reinicio limpio de /historial desde FECHA_REINICIO_HISTORIAL sin borra
     const textoVacio = BT.formatearHistorialTexto({ picks: [] });
     assert.match(textoVacio, /Acertados:<\/b> 0/);
     assert.match(textoVacio, /reiniciado/);
+});
+
+test('23. Arranque temprano (min 9): evalúa estudio previo + cuotas reales + proyección 1T (HT) y Final (FT)', () => {
+    const formaL = { pj: 10, gfMedio: 2.3, gcMedio: 0.7 };
+    const formaV = { pj: 10, gfMedio: 0.8, gcMedio: 1.9 };
+    const est9 = VIVO.calcularEstadoEnVivo({
+        minuto: 9, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 2, wonCorners: 1, possessionPct: 58, redCards: 0 },
+        statsV: { shotsOnTarget: 0, totalShots: 0, wonCorners: 0, possessionPct: 42, redCards: 0 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 2.05, lambdaBaseV: 0.65, rho: -0.04,
+        formaL, formaV
+    });
+    assert.ok(est9.ht, 'Debe calcular proyección del 1er Tiempo (HT) antes del min 45');
+    assert.ok(est9.ht.pGolAntesDescanso > 0 && est9.ht.pGolAntesDescanso < 1);
+
+    const info9 = {
+        partidoId: 'EARLY_9', ligaNombre: 'Serie A', minuto: 9, estado: "9'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+        cuotas: { H: 1.78, D: 3.7, A: 4.9, lineaTotales: 2.5, Over: 1.95, Under: 1.85 },
+        tabla: { local: { rank: 2, points: 28 }, visita: { rank: 16, points: 10 } },
+        local: { nombre: 'Inter', goles: 0, rojas: 0 },
+        visitante: { nombre: 'Lecce', goles: 0, rojas: 0 }
+    };
+    const sel9 = VIVO.seleccionarJugadaEnVivo({ info: info9, estado: est9, formaL, formaV });
+    assert.equal(sel9.operar, true, 'Con ventaja matemática real en estudio previo + cuota debe apostar desde el min 9');
+    assert.ok(sel9.jugada.cuotaMercado >= 1.35);
+
+    const html9 = VIVO.formatearAnalisisEnVivo({ info: info9, estado: est9, formaL, formaV, seleccion: sel9 });
+    assert.match(html9, /Estudio previo:/);
+    assert.match(html9, /Últimos PJ:/);
+    assert.match(html9, /Al descanso \(1T\):/);
+    assert.match(html9, /Cuota /);
+    assert.equal(html9.includes('%'), false);
+    assert.equal(/@\d/.test(html9), false);
 });
 
 

@@ -917,6 +917,38 @@ function calcularEstadoEnVivo(ctx) {
             over35: pOver35 / d,
             under35: 1 - pOver35 / d
         },
+        ht: (() => {
+            if (min >= 45 || ctx.esTiempoAnadido) return null;
+            const remHT = Math.max((45 - min) / 90, 0.02);
+            const lamHL = U.clamp(lambdaVivoL * remHT, 0.01, 2.2);
+            const lamHV = U.clamp(lambdaVivoV * remHT, 0.01, 2.2);
+            const pmHL = [Math.exp(-lamHL)], pmHV = [Math.exp(-lamHV)];
+            for (let k = 1; k <= 5; k++) {
+                pmHL.push(pmHL[k - 1] * lamHL / k);
+                pmHV.push(pmHV[k - 1] * lamHV / k);
+            }
+            let hL = 0, hE = 0, hV = 0, h00 = 0, hMasa = 0, bI = 0, bJ = 0, bP = -1;
+            for (let i = 0; i <= 5; i++) {
+                for (let j = 0; j <= 5; j++) {
+                    const pHT = pmHL[i] * pmHV[j];
+                    hMasa += pHT;
+                    const sL = g0L + i, sV = g0V + j;
+                    if (sL > sV) hL += pHT;
+                    else if (sL === sV) hE += pHT;
+                    else hV += pHT;
+                    if (i === 0 && j === 0) h00 += pHT;
+                    if (pHT > bP) { bP = pHT; bI = i; bJ = j; }
+                }
+            }
+            const hd = Math.max(hMasa, 1e-9);
+            return {
+                pL: +(hL / hd).toFixed(4),
+                pE: +(hE / hd).toFixed(4),
+                pV: +(hV / hd).toFixed(4),
+                pGolAntesDescanso: +(1 - h00 / hd).toFixed(4),
+                marcadorHT: `${g0L + bI}-${g0V + bJ}`
+            };
+        })(),
         marcadorMasProbable: `${g0L + topI}-${g0V + topJ}`
     };
 }
@@ -975,15 +1007,70 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     }
 
     const actividadTemprana = (estado.sotL + estado.sotV >= 4 && Math.abs(estado.sotL - estado.sotV) >= 2) || estado.rojasL !== estado.rojasV;
-    if (min < 12 || (min < 22 && Math.abs(gL - gV) <= 1 && !actividadTemprana)) {
+    if (min < 22 && Math.abs(gL - gV) === 1 && !actividadTemprana) {
         return {
             operar: false,
-            decision: 'ESPERAR · MUY TEMPRANO EN EL PARTIDO',
+            decision: 'ESPERAR · GOL TEMPRANO SIN MUESTRA SUFICIENTE',
             jugada: null,
             alternativa: null,
             motivos: [
-                `Van apenas ${min}' minutos (${gL}-${gV}) sin dominio abrumador ni expulsiones.`,
-                'Conviene esperar pasado el minuto 22 para evitar trampas por goles tempranos con poca muestra.'
+                `Van ${min}' (${gL}-${gV}) por un gol temprano sin dominio sostenido en remates.`,
+                'Conviene esperar pasado el minuto 22 para confirmar si la ventaja es real o un golpe aislado.'
+            ],
+            scoreInterno: 0
+        };
+    }
+
+    // Arranque temprano (min 1'–21' en empate): evalúa jugadas reales usando estudio previo + cuotas si existe ventaja matemática (EV >= 0.04, cuota >= 1.35)
+    if (min < 22 && gL === gV && !actividadTemprana) {
+        const refC = info.cuotas?.live || info.cuotas || null;
+        const candsTempranos = [];
+        const agregarTemprano = (cand, prob, cuota) => {
+            if (!(Number.isFinite(prob) && Number.isFinite(cuota) && cuota >= 1.35 && cuota <= 12)) return;
+            const ev = +(prob * cuota - 1).toFixed(4);
+            if (ev < 0.04) return;
+            candsTempranos.push({ ...cand, cuotaMercado: +cuota.toFixed(2), ev, cuotaEsLive: Boolean(info.cuotas?.live), score: +(prob + ev * 0.6).toFixed(4) });
+        };
+
+        if (refC) {
+            if (p.L >= 0.48) agregarTemprano({ clave: 'L', tipo: '1X2', mercado: `${local} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${local}`, explicacion: `Ganas si ${local} termina ganando el partido.` }, p.L, Number(refC.H));
+            if (p.V >= 0.48) agregarTemprano({ clave: 'V', tipo: '1X2', mercado: `${visita} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${visita}`, explicacion: `Ganas si ${visita} termina ganando el partido.` }, p.V, Number(refC.A));
+            const derT = (() => { try { return ODDS.derivarDe1X2(refC); } catch { return null; } })();
+            if (derT) {
+                if (p.dnbL >= 0.60) agregarTemprano({ clave: 'DNB_L', tipo: 'DNB', mercado: `${local} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${local} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.` }, p.dnbL, Number(derT.dnbL));
+                if (p.dnbV >= 0.60) agregarTemprano({ clave: 'DNB_V', tipo: 'DNB', mercado: `${visita} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${visita} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${visita}. Si termina empatado te reembolsan la apuesta.` }, p.dnbV, Number(derT.dnbV));
+                if (p['1X'] >= 0.72) agregarTemprano({ clave: '1X', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${local} o Empate (Doble Oportunidad 1X)`, jugadaLimpia: `${local} o Empate (1X)`, explicacion: `Ganas si ${local} gana o si el partido termina empatado.` }, p['1X'], Number(derT.m1X));
+                if (p.X2 >= 0.72) agregarTemprano({ clave: 'X2', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${visita} o Empate (Doble Oportunidad X2)`, jugadaLimpia: `${visita} o Empate (X2)`, explicacion: `Ganas si ${visita} gana o si el partido termina empatado.` }, p.X2, Number(derT.mX2));
+            }
+            if (Number(refC.lineaTotales) === 2.5) {
+                if (p.over25 >= 0.54) agregarTemprano({ clave: 'OVER_2.5', tipo: 'TOTALES', mercado: 'Más de 2.5 Goles', jugadaLimpia: 'Más de 2.5 Goles', explicacion: 'Aciertas si el partido termina con 3 o más goles totales.' }, p.over25, Number(refC.Over));
+                if (p.under25 >= 0.56) agregarTemprano({ clave: 'UNDER_2.5', tipo: 'TOTALES', mercado: 'Menos de 2.5 Goles', jugadaLimpia: 'Menos de 2.5 Goles', explicacion: 'Aciertas si el partido termina con 2 goles o menos en total.' }, p.under25, Number(refC.Under));
+            }
+        }
+
+        candsTempranos.sort((a, b) => b.score - a.score);
+        if (candsTempranos.length > 0) {
+            const principal = candsTempranos[0];
+            const alternativa = candsTempranos.find(c => c.clave !== principal.clave) || null;
+            const motivos = construirMotivosTacticos({ info, estado, formaL, formaV, delta, casosSimilares, bloqueos, principal });
+            return {
+                operar: true,
+                decision: 'JUGADA DETECTADA',
+                jugada: principal,
+                alternativa,
+                motivos,
+                scoreInterno: +principal.score.toFixed(3)
+            };
+        }
+
+        return {
+            operar: false,
+            decision: 'ESPERAR · SIN VENTAJA DE CUOTA EN ARRANQUE',
+            jugada: null,
+            alternativa: null,
+            motivos: [
+                `Minuto ${min}' (${gL}-${gV}): el precio actual de mercado ya descuenta el estudio previo (sin EV positivo >= 1.35).`,
+                'Conviene esperar unos minutos de juego real para detectar desequilibrio en tiros o mejora de cuota.'
             ],
             scoreInterno: 0
         };
@@ -1629,45 +1716,64 @@ function describirTendenciaModelo(analisis) {
         escenarioGol = 'opción dividida de gol adicional';
     }
 
-    const marcador = estado.marcadorMasProbable ? ` · marcador proyectado ${estado.marcadorMasProbable}` : '';
-    if (!info.telemetriaDisponible && info.minuto >= 10) {
-        return `Lectura preliminar (solo cuotas y marcador, sin stats de cancha): apunta a ${escenario1X2} y ${escenarioGol}${marcador}.`;
+    const marcador = estado.marcadorMasProbable ? ` · marcador final proyectado ${estado.marcadorMasProbable}` : '';
+    let bloqueHT = '';
+    if (estado.ht) {
+        const h = estado.ht;
+        const favHT = h.pE >= h.pL && h.pE >= h.pV
+            ? 'empate al descanso'
+            : (h.pL >= h.pV ? `ventaja de ${loc} al descanso` : `ventaja de ${vis} al descanso`);
+        const golHT = h.pGolAntesDescanso >= 0.56 ? 'con gol en 1T' : '1T cerrado';
+        bloqueHT = ` Al descanso (1T): ${favHT} (${golHT}, marcador HT ${h.marcadorHT}).`;
     }
-    return `El algoritmo proyecta ${escenario1X2} y ${escenarioGol}${marcador}.`;
+    if (!info.telemetriaDisponible && info.minuto >= 10) {
+        return `Lectura preliminar (sin stats de cancha): apunta a ${escenario1X2} y ${escenarioGol}${marcador}.${bloqueHT}`;
+    }
+    return `Final (FT): ${escenario1X2} y ${escenarioGol}${marcador}.${bloqueHT}`;
 }
 
 /**
- * Formato limpio para el usuario: SIN porcentajes, SIN cuotas, SIN tickets ni montos.
- * Solo partido en vivo, jugada a ganar y lectura táctica real.
+ * Formato limpio para el usuario: SIN porcentajes ni @cuota, pero mostrando el estudio
+ * previo real (últimos partidos/tabla), proyección 1T+FT, jugada y cuota real.
  */
 function formatearAnalisisEnVivo(analisis) {
-    const { info, seleccion } = analisis;
+    const { info, estado, formaL, formaV, seleccion } = analisis;
     const marcador = `${info.local.goles} - ${info.visitante.goles}`;
     const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
     const encabezado = `⚽ <b>${info.local.nombre} ${marcador} ${info.visitante.nombre}</b>\n` +
         `🏆 ${ligaVis} · ⏱️ ${info.estado || info.minuto + "'"}`;
 
+    const partesPrevio = [];
+    if (formaL?.pj || formaV?.pj) {
+        partesPrevio.push(`Últimos PJ: ${info.local.nombre} (${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} GF/${formaL?.gcMedio ?? '-'} GC) vs ${info.visitante.nombre} (${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} GF/${formaV?.gcMedio ?? '-'} GC)`);
+    }
+    if (info.tabla?.local?.rank && info.tabla?.visita?.rank) {
+        partesPrevio.push(`Tabla: #${info.tabla.local.rank} (${info.tabla.local.points ?? '-'} pts) vs #${info.tabla.visita.rank} (${info.tabla.visita.points ?? '-'} pts)`);
+    }
+    const bloquePrevio = partesPrevio.length ? `\n📚 <b>Estudio previo:</b> ${partesPrevio.join(' · ')}` : '';
+    const tendencia = describirTendenciaModelo(analisis);
+    const lineaTendencia = tendencia ? `\n🧭 <b>Proyección:</b> ${tendencia}` : '';
+
     if (!seleccion.operar) {
         const motivos = seleccion.motivos.map(m => `• ${m}`).join('\n');
-        const tendencia = describirTendenciaModelo(analisis);
-        const lineaTendencia = tendencia ? `\n\n🧭 <b>Proyección del algoritmo:</b> ${tendencia}` : '';
-        return `${encabezado}\n\n` +
-            `⏸️ <b>DECISIÓN: ${seleccion.decision}</b>${lineaTendencia}\n\n` +
+        return `${encabezado}${bloquePrevio}${lineaTendencia}\n\n` +
+            `⏸️ <b>DECISIÓN: ${seleccion.decision}</b>\n\n` +
             `🔎 <b>LECTURA EN VIVO:</b>\n${motivos}\n\n` +
-            `💡 <i>Escribe /radar si quieres revisar otros partidos en vivo ahora mismo.</i>`;
+            `💡 <i>Escribe /radar si quieres buscar jugadas activas con ventaja ahora mismo.</i>`;
     }
 
     const j = seleccion.jugada;
+    const cuotaTxt = Number.isFinite(Number(j.cuotaMercado)) ? ` · Cuota ${Number(j.cuotaMercado).toFixed(2)}` : '';
     const alt = seleccion.alternativa
         ? `\n🔁 <b>Opción alternativa:</b> ${seleccion.alternativa.jugadaLimpia}`
         : '';
     const motivos = seleccion.motivos.map(m => `• ${m}`).join('\n');
 
-    return `${encabezado}\n\n` +
-        `🎯 <b>JUGADA PARA GANAR: ${j.jugadaLimpia}</b>` +
+    return `${encabezado}${bloquePrevio}${lineaTendencia}\n\n` +
+        `🎯 <b>JUGADA PARA APOSTAR: ${j.jugadaLimpia}${cuotaTxt}</b>` +
         `${alt}\n` +
         `💡 <b>Cómo se cobra:</b> ${j.explicacion}\n\n` +
-        `🔎 <b>LECTURA TÁCTICA EN VIVO:</b>\n${motivos}`;
+        `🔎 <b>POR QUÉ TIENE VENTAJA:</b>\n${motivos}`;
 }
 
 /**
@@ -1689,8 +1795,8 @@ async function escanearRadarEnVivo(maxCandidatos = 12) {
     const ordenados = pool.slice().sort((a, b) => {
         const ma = parsearMinuto(a.estado).minuto;
         const mb = parsearMinuto(b.estado).minuto;
-        const okA = (ma >= 12 && ma <= 80) ? 1 : 0;
-        const okB = (mb >= 12 && mb <= 80) ? 1 : 0;
+        const okA = (ma >= 1 && ma <= 80) ? 1 : 0;
+        const okB = (mb >= 1 && mb <= 80) ? 1 : 0;
         return okB - okA;
     }).slice(0, maxCandidatos);
 
