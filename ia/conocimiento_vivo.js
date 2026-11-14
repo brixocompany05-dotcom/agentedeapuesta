@@ -108,10 +108,10 @@ function bucketMercado(clave, mercadoTexto) {
     if (c.startsWith('PROX_GOL') || m.includes('próximo gol') || m.includes('proximo gol')) return 'PROX_GOL';
     if (c === 'DNB_L' || c === 'DNB_V' || m.includes('sin empate') || m.includes('dnb')) return 'DNB';
     if (c === '1X' || c === 'X2' || m.includes('doble oportunidad') || m.includes('o empate')) return 'DOBLE_OPORTUNIDAD';
-    if (c.startsWith('OVER') || m.includes('más de') || m.includes('mas de')) return 'OVER';
-    if (c.startsWith('UNDER') || m.includes('menos de')) return 'UNDER';
-    if (c === 'E' || m === 'empate') return 'EMPATE';
-    if (c === 'L' || c === 'V' || m.startsWith('gana ')) return 'GANADOR';
+    if (c.startsWith('OVER') || c.startsWith('HT_OVER') || m.includes('más de') || m.includes('mas de')) return 'OVER';
+    if (c.startsWith('UNDER') || c.startsWith('HT_UNDER') || m.includes('menos de')) return 'UNDER';
+    if (c === 'E' || c === 'HT_E' || m === 'empate' || m.startsWith('empate')) return 'EMPATE';
+    if (c === 'L' || c === 'V' || c === 'HT_L' || c === 'HT_V' || m.startsWith('gana ')) return 'GANADOR';
     return null;
 }
 
@@ -119,13 +119,16 @@ function bucketMercado(clave, mercadoTexto) {
  * Evalúa puramente desde el resultado real si la jugada recomendada acertó.
  * Retorna 'GANADA' | 'PERDIDA' | 'PUSH' | null.
  */
-function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, golesAlMomento, proximoGolScorer }) {
-    const gl = Number(gL);
-    const gv = Number(gV);
-    if (!Number.isFinite(gl) || !Number.isFinite(gv)) return null;
-
+function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, gL_HT = null, gV_HT = null, golesAlMomento, proximoGolScorer }) {
     const c = String(clave || '').toUpperCase();
     const m = String(mercado || '').toLowerCase();
+    const esMercadoHT = c.startsWith('HT_') || m.includes('1.er tiempo') || m.includes('1er tiempo') || m.includes('(1t)');
+    const rawL = esMercadoHT ? gL_HT : gL;
+    const rawV = esMercadoHT ? gV_HT : gV;
+    if (rawL === null || rawL === undefined || rawV === null || rawV === undefined) return esMercadoHT ? 'PUSH' : null;
+    const gl = Number(rawL);
+    const gv = Number(rawV);
+    if (!Number.isFinite(gl) || !Number.isFinite(gv)) return esMercadoHT ? 'PUSH' : null;
     const nLoc = String(local || '').toLowerCase();
     const nVis = String(visita || '').toLowerCase();
     const locGana = gl > gv;
@@ -149,12 +152,12 @@ function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, golesAlMomen
         return 'PUSH';
     }
 
-    // 2. Over / Under líneas dinámicas
-    const matchMas = m.match(/(?:más de|mas de|over)\s+(\d+(?:\.\d+)?)/i) || c.match(/^OVER_([\d.]+)$/);
+    // 2. Over / Under líneas dinámicas (incluye HT_OVER / HT_UNDER)
+    const matchMas = c.match(/^(?:HT_)?OVER_([\d.]+)$/) || m.match(/(?:más de|mas de|over)\s+(\d+(?:\.\d+)?)/i);
     if (matchMas) {
         return (gl + gv) > parseFloat(matchMas[1]) ? 'GANADA' : 'PERDIDA';
     }
-    const matchMenos = m.match(/(?:menos de|under)\s+(\d+(?:\.\d+)?)/i) || c.match(/^UNDER_([\d.]+)$/);
+    const matchMenos = c.match(/^(?:HT_)?UNDER_([\d.]+)$/) || m.match(/(?:menos de|under)\s+(\d+(?:\.\d+)?)/i);
     if (matchMenos) {
         return (gl + gv) < parseFloat(matchMenos[1]) ? 'GANADA' : 'PERDIDA';
     }
@@ -172,14 +175,14 @@ function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, golesAlMomen
         return pideV ? ((visGana || empate) ? 'GANADA' : 'PERDIDA') : ((locGana || empate) ? 'GANADA' : 'PERDIDA');
     }
 
-    // 5. Empate
-    if (c === 'E' || m === 'empate' || m.startsWith('empate')) {
+    // 5. Empate (FT o 1T)
+    if (c === 'E' || c === 'HT_E' || m === 'empate' || m.startsWith('empate')) {
         return empate ? 'GANADA' : 'PERDIDA';
     }
 
-    // 6. Ganador directo
-    if (c === 'L') return locGana ? 'GANADA' : 'PERDIDA';
-    if (c === 'V') return visGana ? 'GANADA' : 'PERDIDA';
+    // 6. Ganador directo (FT o 1T)
+    if (c === 'L' || c === 'HT_L') return locGana ? 'GANADA' : 'PERDIDA';
+    if (c === 'V' || c === 'HT_V') return visGana ? 'GANADA' : 'PERDIDA';
     if (nVis && m.includes(nVis)) return visGana ? 'GANADA' : 'PERDIDA';
     if (nLoc && m.includes(nLoc)) return locGana ? 'GANADA' : 'PERDIDA';
     return null;

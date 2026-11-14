@@ -1360,6 +1360,62 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         });
     }
 
+    // 6. MERCADOS DE 1.ER TIEMPO (1T): otro gol antes del descanso, empate 1T o ganador 1T
+    if (estado.ht && min >= 14 && min <= 41) {
+        const h = estado.ht;
+        if (!ambosMuros && sinMuroBloqueante && presionAlta && min <= 38 && h.pGolAntesDescanso >= 0.62) {
+            candidatos.push({
+                clave: `HT_OVER_${lineaInmediata}`,
+                tipo: 'PRIMER_TIEMPO',
+                mercado: `Más de ${lineaInmediata} Goles (1.er Tiempo)`,
+                jugadaLimpia: `Más de ${lineaInmediata} Goles en 1.er Tiempo (otro gol antes del descanso)`,
+                score: +(h.pGolAntesDescanso - 0.05).toFixed(4),
+                explicacion: `Aciertas si cae al menos un gol más antes del pitazo del descanso (1T > ${lineaInmediata}).`
+            });
+        }
+        if (gL === gV && min >= 22 && min <= 40 && h.pE >= 0.66 && sotTotal <= 3 && (estado.shotsL + estado.shotsV) <= 6) {
+            candidatos.push({
+                clave: 'HT_E',
+                tipo: 'PRIMER_TIEMPO',
+                mercado: 'Empate en el 1.er Tiempo (1T)',
+                jugadaLimpia: 'Empate 1.er Tiempo (1T)',
+                score: +(h.pE - 0.06).toFixed(4),
+                explicacion: 'Aciertas si el primer tiempo termina empatado al descanso.'
+            });
+        } else if (gL === gV && min <= 38) {
+            if (!vetadoL && !estado.muroDefensivoContraL && dominaL && h.pL >= 0.66) {
+                candidatos.push({
+                    clave: 'HT_L',
+                    tipo: 'PRIMER_TIEMPO',
+                    mercado: `${local} — Ganador 1.er Tiempo (1T)`,
+                    jugadaLimpia: `Gana ${local} el 1.er Tiempo (1T)`,
+                    score: +(h.pL - 0.06).toFixed(4),
+                    explicacion: `Aciertas si ${local} se va ganando al descanso.`
+                });
+            }
+            if (!vetadoV && !estado.muroDefensivoContraV && dominaV && h.pV >= 0.66) {
+                candidatos.push({
+                    clave: 'HT_V',
+                    tipo: 'PRIMER_TIEMPO',
+                    mercado: `${visita} — Ganador 1.er Tiempo (1T)`,
+                    jugadaLimpia: `Gana ${visita} el 1.er Tiempo (1T)`,
+                    score: +(h.pV - 0.06).toFixed(4),
+                    explicacion: `Aciertas si ${visita} se va ganando al descanso.`
+                });
+            }
+        }
+        if (min >= 28 && min <= 41 && ritmoBajo && !peligrososRealesUnder && (estado.shotsL + estado.shotsV) <= 6 && (1 - h.pGolAntesDescanso) >= 0.72) {
+            candidatos.push({
+                clave: `HT_UNDER_${lineaInmediata}`,
+                tipo: 'PRIMER_TIEMPO',
+                mercado: `Menos de ${lineaInmediata} Goles (1.er Tiempo)`,
+                jugadaLimpia: `Menos de ${lineaInmediata} Goles en 1.er Tiempo (sin más goles antes del descanso)`,
+                score: +((1 - h.pGolAntesDescanso) - 0.07).toFixed(4),
+                explicacion: `Aciertas si no caen más goles antes del descanso (1T < ${lineaInmediata}).`
+            });
+        }
+    }
+
     if (CONOCIMIENTO) {
         const bonoMap = CONOCIMIENTO.cargarConocimiento().pesosAprendidos?.bonoMercado || {};
         for (const cand of candidatos) {
@@ -1796,7 +1852,9 @@ function describirTendenciaModelo(analisis) {
         const favHT = h.pE >= h.pL && h.pE >= h.pV
             ? 'empate al descanso'
             : (h.pL >= h.pV ? `ventaja de ${loc} al descanso` : `ventaja de ${vis} al descanso`);
-        const golHT = h.pGolAntesDescanso >= 0.56 ? 'con gol en 1T' : '1T cerrado';
+        const golHT = h.pGolAntesDescanso >= 0.56
+            ? 'alta opción de otro gol antes del descanso'
+            : (h.pGolAntesDescanso <= 0.36 ? 'baja opción de otro gol antes del descanso' : 'opción moderada de gol en 1T');
         bloqueHT = ` Al descanso (1T): ${favHT} (${golHT}, marcador HT ${h.marcadorHT}).`;
     }
     if (!info.telemetriaDisponible && info.minuto >= 10) {

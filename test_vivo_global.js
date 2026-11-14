@@ -1222,6 +1222,33 @@ test('24. Min 45+2 no bloquea como fin de partido, y en arranque o tramo final c
     assert.match(selParis.jugada.clave, /^(OVER_2\.5|PROX_GOL_L)$/);
 });
 
+test('25. Mercados de 1.er Tiempo (1T): analiza empate 1T, otro gol antes del descanso y evaluación HT', () => {
+    const { evaluarJugadaReal } = require('./ia/conocimiento_vivo.js');
+    const est32Empate = VIVO.calcularEstadoEnVivo({
+        minuto: 32, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 50 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 50 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 0.75, lambdaBaseV: 0.75, rho: -0.04
+    });
+    assert.ok(est32Empate.ht && est32Empate.ht.pE >= 0.66, 'Partido cerrado al 32 debe proyectar empate 1T sólido');
+    const selHT = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'HT_32', ligaNombre: 'Serie A', minuto: 32, estado: "32'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Genoa', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Cagliari', goles: 0, rojas: 0 }
+        },
+        estado: est32Empate
+    });
+    assert.equal(selHT.operar, true);
+    assert.match(selHT.jugada.clave, /^(HT_E|HT_UNDER_0\.5)$/);
+
+    assert.equal(evaluarJugadaReal({ clave: 'HT_E', mercado: 'Empate 1.er Tiempo (1T)', gL: 2, gV: 1, gL_HT: 0, gV_HT: 0 }), 'GANADA');
+    assert.equal(evaluarJugadaReal({ clave: 'HT_OVER_0.5', mercado: 'Más de 0.5 Goles (1.er Tiempo)', gL: 2, gV: 1, gL_HT: 1, gV_HT: 0 }), 'GANADA');
+    assert.equal(evaluarJugadaReal({ clave: 'HT_E', mercado: 'Empate 1.er Tiempo (1T)', gL: 1, gV: 1, gL_HT: null, gV_HT: null }), 'PUSH');
+});
+
 
 
 
