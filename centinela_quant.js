@@ -451,6 +451,20 @@ function iniciarServidorHTTP() {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'OK', hora: new Date().toISOString() }));
         }
+        if (req.url === '/status') {
+            const mc = MEMORIA_CASOS.resumenObservaciones();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({
+                status: 'OK',
+                hora: new Date().toISOString(),
+                observaciones: mc.totalObservaciones,
+                partidosUnicos: mc.partidosUnicos,
+                partidosCerrados: mc.partidosCerrados,
+                mlValidado: Boolean(mc.modeloWalkForward?.validadoWalkForward),
+                mlTipo: mc.modeloWalkForward?.tipoGolGanador || null,
+                mlLogLoss: mc.modeloWalkForward?.logLossOutOfSample ?? null
+            }));
+        }
 
         const c = CONOCIMIENTO.cargarConocimiento();
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });

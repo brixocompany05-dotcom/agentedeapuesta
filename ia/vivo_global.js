@@ -1134,7 +1134,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (exige ventaja genuina y cuota Live real >= 1.15 / 1.18)
     const ventajaCanchaL = dominaL || (estado.sotL >= 2 && estado.sotL >= estado.sotV + 2);
     const ventajaCanchaV = dominaV || (estado.sotV >= 2 && estado.sotV >= estado.sotL + 2);
-    const refCuotas1X2 = cLive?.completo1X2 ? cLive : info.cuotas;
+    const refCuotas1X2 = (cLive?.H > 1 && cLive?.D > 1 && cLive?.A > 1) ? cLive : info.cuotas;
     const derCuotas = refCuotas1X2 ? (() => { try { return ODDS.derivarDe1X2(refCuotas1X2); } catch { return null; } })() : null;
     const cuota1XOk = !(derCuotas?.m1X && derCuotas.m1X < (gL === gV ? 1.18 : 1.15));
     const cuotaX2Ok = !(derCuotas?.mX2 && derCuotas.mX2 < (gL === gV ? 1.18 : 1.15));
@@ -1161,7 +1161,9 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${visita} gana o si el partido termina empatado.`
         });
     }
-    if (!vetadoL && !estado.muroDefensivoContraL && dominaL && p.dnbL >= 0.69 && gL <= gV) {
+    const cuotaDnbLOk = !(derCuotas?.dnbL && derCuotas.dnbL < 1.12);
+    const cuotaDnbVOk = !(derCuotas?.dnbV && derCuotas.dnbV < 1.12);
+    if (!vetadoL && !estado.muroDefensivoContraL && cuotaDnbLOk && dominaL && p.dnbL >= 0.69 && gL <= gV) {
         candidatos.push({
             clave: 'DNB_L',
             tipo: 'DNB',
@@ -1171,7 +1173,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.`
         });
     }
-    if (!vetadoV && !estado.muroDefensivoContraV && dominaV && p.dnbV >= 0.69 && gV <= gL) {
+    if (!vetadoV && !estado.muroDefensivoContraV && cuotaDnbVOk && dominaV && p.dnbV >= 0.69 && gV <= gL) {
         candidatos.push({
             clave: 'DNB_V',
             tipo: 'DNB',
@@ -1192,10 +1194,33 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
     }
 
-    candidatos.sort((a, b) => b.score - a.score);
+    // Filtro y priorización por Expected Value real (EV = P_modelo * Cuota_Live - 1)
+    let filtradosPorEV = false;
+    const candidatosConEV = [];
+    for (const cand of candidatos) {
+        const evInfo = evaluarEVJugada(cand, estado, info.cuotas);
+        if (evInfo) {
+            cand.cuotaMercado = evInfo.cuota;
+            cand.ev = evInfo.ev;
+            cand.cuotaEsLive = evInfo.esLive;
+            if (evInfo.esLive && Number.isFinite(evInfo.ev)) {
+                if (evInfo.ev < -0.02) {
+                    filtradosPorEV = true;
+                    continue;
+                }
+                cand.score = +(cand.score + U.clamp(evInfo.ev, -0.02, 0.25) * 0.55).toFixed(4);
+            }
+        }
+        candidatosConEV.push(cand);
+    }
 
-    if (!candidatos.length) {
+    candidatosConEV.sort((a, b) => b.score - a.score);
+
+    if (!candidatosConEV.length) {
         const razones = [...bloqueos];
+        if (filtradosPorEV) {
+            razones.push('Las cuotas en vivo actuales de la casa no ofrecen ventaja matemática (EV negativo frente a la probabilidad del modelo).');
+        }
         if (!razones.length) {
             razones.push(`Trámite muy equilibrado en el minuto ${min}' (al arco: ${local} ${estado.sotL} vs ${visita} ${estado.sotV}; despejes: ${estado.clrL} vs ${estado.clrV}).`);
             razones.push('Sin una ventaja táctica ni margen claro frente al mercado en vivo; conviene esperar o saltar.');
@@ -1210,8 +1235,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         };
     }
 
-    const principal = candidatos[0];
-    const alternativa = candidatos.find(c =>
+    const principal = candidatosConEV[0];
+    const alternativa = candidatosConEV.find(c =>
         c.clave !== principal.clave &&
         (c.tipo === 'DOBLE_OPORTUNIDAD' || c.tipo === 'DNB' || c.tipo !== principal.tipo)
     ) || null;
@@ -1417,7 +1442,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                 p, pDC: p, pML: p, pQ: p,
                 cuotas: c ? { H: c.H, D: c.D, A: c.A, Over: c.Over, Under: c.Under } : null,
                 mercado: seleccion.jugada?.mercado || null,
-                cuota: resolverCuotaRealParaMercado(seleccion.jugada, info.cuotas),
+                cuota: seleccion.jugada?.cuotaMercado ?? resolverCuotaRealParaMercado(seleccion.jugada, info.cuotas),
                 aprobado: seleccion.operar ? 1 : 0,
                 motivo: seleccion.decision,
                 minuto: info.minuto,
@@ -1426,6 +1451,8 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                     origenFuerza: base.origenFuerza,
                     telemetriaDisponible: info.telemetriaDisponible,
                     claveJugada: seleccion.jugada?.clave || null,
+                    evEstimado: seleccion.jugada?.ev ?? null,
+                    cuotaEsLive: Boolean(seleccion.jugada?.cuotaEsLive),
                     marcador: { local: info.local.goles, visitante: info.visitante.goles },
                     golesAlMomento: { local: info.local.goles, visita: info.visitante.goles },
                     statsL: info.statsL,
@@ -1466,21 +1493,72 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
     return { info, base, formaL, formaV, delta, casosSimilares, estado, seleccion };
 }
 
-function resolverCuotaRealParaMercado(jugada, cuotas) {
+function resolverCuotaDetalleParaMercado(jugada, cuotas) {
     if (!jugada || !cuotas) return null;
-    if (jugada.clave === 'L') return cuotas.H || null;
-    if (jugada.clave === 'E') return cuotas.D || null;
-    if (jugada.clave === 'V') return cuotas.A || null;
-    if (jugada.clave === '1X' || jugada.clave === 'X2' || jugada.clave === 'DNB_L' || jugada.clave === 'DNB_V') {
-        try {
-            const der = ODDS.derivarDe1X2(cuotas);
-            if (jugada.clave === '1X') return der.m1X || null;
-            if (jugada.clave === 'X2') return der.mX2 || null;
-            if (jugada.clave === 'DNB_L') return der.dnbL || null;
-            if (jugada.clave === 'DNB_V') return der.dnbV || null;
-        } catch (e) { return null; }
+    const live = cuotas.live || null;
+    const probarFuente = (src, esLive) => {
+        if (!src) return null;
+        if (jugada.clave === 'L' && src.H > 1.01) return { cuota: src.H, esLive };
+        if (jugada.clave === 'E' && src.D > 1.01) return { cuota: src.D, esLive };
+        if (jugada.clave === 'V' && src.A > 1.01) return { cuota: src.A, esLive };
+        if (jugada.clave === '1X' || jugada.clave === 'X2' || jugada.clave === 'DNB_L' || jugada.clave === 'DNB_V') {
+            try {
+                const der = ODDS.derivarDe1X2(src);
+                if (jugada.clave === '1X' && der.m1X > 1.01) return { cuota: der.m1X, esLive };
+                if (jugada.clave === 'X2' && der.mX2 > 1.01) return { cuota: der.mX2, esLive };
+                if (jugada.clave === 'DNB_L' && der.dnbL > 1.01) return { cuota: der.dnbL, esLive };
+                if (jugada.clave === 'DNB_V' && der.dnbV > 1.01) return { cuota: der.dnbV, esLive };
+            } catch (e) {}
+        }
+        const mTot = String(jugada.clave || '').match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
+        if (mTot && Number.isFinite(src.lineaTotales)) {
+            const linea = Number(mTot[2]);
+            if (Math.abs(src.lineaTotales - linea) < 0.05) {
+                const c = mTot[1] === 'OVER' ? src.Over : src.Under;
+                if (c > 1.01) return { cuota: c, esLive };
+            }
+        }
+        return null;
+    };
+    return probarFuente(live, true) || probarFuente(cuotas, false);
+}
+
+function resolverCuotaRealParaMercado(jugada, cuotas) {
+    return resolverCuotaDetalleParaMercado(jugada, cuotas)?.cuota || null;
+}
+
+function evaluarEVJugada(jugada, estado, cuotas) {
+    if (!jugada || !estado?.probs || !cuotas) return null;
+    const det = resolverCuotaDetalleParaMercado(jugada, cuotas);
+    if (!det || !(det.cuota > 1.01)) return null;
+    const p = estado.probs;
+    let prob = null;
+    if (jugada.clave === 'L') prob = p.L;
+    else if (jugada.clave === 'E') prob = p.E;
+    else if (jugada.clave === 'V') prob = p.V;
+    else if (jugada.clave === '1X') prob = p['1X'];
+    else if (jugada.clave === 'X2') prob = p.X2;
+    else if (jugada.clave === 'DNB_L') prob = p.dnbL;
+    else if (jugada.clave === 'DNB_V') prob = p.dnbV;
+    else {
+        const mTot = String(jugada.clave || '').match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
+        if (mTot) {
+            const linea = Number(mTot[2]);
+            const gAct = Number(estado.golesActuales) || 0;
+            if (mTot[1] === 'OVER') {
+                if (Math.abs(linea - (gAct + 0.5)) < 0.05) prob = p.alMenosUnGolMas;
+                else if (Math.abs(linea - 2.5) < 0.05) prob = p.over25;
+                else if (Math.abs(linea - 3.5) < 0.05) prob = p.over35;
+            } else {
+                if (Math.abs(linea - (gAct + 0.5)) < 0.05) prob = p.sinMasGoles;
+                else if (Math.abs(linea - 2.5) < 0.05) prob = p.under25;
+                else if (Math.abs(linea - 3.5) < 0.05) prob = p.under35;
+            }
+        }
     }
-    return null;
+    if (!Number.isFinite(prob)) return null;
+    const ev = +(prob * det.cuota - 1).toFixed(4);
+    return { cuota: det.cuota, probModelo: +prob.toFixed(4), ev, esLive: det.esLive };
 }
 
 /**
@@ -1679,6 +1757,7 @@ module.exports = {
     formatearAnalisisEnVivo,
     escanearRadarEnVivo,
     resolverCuotaRealParaMercado,
+    evaluarEVJugada,
     formatearListaEnVivo,
     esPreguntaConversacionalSinEquipo,
     esLigaUniversitaria,

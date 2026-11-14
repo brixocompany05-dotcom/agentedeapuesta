@@ -734,6 +734,77 @@ test('backtest_roi audita Brier out-of-sample, deduplica Paper Trading y feature
     }
 });
 
+test('EV en vivo prioriza cuotas.live, veta apuestas con EV negativo y Platt recalibra sobreconfianza', () => {
+    const GBM = require('./ia/ml_gbm');
+
+    // 1. resolverCuotaRealParaMercado prioriza cuotas.live y resuelve OVER/UNDER exactos
+    const cuotasMix = {
+        H: 1.90, D: 3.40, A: 4.10, lineaTotales: 2.5, Over: 1.95, Under: 1.85,
+        live: { H: 1.45, D: 4.00, A: 7.50, lineaTotales: 1.5, Over: 1.72, Under: 2.05 }
+    };
+    assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'L' }, cuotasMix), 1.45);
+    assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_1.5' }, cuotasMix), 1.72);
+    assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'UNDER_1.5' }, cuotasMix), 2.05);
+    assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, cuotasMix), 1.95);
+
+    // 2. seleccionarJugadaEnVivo veta EV claramente negativo frente a DraftKings Live y aprueba con EV positivo
+    const estFuerte = {
+        minuto: 62, golesActuales: 0,
+        sotL: 5, sotV: 3, shotsL: 12, shotsV: 6, corL: 6, corV: 3, posL: 60, posV: 40,
+        clrL: 5, clrV: 10, blkL: 1, blkV: 2, ycL: 1, ycV: 2, acrL: 3, crsL: 9, acrV: 1, crsV: 5,
+        rojasL: 0, rojasV: 0, xgVivoL: 1.5, xgVivoV: 0.9,
+        muroDefensivoContraL: false, muroDefensivoContraV: false,
+        posesionEsterilL: false, posesionEsterilV: false,
+        mercadoLive: null,
+        probs: {
+            L: 0.78, E: 0.16, V: 0.06, '1X': 0.94, X2: 0.22,
+            dnbL: 0.92, dnbV: 0.08, alMenosUnGolMas: 0.76, sinMasGoles: 0.24,
+            proxGolL: 0.44, proxGolV: 0.28, over25: 0.28, under25: 0.72
+        }
+    };
+    const infoBase = {
+        partidoId: 'EV_TEST', ligaNombre: 'Premier', minuto: 62, estado: "62'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+        local: { nombre: 'Arsenal', goles: 0, rojas: 0 },
+        visitante: { nombre: 'Wolves', goles: 0, rojas: 0 }
+    };
+
+    // Caso A: cuotas live sobrecomprimidas (H=1.23 -> 0.78*1.23-1=-0.04, 1X~1.05, DNB~1.12, Over=1.24 -> 0.76*1.24-1=-0.058)
+    const selNeg = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            ...infoBase,
+            cuotas: { H: 1.5, D: 4.0, A: 6.5, live: { H: 1.23, D: 5.5, A: 14.0, lineaTotales: 0.5, Over: 1.24, Under: 3.8 } }
+        },
+        estado: estFuerte
+    });
+    assert.equal(selNeg.operar, false);
+    assert.match(selNeg.motivos.join(' '), /EV negativo/);
+
+    // Caso B: cuota live con valor real (H=1.48 -> EV +15.4%)
+    const selPos = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            ...infoBase,
+            cuotas: { H: 1.5, D: 4.0, A: 6.5, live: { H: 1.48, D: 4.1, A: 7.5, lineaTotales: 0.5, Over: 1.55, Under: 2.35 } }
+        },
+        estado: estFuerte
+    });
+    assert.equal(selPos.operar, true);
+    assert.ok(selPos.jugada.ev > 0);
+    assert.equal(selPos.jugada.cuotaEsLive, true);
+
+    // 3. Platt scaling ajusta probabilidades sobreconfiadas hacia la tasa empírica
+    const pSobre = [], yEmp = [];
+    for (let i = 0; i < 60; i++) {
+        pSobre.push(0.82);
+        yEmp.push(i < 33 ? 1 : 0); // tasa real ~0.55 vs predicho 0.82
+    }
+    const platt = GBM.ajustarPlatt(pSobre, yEmp);
+    assert.ok(platt && Number.isFinite(platt.a) && Number.isFinite(platt.b));
+    const pCal = GBM.aplicarPlatt(0.82, platt);
+    assert.ok(pCal < 0.75 && pCal > 0.45);
+});
+
+
 
 
 

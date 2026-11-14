@@ -116,9 +116,12 @@ function evaluarCalibracionWalkForward(dbOverride = null, modeloOverride = null)
                 const pLR = (Array.isArray(modelo.pesosGolAdicional) && xFull.length === modelo.pesosGolAdicional.length)
                     ? sigmoid(modelo.pesosGolAdicional.reduce((s, wi, i) => s + wi * xFull[i], 0))
                     : null;
-                const pGB = (modelo.gbmGol && modelo.gbmGol.numFeatures === xTree.length)
+                const pGBRaw = (modelo.gbmGol && modelo.gbmGol.numFeatures === xTree.length)
                     ? GBM.predecirBinario(modelo.gbmGol, xTree)
                     : null;
+                const pGB = (Number.isFinite(pGBRaw) && modelo.plattGol)
+                    ? GBM.aplicarPlatt(pGBRaw, modelo.plattGol)
+                    : pGBRaw;
                 if (modelo.tipoGolGanador === 'GBDT' && Number.isFinite(pGB)) pGol = pGB;
                 else if (modelo.tipoGolGanador === 'ENSEMBLE' && Number.isFinite(pGB) && Number.isFinite(pLR)) pGol = 0.4 * pLR + 0.6 * pGB;
                 else if (Number.isFinite(pGB)) pGol = pGB;

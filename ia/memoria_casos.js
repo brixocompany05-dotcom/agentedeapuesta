@@ -526,10 +526,52 @@ function entrenarWalkForward(dbOverride = null) {
         const predsGBDT = gbmGol ? xTestTree.map(x => GBM.predecirBinario(gbmGol, x)) : predsLR;
         const predsEns = predsLR.map((p, i) => 0.4 * p + 0.6 * predsGBDT[i]);
 
+        // Calibración Platt Out-of-Fold (3-fold por partido dentro de TRAIN, cero fuga de test)
+        let plattGol = null;
+        if (gbmGol && train.length >= 60) {
+            const trainPartidos = Array.from(new Set(train.map(r => r.partido_id)));
+            if (trainPartidos.length >= 9) {
+                const foldDe = new Map();
+                trainPartidos.forEach((pid, idx) => foldDe.set(pid, idx % 3));
+                const oofProbs = [], oofY = [];
+                for (let f = 0; f < 3; f++) {
+                    const subX = [], subY = [], valX = [], valY = [];
+                    for (let i = 0; i < train.length; i++) {
+                        if (foldDe.get(train[i].partido_id) === f) {
+                            valX.push(xTrainTree[i]);
+                            valY.push(yTrain[i]);
+                        } else {
+                            subX.push(xTrainTree[i]);
+                            subY.push(yTrain[i]);
+                        }
+                    }
+                    if (subX.length >= 30 && valX.length >= 10) {
+                        const modFold = GBM.entrenarBinario({ X: subX, y: subY, nArboles: 24, maxDepth: 3, lr: 0.08, minHojas: 8, l2: 2.5 });
+                        if (modFold) {
+                            for (let k = 0; k < valX.length; k++) {
+                                oofProbs.push(GBM.predecirBinario(modFold, valX[k]));
+                                oofY.push(valY[k]);
+                            }
+                        }
+                    }
+                }
+                const candPlatt = GBM.ajustarPlatt(oofProbs, oofY);
+                if (candPlatt) {
+                    const predsCal = predsGBDT.map(p => GBM.aplicarPlatt(p, candPlatt));
+                    if (llDe(predsCal) < llDe(predsGBDT) - 0.001) {
+                        plattGol = candPlatt;
+                    }
+                }
+            }
+        }
+
+        const predsGBDTFinal = plattGol ? predsGBDT.map(p => GBM.aplicarPlatt(p, plattGol)) : predsGBDT;
+        const predsEnsFinal = predsLR.map((p, i) => 0.4 * p + 0.6 * predsGBDTFinal[i]);
+
         const llBase = llDe(yTest.map(() => yBase));
         const llLR = llDe(predsLR);
-        const llGBDT = llDe(predsGBDT);
-        const llEns = llDe(predsEns);
+        const llGBDT = llDe(predsGBDTFinal);
+        const llEns = llDe(predsEnsFinal);
 
         const opciones = [
             { tipo: 'GBDT', ll: llGBDT },
@@ -581,6 +623,7 @@ function entrenarWalkForward(dbOverride = null) {
             validadoWalkForward: validado,
             pesosGolAdicional: validado ? w.map(v => +v.toFixed(6)) : null,
             gbmGol: (validado && (mejor.tipo === 'GBDT' || mejor.tipo === 'ENSEMBLE')) ? gbmGol : null,
+            plattGol: (validado && (mejor.tipo === 'GBDT' || mejor.tipo === 'ENSEMBLE')) ? plattGol : null,
             validado1X2,
             logLoss1X2OutOfSample: ll1X2,
             logLoss1X2Baseline: ll1X2Base,
@@ -614,7 +657,8 @@ function predecirProbGolAdicionalML(obs) {
     const pLR = (Array.isArray(m.pesosGolAdicional) && xFull.length === m.pesosGolAdicional.length)
         ? sigmoid(dot(m.pesosGolAdicional, xFull))
         : null;
-    const pGB = m.gbmGol ? GBM.predecirBinario(m.gbmGol, xTree) : null;
+    const pGBRaw = m.gbmGol ? GBM.predecirBinario(m.gbmGol, xTree) : null;
+    const pGB = (Number.isFinite(pGBRaw) && m.plattGol) ? GBM.aplicarPlatt(pGBRaw, m.plattGol) : pGBRaw;
 
     let p = null;
     if (m.tipoGolGanador === 'GBDT' && Number.isFinite(pGB)) p = pGB;

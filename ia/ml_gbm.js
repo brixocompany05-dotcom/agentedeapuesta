@@ -228,9 +228,47 @@ function predecirMulticlase(modelo, x) {
     return U.normalizar(U.softmax(logits));
 }
 
+/**
+ * Calibración Platt (regresión logística 1D sobre logit(p)) regularizada
+ * suavemente hacia la identidad (a=1, b=0) para corregir sobre/subconfianza
+ * de árboles sin romper probabilidades extremas ni memorizar ruido.
+ */
+function ajustarPlatt(probs, y) {
+    if (!Array.isArray(probs) || probs.length < 25 || probs.length !== y.length) return null;
+    let a = 1.0, b = 0.0;
+    const lr = 0.06, l2 = 0.03;
+    const n = probs.length;
+    for (let ep = 0; ep < 140; ep++) {
+        let ga = 0, gb = 0;
+        for (let i = 0; i < n; i++) {
+            const p = U.clamp(probs[i], 0.02, 0.98);
+            const x = Math.log(p / (1 - p));
+            const pc = sigmoid(a * x + b);
+            const err = pc - (y[i] ? 1 : 0);
+            ga += err * x;
+            gb += err;
+        }
+        a -= lr * (ga / n + l2 * (a - 1));
+        b -= lr * (gb / n + l2 * b);
+    }
+    a = U.clamp(a, 0.35, 2.2);
+    b = U.clamp(b, -1.2, 1.2);
+    return { a: +a.toFixed(5), b: +b.toFixed(5) };
+}
+
+function aplicarPlatt(p, platt) {
+    if (!Number.isFinite(p)) return null;
+    const pc = U.clamp(p, 0.02, 0.98);
+    if (!platt || !Number.isFinite(platt.a) || !Number.isFinite(platt.b)) return +pc.toFixed(5);
+    const x = Math.log(pc / (1 - pc));
+    return +U.clamp(sigmoid(platt.a * x + platt.b), 0.02, 0.98).toFixed(5);
+}
+
 module.exports = {
     entrenarBinario,
     predecirBinario,
     entrenarMulticlase,
-    predecirMulticlase
+    predecirMulticlase,
+    ajustarPlatt,
+    aplicarPlatt
 };
