@@ -493,4 +493,81 @@ test('Motor Real V2 aplica muro defensivo, respeta veto de Live Odds y no usa fr
     }
 });
 
+test('Fase 2: LLM recibe telemetría profunda completa, parsea veto contextual JSON y guarda despejes/bloqueos en SQLite', () => {
+    const CONOCIMIENTO = require('./ia/conocimiento_vivo');
+    const MC = require('./ia/memoria_casos');
+    const { DatabaseSync } = require('node:sqlite');
+
+    const analisisSim = {
+        info: {
+            partidoId: 'F2_1',
+            ligaId: 'esp.1',
+            ligaNombre: 'LaLiga',
+            estado: "58'",
+            minuto: 58,
+            local: { nombre: 'Sevilla', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Valencia', goles: 0, rojas: 0 },
+            cuotas: {
+                H: 1.9, D: 3.4, A: 4.2, completo1X2: true,
+                live: { proveedor: 'DraftKings - Live Odds', H: 1.45, D: 3.9, A: 7.5, lineaTotales: 1.5, Over: 1.55, Under: 2.35, completo1X2: true, completosTotales: true }
+            },
+            tabla: {
+                local: { rank: 7, points: 30, diff: '+4' },
+                visita: { rank: 14, points: 19, diff: '-6' }
+            },
+            ultimos5: {
+                local: { racha: 'G-E-G', lista: [{ res: 'G', score: '2-0', rival: 'Betis' }] },
+                visita: { racha: 'P-P-E', lista: [{ res: 'P', score: '0-1', rival: 'Getafe' }] }
+            },
+            eventosClave: [{ min: "31'", tipo: 'Goal', equipo: 'Sevilla', gol: true }]
+        },
+        estado: {
+            minuto: 58,
+            sotL: 5, sotV: 2, shotsL: 12, shotsV: 6, corL: 5, corV: 2,
+            blkL: 2, blkV: 4, clrL: 9, clrV: 16, ycL: 1, ycV: 3, rojasL: 0, rojasV: 0,
+            acrL: 4, crsL: 11, acrV: 1, crsV: 5,
+            muroDefensivoContraL: false, muroDefensivoContraV: false,
+            posesionEsterilL: false, posesionEsterilV: false
+        },
+        seleccion: { operar: true, jugada: { jugadaLimpia: 'Gana Sevilla' }, motivos: ['Sevilla domina 5-2 al arco'] }
+    };
+
+    const dossier = CONOCIMIENTO.construirBloqueContextoProfundo(analisisSim);
+    assert.match(dossier, /DraftKings - Live Odds/);
+    assert.match(dossier, /16 despejes/);
+    assert.match(dossier, /4 bloqueados por rival/);
+    assert.match(dossier, /Tabla: Sevilla #7/);
+    assert.match(dossier, /vs Betis/);
+    assert.match(dossier, /Eventos recientes: 31' Goal \(Sevilla\)/);
+
+    const vetoOk = CONOCIMIENTO.parsearRespuestaCriticaLLM('```json\n{"veto_contextual": true, "razon_veto": "Sevilla acumuló 3 amarillas y bajó el ritmo", "respuesta": "Mejor <b>esperar</b>, el ritmo cayó en la segunda parte."}\n```');
+    assert.equal(vetoOk.okJson, true);
+    assert.equal(vetoOk.vetoContextual, true);
+    assert.match(vetoOk.razonVeto, /amarillas/);
+    assert.match(vetoOk.respuesta, /esperar/);
+
+    const fallback = CONOCIMIENTO.parsearRespuestaCriticaLLM('Respuesta directa sin JSON');
+    assert.equal(fallback.okJson, false);
+    assert.equal(fallback.vetoContextual, false);
+    assert.equal(fallback.respuesta, 'Respuesta directa sin JSON');
+
+    assert.equal(VIVO.esLigaUniversitaria('usa.ncaa.1', 'NCAA Men'), true);
+    assert.equal(VIVO.esLigaUniversitaria('eng.1', 'Premier League'), false);
+
+    const dbMem = new DatabaseSync(':memory:');
+    MC.guardarObservacionVivo({
+        partidoId: 'OBS_F2', ligaId: 'esp.1', ligaNombre: 'LaLiga', local: 'Sevilla', visita: 'Valencia',
+        minuto: 58, golesL: 1, golesV: 0,
+        statsL: { shotsOnTarget: 5, totalShots: 12, wonCorners: 5, possessionPct: 58, effectiveClearance: 9, blockedShots: 2 },
+        statsV: { shotsOnTarget: 2, totalShots: 6, wonCorners: 2, possessionPct: 42, effectiveClearance: 16, blockedShots: 4 },
+        lambdaBaseL: 1.6, lambdaBaseV: 0.9, lambdaVivoL: 1.7, lambdaVivoV: 0.8
+    }, dbMem);
+    const row = dbMem.prepare('SELECT clr_l, clr_v, blk_l, blk_v FROM observaciones_vivo WHERE partido_id = ?').get('OBS_F2');
+    assert.equal(row.clr_l, 9);
+    assert.equal(row.clr_v, 16);
+    assert.equal(row.blk_l, 2);
+    assert.equal(row.blk_v, 4);
+});
+
+
 

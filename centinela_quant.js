@@ -276,16 +276,23 @@ async function cicloCentinela() {
         const globales = await VIVO.obtenerPartidosGlobal({ soloEnVivo: false }).catch(() => []);
         if (!globales || globales.length === 0) return;
 
-        // 1) Capturar hasta 20 partidos EN VIVO mundiales que requieran snapshot nuevo (>=8 min desde el último)
-        const enVivo = globales.filter(p => {
-            if (!p || !p.esEnVivo) return false;
-            const m = VIVO.parsearMinuto(p.estado).minuto;
-            return m >= 10 && m <= 83 && MEMORIA_CASOS.necesitaCaptura(p.id, m, 8);
-        }).slice(0, 20);
+        // 1) Capturar hasta 25 partidos EN VIVO mundiales (prioridad ligas pro sobre NCAA) cada >= 5 min
+        const enVivo = globales
+            .filter(p => {
+                if (!p || !p.esEnVivo) return false;
+                const m = VIVO.parsearMinuto(p.estado).minuto;
+                return m >= 10 && m <= 83 && MEMORIA_CASOS.necesitaCaptura(p.id, m, 5);
+            })
+            .sort((a, b) => {
+                const ncaaA = VIVO.esLigaUniversitaria(a.ligaId, a.ligaNombre) ? 1 : 0;
+                const ncaaB = VIVO.esLigaUniversitaria(b.ligaId, b.ligaNombre) ? 1 : 0;
+                return ncaaA - ncaaB;
+            })
+            .slice(0, 25);
 
-        for (let i = 0; i < enVivo.length; i += 4) {
+        for (let i = 0; i < enVivo.length; i += 5) {
             await Promise.all(
-                enVivo.slice(i, i + 4).map(p => VIVO.analizarPartidoEnVivo(p, { guardarSnapshot: true }).catch(() => null))
+                enVivo.slice(i, i + 5).map(p => VIVO.analizarPartidoEnVivo(p, { guardarSnapshot: true }).catch(() => null))
             );
         }
 

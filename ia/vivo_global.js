@@ -835,6 +835,8 @@ function calcularEstadoEnVivo(ctx) {
             goles_l: g0L, goles_v: g0V,
             sot_l: sotL, sot_v: sotV,
             cor_l: corL, cor_v: corV,
+            clr_l: clrL, clr_v: clrV,
+            blk_l: blkL, blk_v: blkV,
             delta_sot_l: delta?.deltaSotL || 0,
             delta_sot_v: delta?.deltaSotV || 0,
             rojas_l: rojasL, rojas_v: rojasV,
@@ -1651,5 +1653,6 @@ module.exports = {
     resolverCuotaRealParaMercado,
     formatearListaEnVivo,
     esPreguntaConversacionalSinEquipo,
+    esLigaUniversitaria,
     resolverConsultaEnVivo
 };

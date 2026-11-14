@@ -75,6 +75,14 @@ function asegurarTablaObservaciones(db) {
         CREATE INDEX IF NOT EXISTS idx_obs_partido ON observaciones_vivo(partido_id, minuto);
         CREATE INDEX IF NOT EXISTS idx_obs_cerrado ON observaciones_vivo(cerrado, minuto);
     `);
+    for (const col of [
+        'clr_l INTEGER DEFAULT 0',
+        'clr_v INTEGER DEFAULT 0',
+        'blk_l INTEGER DEFAULT 0',
+        'blk_v INTEGER DEFAULT 0'
+    ]) {
+        try { db.exec(`ALTER TABLE observaciones_vivo ADD COLUMN ${col}`); } catch (e) {}
+    }
 }
 
 function necesitaCaptura(partidoId, minutoActual, intervaloMin = 8, dbOverride = null) {
@@ -149,10 +157,11 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 id, partido_id, liga_id, liga_nombre, local, visita, fecha,
                 minuto, goles_l, goles_v,
                 sot_l, sot_v, shots_l, shots_v, cor_l, cor_v, pos_l, pos_v, saves_l, saves_v, rojas_l, rojas_v,
+                clr_l, clr_v, blk_l, blk_v,
                 delta_min, delta_sot_l, delta_sot_v, delta_shots_l, delta_shots_v, delta_cor_l, delta_cor_v,
                 lambda_base_l, lambda_base_v, lambda_vivo_l, lambda_vivo_v,
                 jugada_clave, jugada_mercado
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 goles_l=excluded.goles_l, goles_v=excluded.goles_v,
                 sot_l=excluded.sot_l, sot_v=excluded.sot_v,
@@ -161,6 +170,8 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 pos_l=excluded.pos_l, pos_v=excluded.pos_v,
                 saves_l=excluded.saves_l, saves_v=excluded.saves_v,
                 rojas_l=excluded.rojas_l, rojas_v=excluded.rojas_v,
+                clr_l=excluded.clr_l, clr_v=excluded.clr_v,
+                blk_l=excluded.blk_l, blk_v=excluded.blk_v,
                 delta_min=excluded.delta_min, delta_sot_l=excluded.delta_sot_l, delta_sot_v=excluded.delta_sot_v,
                 delta_shots_l=excluded.delta_shots_l, delta_shots_v=excluded.delta_shots_v,
                 delta_cor_l=excluded.delta_cor_l, delta_cor_v=excluded.delta_cor_v,
@@ -177,6 +188,8 @@ function guardarObservacionVivo(obs, dbOverride = null) {
             Number(sL.possessionPct) || 50, Number(sV.possessionPct) || 50,
             Number(sL.saves) || 0, Number(sV.saves) || 0,
             Number(obs.rojasL ?? sL.redCards) || 0, Number(obs.rojasV ?? sV.redCards) || 0,
+            Number(sL.effectiveClearance) || 0, Number(sV.effectiveClearance) || 0,
+            Number(sL.blockedShots) || 0, Number(sV.blockedShots) || 0,
             Number(d.deltaMin) || 0,
             Number(d.deltaSotL) || 0, Number(d.deltaSotV) || 0,
             Number(d.deltaShotsL) || 0, Number(d.deltaShotsV) || 0,
@@ -345,7 +358,9 @@ function extraerVectorML(r) {
     const dSotSum = U.clamp(((Number(r.delta_sot_l) || 0) + (Number(r.delta_sot_v) || 0)) / 4, 0, 2);
     const rojasAbs = U.clamp((Number(r.rojas_l) || 0) + (Number(r.rojas_v) || 0), 0, 3) / 3;
     const lamSum = U.clamp(((Number(r.lambda_vivo_l) || 1.2) + (Number(r.lambda_vivo_v) || 1.1)) / 3, 0.2, 2);
-    return [1, minFrac, gDiff, sotDiff, sotSum, corSum, dSotSum, rojasAbs, lamSum];
+    const clrSum = U.clamp(((Number(r.clr_l) || 0) + (Number(r.clr_v) || 0)) / 35, 0, 1.5);
+    const blkSum = U.clamp(((Number(r.blk_l) || 0) + (Number(r.blk_v) || 0)) / 10, 0, 1.5);
+    return [1, minFrac, gDiff, sotDiff, sotSum, corSum, dSotSum, rojasAbs, lamSum, clrSum, blkSum];
 }
 
 const sigmoid = z => 1 / (1 + Math.exp(-U.clamp(z, -20, 20)));
@@ -386,7 +401,7 @@ function entrenarWalkForward(dbOverride = null) {
             return { entrenado: false, validadoWalkForward: false, motivo: 'Split train/test insuficiente' };
         }
 
-        const w = new Array(9).fill(0);
+        const w = new Array(11).fill(0);
         const lr = 0.08;
         const l2 = 0.02;
         for (let ep = 0; ep < 180; ep++) {

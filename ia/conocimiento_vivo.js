@@ -430,8 +430,94 @@ function elegirFraseSinRepetir(lista, infoId) {
 }
 
 /**
- * Enriquecimiento de vocabulario y redacción con NVIDIA NIM (opcional y seguro):
- * Solo redacta sobre el dictamen YA calculado; nunca inventa picks, cuotas ni %.
+ * Construye el dossier técnico completo con toda la telemetría profunda, Live Odds,
+ * tabla, últimos 5 juegos y eventos clave para que el LLM razone con datos reales.
+ */
+function construirBloqueContextoProfundo(analisis) {
+    const { info, estado, formaL, formaV, delta, casosSimilares, seleccion } = analisis || {};
+    if (!info || !estado) return '';
+    const loc = info.local?.nombre || 'Local';
+    const vis = info.visitante?.nombre || 'Visitante';
+    const lineas = [];
+
+    lineas.push(`Partido: ${loc} ${info.local?.goles ?? 0}-${info.visitante?.goles ?? 0} ${vis} (${info.ligaNombre || info.ligaId || 'Fútbol'}, ${info.estado || estado.minuto + "'"})`);
+    lineas.push(
+        `En cancha: ${loc} [${estado.sotL} al arco, ${estado.shotsL} tiros, ${estado.blkV || 0} bloqueados por rival, ${estado.corL} córners, ${estado.clrL || 0} despejes, ${estado.ycL || 0} amarillas, ${estado.rojasL} rojas, ${estado.acrL || 0}/${estado.crsL || 0} centros] | ` +
+        `${vis} [${estado.sotV} al arco, ${estado.shotsV} tiros, ${estado.blkL || 0} bloqueados por rival, ${estado.corV} córners, ${estado.clrV || 0} despejes, ${estado.ycV || 0} amarillas, ${estado.rojasV} rojas, ${estado.acrV || 0}/${estado.crsV || 0} centros]`
+    );
+
+    const banderas = [];
+    if (estado.muroDefensivoContraL) banderas.push(`Muro defensivo de ${vis}`);
+    if (estado.muroDefensivoContraV) banderas.push(`Muro defensivo de ${loc}`);
+    if (estado.posesionEsterilL) banderas.push(`Posesión estéril de ${loc}`);
+    if (estado.posesionEsterilV) banderas.push(`Posesión estéril de ${vis}`);
+    if (banderas.length) lineas.push(`Alertas de campo: ${banderas.join(' · ')}`);
+
+    if (delta?.disponible) {
+        lineas.push(`Ritmo últimos ${delta.deltaMin} min: ${loc} [${delta.deltaSotL} al arco, ${delta.deltaCorL} córners] vs ${vis} [${delta.deltaSotV} al arco, ${delta.deltaCorV} córners]`);
+    }
+
+    const c = info.cuotas;
+    if (c?.live) {
+        const l1x2 = c.live.completo1X2 ? `1X2 vivo ${c.live.H}/${c.live.D}/${c.live.A}${c.completo1X2 ? ` (cierre ${c.H}/${c.D}/${c.A})` : ''}` : '';
+        const lou = c.live.completosTotales ? `O/U ${c.live.lineaTotales}: Over ${c.live.Over} / Under ${c.live.Under}` : '';
+        lineas.push(`Mercado en vivo (${c.live.proveedor}): ${[l1x2, lou].filter(Boolean).join(' | ')}`);
+    } else if (c?.completo1X2) {
+        lineas.push(`Cuotas cierre (${c.proveedor}): 1X2 ${c.H}/${c.D}/${c.A}`);
+    }
+
+    const tL = info.tabla?.local, tV = info.tabla?.visita;
+    if (tL?.rank || tV?.rank) {
+        lineas.push(`Tabla: ${loc} #${tL?.rank ?? '-'} (${tL?.points ?? '-'} pts, dif ${tL?.diff ?? '-'}) vs ${vis} #${tV?.rank ?? '-'} (${tV?.points ?? '-'} pts, dif ${tV?.diff ?? '-'})`);
+    }
+
+    const uL = info.ultimos5?.local, uV = info.ultimos5?.visita;
+    if (uL?.lista?.length || uV?.lista?.length) {
+        const fmtU = (u, nom) => u?.lista?.length
+            ? `${nom} [${u.racha}: ${u.lista.slice(0, 4).map(x => `${x.res} ${x.score} vs ${x.rival}`).join(', ')}]`
+            : `${nom} s/d`;
+        lineas.push(`Últimos juegos reales: ${fmtU(uL, loc)} | ${fmtU(uV, vis)}`);
+    } else if (formaL?.pj || formaV?.pj) {
+        lineas.push(`Forma reciente: ${loc} (${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} GF/${formaL?.gcMedio ?? '-'} GC) vs ${vis} (${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} GF/${formaV?.gcMedio ?? '-'} GC)`);
+    }
+
+    if (Array.isArray(info.eventosClave) && info.eventosClave.length) {
+        lineas.push(`Eventos recientes: ${info.eventosClave.slice(-4).map(e => `${e.min} ${e.tipo}${e.equipo ? ` (${e.equipo})` : ''}`).join(' · ')}`);
+    }
+    if (casosSimilares?.resumenTexto) lineas.push(casosSimilares.resumenTexto);
+    if (seleccion?.motivos?.length) lineas.push(`Notas motor: ${seleccion.motivos.slice(0, 3).join(' | ')}`);
+    return lineas.join('\n');
+}
+
+function parsearRespuestaCriticaLLM(raw) {
+    const limpio = String(raw || '').trim();
+    if (!limpio) return { okJson: false, vetoContextual: false, razonVeto: '', respuesta: '' };
+
+    const sinFence = limpio.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+    const candidatos = [sinFence];
+    const match = sinFence.match(/\{[\s\S]*\}/);
+    if (match && match[0] !== sinFence) candidatos.push(match[0]);
+
+    for (const c of candidatos) {
+        try {
+            const obj = JSON.parse(c);
+            if (obj && typeof obj === 'object' && typeof obj.respuesta === 'string' && obj.respuesta.trim()) {
+                return {
+                    okJson: true,
+                    vetoContextual: obj.veto_contextual === true,
+                    razonVeto: String(obj.razon_veto || '').trim(),
+                    respuesta: obj.respuesta.trim()
+                };
+            }
+        } catch (e) {}
+    }
+    return { okJson: false, vetoContextual: false, razonVeto: '', respuesta: limpio };
+}
+
+/**
+ * Auditoría contextual + redacción humana en UNA sola llamada al LLM (NVIDIA NIM):
+ * Recibe toda la telemetría profunda, Live Odds, tabla y últimos juegos; si hay
+ * candidata numérica puede aplicar veto contextual sólido (nunca inventa picks ni %).
  */
 async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
     if (!analisis || !analisis.seleccion) return textoBaseLocal;
@@ -440,40 +526,65 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
         const cfg = LLM.cargarConfig ? LLM.cargarConfig() : null;
         if (!cfg || !cfg.activo || !cfg.apiKey) return textoBaseLocal;
 
-        const { info, estado, formaL, formaV, delta, casosSimilares, seleccion } = analisis;
+        const { info, seleccion } = analisis;
         const c = cargarConocimiento();
         const lecciones = c.leccionesTacticas.length
-            ? `Aprendizajes acumulados del motor:\n- ${c.leccionesTacticas.join('\n- ')}`
-            : 'Motor recopilando muestra inicial en vivo.';
-        const ritmoReciente = delta?.disponible
-            ? `Ritmo últimos ${delta.deltaMin} min: ${info.local.nombre} [${delta.deltaSotL} al arco, ${delta.deltaCorL} córners] vs ${info.visitante.nombre} [${delta.deltaSotV} al arco, ${delta.deltaCorV} córners].\n`
+            ? `Aprendizajes acumulados:\n- ${c.leccionesTacticas.join('\n- ')}`
             : '';
-        const expPrevia = casosSimilares?.resumenTexto ? `${casosSimilares.resumenTexto}\n` : '';
 
+        const dossier = construirBloqueContextoProfundo(analisis);
         const veredicto = seleccion.operar
-            ? `Jugada elegida: ${seleccion.jugada.jugadaLimpia} (${seleccion.jugada.explicacion})`
-            : `Sin entrada recomendada: ${seleccion.decision} — ${(seleccion.motivos || []).join(' ')}`;
+            ? `Candidato del motor numérico: ${seleccion.jugada.jugadaLimpia} (${seleccion.jugada.explicacion})`
+            : `Dictamen previo del motor numérico: ${seleccion.decision}`;
+
+        if (seleccion.operar) {
+            const systemAuditor =
+                `Eres un analista y auditor experto de fútbol en vivo hablando por Telegram en español natural. ` +
+                `Evalúa el candidato numérico frente a TODA la evidencia real (despejes, bloqueos, Live Odds, tabla, últimos rivales, eventos clave). ` +
+                `Si detectas una trampa o contradicción seria no cubierta (p. ej. lesión/VAR reciente, favorito venciendo pero asediado con Live Odds en contra, o muro defensivo extremo), pon "veto_contextual": true y explica brevemente por qué conviene esperar. ` +
+                `Si la jugada es coherente con cancha y mercado, pon "veto_contextual": false y redáctala natural en 2 a 4 líneas corridas. ` +
+                `Devuelve EXCLUSIVAMENTE JSON válido con formato {"veto_contextual": boolean, "razon_veto": string, "respuesta": string}. ` +
+                `En "respuesta": PROHIBIDO usar el símbolo %, inventar estadísticas, cuotas o tickets, usar **asteriscos** o mencionar bankroll/dinero; usa SOLO <b>negritas</b> HTML cuando ayude.`;
+
+            const prompt =
+                `${dossier}\n\n${veredicto}\n` +
+                (lecciones ? `\n${lecciones}\n` : '') +
+                `\nResponde SOLO con el JSON solicitado.`;
+
+            const resp = await Promise.race([
+                LLM.responder(prompt, {
+                    forzarTema: true,
+                    soloContextoDado: true,
+                    esfuerzo: 'medium',
+                    systemPrompt: systemAuditor
+                }),
+                new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 25000))
+            ]);
+
+            if (!resp || !resp.ok || !resp.texto) return textoBaseLocal;
+            const parsed = parsearRespuestaCriticaLLM(resp.texto);
+            if (!parsed.respuesta || /%/.test(parsed.respuesta) || /bankroll|capital|presupuesto|apuesta responsable/i.test(parsed.respuesta)) {
+                return textoBaseLocal;
+            }
+            if (parsed.vetoContextual && parsed.razonVeto && !/%/.test(parsed.razonVeto)) {
+                seleccion.operar = false;
+                seleccion.decision = 'VETADO POR AUDITORÍA CONTEXTUAL IA';
+                seleccion.jugada = null;
+                seleccion.alternativa = null;
+                seleccion.motivos = [`Auditoría contextual IA: ${parsed.razonVeto}`, ...(seleccion.motivos || [])];
+            }
+            return parsed.respuesta;
+        }
 
         const systemHumano =
-            `Eres un amigo experto en apuestas de fútbol en vivo hablando por Telegram en español natural. ` +
-            `Habla directo, cercano y humano (como si le escribieras a un pana que está viendo el partido), ` +
-            `SIN frases robóticas ni académicas (prohibido decir "geometría ofensiva", "eficacia contrastada", ` +
-            `"estructura defensiva", "muestra inicial en recopilación", "Jugada motor:", ni usar listas acartonadas). ` +
-            `Usa SOLO los datos reales entregados. NUNCA uses el símbolo %, NUNCA inventes estadísticas generales, cuotas, montos de dinero ni sermones. ` +
-            `Para resaltar en Telegram usa SOLO <b>negritas</b> en HTML, nunca **asteriscos**.`;
+            `Eres un amigo experto en fútbol en vivo hablando por Telegram en español natural. ` +
+            `Habla directo, cercano y humano en 2 a 4 líneas corridas razonando sobre la evidencia real (tiros al arco, despejes, bloqueos, Live Odds, tabla y últimos juegos). ` +
+            `Usa SOLO los datos entregados. NUNCA uses el símbolo %, NUNCA inventes datos/cuotas/dinero, ni uses **asteriscos**; usa SOLO <b>negritas</b> HTML suaves.`;
 
         const prompt =
-            `Explícame en 2 a 4 líneas corridas y naturales qué ves en este partido y qué jugar (o por qué no entrar). ` +
-            `Puedes usar <b>negritas</b> suaves solo en la jugada final para que se lea rápido en Telegram.\n\n` +
-            `Partido: ${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre} (${info.ligaNombre}, ${info.estado || estado.minuto + "'"})\n` +
-            `En cancha: ${info.local.nombre} lleva ${estado.sotL} al arco, ${estado.shotsL} remates totales, ${estado.corL} córners y ${estado.rojasL} rojas; ` +
-            `${info.visitante.nombre} lleva ${estado.sotV} al arco, ${estado.shotsV} remates, ${estado.corV} córners y ${estado.rojasV} rojas.\n` +
-            `${ritmoReciente}` +
-            `Últimos partidos: ${info.local.nombre} (${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} goles a favor / ${formaL?.gcMedio ?? '-'} en contra) vs ` +
-            `${info.visitante.nombre} (${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} a favor / ${formaV?.gcMedio ?? '-'} en contra).\n` +
-            `${expPrevia}` +
-            `${veredicto}\n` +
-            `${c.leccionesTacticas.length ? lecciones : ''}`;
+            `Explícame con claridad qué está pasando en el partido y por qué conviene esperar:\n\n` +
+            `${dossier}\n\n${veredicto}\n` +
+            (lecciones ? `\n${lecciones}` : '');
 
         const resp = await Promise.race([
             LLM.responder(prompt, {
@@ -486,7 +597,6 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
         ]);
 
         if (!resp || !resp.ok || !resp.texto) return textoBaseLocal;
-        // Guardrail: rechazar si el LLM coló porcentajes o sermones
         if (/%/.test(resp.texto) || /bankroll|capital|presupuesto|apuesta responsable/i.test(resp.texto)) {
             return textoBaseLocal;
         }
@@ -498,8 +608,7 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
 
 /**
  * Respuesta humana conversacional con razonamiento real sobre partidos en vivo,
- * historial reciente del chat y aprendizaje acumulado (para preguntas abiertas o
- * seguimiento donde el usuario no pide un cruce "Equipo A vs Equipo B").
+ * historial reciente del chat, predicciones guardadas y aprendizaje ML.
  */
 async function responderConversacionHumana(textoUsuario, { vivos = [] } = {}) {
     const listaTexto = vivos.length
@@ -516,12 +625,25 @@ async function responderConversacionHumana(textoUsuario, { vivos = [] } = {}) {
         }
 
         let historial = '';
+        let ultimasPreds = '';
         try {
-            const ult = require('../base_datos_quant').obtenerUltimasConversaciones(4) || [];
+            const dbMod = require('../base_datos_quant');
+            const ult = dbMod.obtenerUltimasConversaciones(4) || [];
             if (ult.length) {
                 historial = ult.reverse()
                     .map(u => `Usuario: ${u.pregunta}\nTú respondiste: ${String(u.respuesta || '').replace(/<[^>]+>/g, '').slice(0, 260)}`)
                     .join('\n---\n');
+            }
+            const db = dbMod.obtenerDB();
+            const rowsP = db.prepare(`
+                SELECT local, visita, mercado, aprobado, acierto, marcador_final
+                FROM predicciones_ia
+                ORDER BY id DESC LIMIT 5
+            `).all();
+            if (rowsP.length) {
+                ultimasPreds = rowsP.map(r =>
+                    `${r.local} vs ${r.visita} (${r.mercado || 'sin jugada'}, ${r.marcador_final ? `final ${r.marcador_final}, acierto=${r.acierto}` : 'en curso'})`
+                ).join(' | ');
             }
         } catch (e) {}
 
@@ -529,20 +651,24 @@ async function responderConversacionHumana(textoUsuario, { vivos = [] } = {}) {
         try {
             const mc = require('./memoria_casos').resumenObservaciones();
             const c = cargarConocimiento();
-            aprendizajeTxt = `Aprendizaje actual: ${mc.totalObservaciones || 0} observaciones en vivo, ${mc.partidosCerrados || c.partidosCerrados || 0} partidos cerrados, pesos (tiros al arco ${c.pesosAprendidos.pesoSot}, tiros ${c.pesosAprendidos.pesoShots}, córners ${c.pesosAprendidos.pesoCorners}).`;
+            const estadoMl = mc.modeloWalkForward?.validadoWalkForward
+                ? `ML Walk-Forward ACTIVO (log-loss ${mc.modeloWalkForward.logLossOutOfSample} vs base ${mc.modeloWalkForward.logLossBaseline})`
+                : `ML en recolección (${mc.cerradas || 0}/60 obs cerradas, ${mc.partidosCerrados || 0}/25 partidos)`;
+            aprendizajeTxt = `Aprendizaje actual: ${mc.totalObservaciones || 0} observaciones en vivo, ${mc.partidosCerrados || c.partidosCerrados || 0} partidos cerrados, ${estadoMl}, pesos (tiros al arco ${c.pesosAprendidos.pesoSot}, tiros ${c.pesosAprendidos.pesoShots}, córners ${c.pesosAprendidos.pesoCorners}).`;
         } catch (e) {}
 
         const systemHumano =
             `Eres un analista y amigo experto en apuestas de fútbol en vivo hablando por Telegram en español natural. ` +
             `Responde en 2 a 5 líneas corridas y humanas razonando de verdad con el usuario, sin frases robóticas. ` +
-            `Usa SOLO los partidos reales en vivo, el historial de chat y el aprendizaje entregados aquí. ` +
-            `Si preguntan qué partidos hay en vivo, dáselos directo; si preguntan por qué o piden opinión, razona con naturalidad. ` +
+            `Usa SOLO los partidos reales en vivo, el historial de chat, las predicciones recientes y el aprendizaje entregados aquí. ` +
+            `Si preguntan qué partidos hay en vivo, dáselos directo; si preguntan por qué o cómo aprende el algoritmo, razona con naturalidad y honestidad. ` +
             `REGLAS DURAS: PROHIBIDO escribir el símbolo %, inventar porcentajes de memoria, inventar partidos o cuotas, o hablar de dinero/bankroll. ` +
             `Usa SOLO <b>negritas</b> en HTML de Telegram, nunca **asteriscos**.`;
 
         const prompt =
             `Mensaje del usuario: "${textoUsuario}"\n\n` +
             `Partidos EN VIVO en ESPN ahora mismo:\n${listaTexto}\n\n` +
+            (ultimasPreds ? `Últimos análisis registrados: ${ultimasPreds}\n\n` : '') +
             (historial ? `Conversación reciente:\n${historial}\n\n` : '') +
             (aprendizajeTxt ? `${aprendizajeTxt}\n\n` : '') +
             `Responde de forma humana, directa y útil en Telegram HTML (puedes usar <b>negritas</b> suaves si ayuda a leer).`;
@@ -620,6 +746,8 @@ module.exports = {
     FRASES_RITMO_ABIERTO,
     FRASES_CERRADO,
     redactarConVocabularioInteligente,
+    construirBloqueContextoProfundo,
+    parsearRespuestaCriticaLLM,
     responderConversacionHumana,
     formatearResumenAprendizaje
 };
