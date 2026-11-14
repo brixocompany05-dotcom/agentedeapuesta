@@ -319,7 +319,7 @@ function descubrirLecciones() {
 }
 
 /** Registra el resultado REAL de un partido y dispara todo el bucle. */
-function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marcadorFinal }) {
+function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marcadorFinal, proximoGolScorer = null }) {
     asegurarTablas();
     const db = bd();
     const golesL = U.num(gL), golesV = U.num(gV);
@@ -331,7 +331,7 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marc
     // el mismo marcador final, generando múltiples pares (estado en-vivo -> etiqueta).
     // Eso es exactamente el combustible que falta para entrenar el modelo en-vivo.
     const filas = db.prepare(`
-        SELECT id, prob_local, prob_empate, prob_visita, y_real, metadata_json
+        SELECT id, prob_local, prob_empate, prob_visita, mercado, aprobado, y_real, metadata_json
         FROM predicciones_ia WHERE partido_id = ?
     `).all(String(partidoId));
 
@@ -344,6 +344,9 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marc
         return { ok: true, sinPrediccion: true, partidoId, y, motivo: 'No había snapshot guardado para este partido' };
     }
 
+    let CV = null;
+    try { CV = require('./conocimiento_vivo'); } catch (e) {}
+
     const ahora = new Date().toISOString();
     const upd = db.prepare(`UPDATE predicciones_ia
         SET marcador_final=?, y_real=?, acierto=?, log_loss=?,
@@ -353,13 +356,30 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marc
     for (const f of filas) {
         const p = [f.prob_local, f.prob_empate, f.prob_visita].map(v => U.finito(v, 1 / 3));
         const ll = +(-Math.log(Math.max(p[y] || 1e-9, 1e-9))).toFixed(5);
-        const ac = (p.indexOf(Math.max(...p)) === y) ? 1 : 0;
-        loglosses.push(ll); aciertos += ac;
+        let ac = (p.indexOf(Math.max(...p)) === y) ? 1 : 0;
+
+        let meta = {};
+        try { meta = JSON.parse(f.metadata_json || '{}'); } catch (e) {}
+        if (Number(f.aprobado) === 1 && (meta.claveJugada || f.mercado) && CV?.evaluarJugadaReal) {
+            const ev = CV.evaluarJugadaReal({
+                clave: meta.claveJugada || null,
+                mercado: f.mercado,
+                local,
+                visita,
+                gL: golesL,
+                gV: golesV,
+                golesAlMomento: meta.golesAlMomento || meta.marcador || null,
+                proximoGolScorer
+            });
+            if (ev === 'GANADA') ac = 1;
+            else if (ev === 'PERDIDA') ac = 0;
+            else if (ev === 'PUSH') ac = null;
+        }
+        loglosses.push(ll); if (ac === 1) aciertos += 1;
 
         // A/B: ¿la actualización de Lüders ayudó en ESTE snapshot?
         let llVivo = null, acVivo = null;
         try {
-            const meta = JSON.parse(f.metadata_json || '{}');
             const pv = meta?.pVivo;
             if (Array.isArray(pv) && pv.length === 3) {
                 llVivo = +(-Math.log(Math.max(U.finito(pv[y], 1e-9), 1e-9))).toFixed(5);

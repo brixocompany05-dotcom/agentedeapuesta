@@ -267,3 +267,90 @@ test('firebase_sync sanitiza documentos, protege IDs y se desactiva automáticam
     }
 });
 
+test('ancla fuerza base a cuotas reales, frena falsas señales 0-0 tempranas y veta equipos bajo asedio', () => {
+    // 1. Forma inflada sin cuotas está acotada y con cuotas reales sigue al mercado
+    const baseConCuotas = VIVO.estimarFuerzaBase({
+        ligaId: 'friendly',
+        local: 'Local',
+        visita: 'Visita',
+        formaL: { pj: 10, gfMedio: 3.6, gcMedio: 0.5 },
+        formaV: { pj: 10, gfMedio: 2.9, gcMedio: 1.5 },
+        cuotas: { H: 1.541, D: 4.1, A: 6.0 }
+    });
+    const baseSinCuotas = VIVO.estimarFuerzaBase({
+        ligaId: 'friendly',
+        local: 'Local',
+        visita: 'Visita',
+        formaL: { pj: 10, gfMedio: 3.6, gcMedio: 0.5 },
+        formaV: { pj: 10, gfMedio: 2.9, gcMedio: 1.5 }
+    });
+    assert.match(baseConCuotas.origenFuerza, /cuotas reales ESPN/);
+    assert.ok(baseSinCuotas.lambdaBaseL <= 2.55);
+
+    // 2. Minuto 14 en 0-0 con 1 tiro vs 0 no dispara jugada prematura
+    const estArg = VIVO.calcularEstadoEnVivo({
+        minuto: 14, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 2, wonCorners: 1, possessionPct: 55, saves: 0, redCards: 0 },
+        statsV: { shotsOnTarget: 0, totalShots: 0, wonCorners: 0, possessionPct: 45, saves: 1, redCards: 0 },
+        telemetriaDisponible: true,
+        lambdaBaseL: baseConCuotas.lambdaBaseL,
+        lambdaBaseV: baseConCuotas.lambdaBaseV,
+        rho: baseConCuotas.rho
+    });
+    const selArg = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'ARG_14', ligaNombre: 'Friendly', minuto: 14, estado: "14'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { H: 1.541, D: 4.1, A: 6.0 },
+            local: { nombre: 'Argentina', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Uruguay', goles: 0, rojas: 0 }
+        },
+        estado: estArg
+    });
+    assert.equal(selArg.operar, false);
+
+    // 3. Equipo que gana 0-1 bajo asedio (13 tiros vs 1) queda vetado
+    const estAsedio = VIVO.calcularEstadoEnVivo({
+        minuto: 42, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 2, totalShots: 13, wonCorners: 5, possessionPct: 68, saves: 0, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 1, wonCorners: 0, possessionPct: 32, saves: 2, redCards: 0 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 1.5, lambdaBaseV: 0.9, rho: -0.04
+    });
+    const selAsedio = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'ASEDIO_42', ligaNombre: 'CAF', minuto: 42, estado: "42'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Mali', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Rwanda', goles: 1, rojas: 0 }
+        },
+        estado: estAsedio
+    });
+    if (selAsedio.operar && selAsedio.jugada) {
+        assert.notEqual(selAsedio.jugada.clave, 'V');
+        assert.notEqual(selAsedio.jugada.clave, 'X2');
+    }
+
+    // 4. Doble oportunidad en 0-0 rechaza cuotas comprimidas (<1.16)
+    const estMoz = VIVO.calcularEstadoEnVivo({
+        minuto: 53, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 12, wonCorners: 7, possessionPct: 70, saves: 1, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 4, wonCorners: 1, possessionPct: 30, saves: 4, redCards: 0 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 1.8, lambdaBaseV: 0.55, rho: -0.04
+    });
+    const selMoz = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'MOZ_53', ligaNombre: 'CAF', minuto: 53, estado: "53'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { H: 1.513, D: 3.75, A: 6.5 },
+            local: { nombre: 'Mozambique', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Ethiopia', goles: 0, rojas: 0 }
+        },
+        estado: estMoz
+    });
+    if (selMoz.operar && selMoz.jugada) {
+        assert.notEqual(selMoz.jugada.clave, '1X');
+    }
+});
+

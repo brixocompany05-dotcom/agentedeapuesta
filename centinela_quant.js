@@ -322,16 +322,6 @@ async function cicloCentinela() {
 
         let nuevosCerrados = 0;
         for (const pf of finalizadosMap.values()) {
-            const r = AA.registrarResultadoReal({
-                partidoId: pf.id,
-                ligaId: pf.ligaId,
-                local: pf.local?.nombre,
-                visita: pf.visitante?.nombre,
-                gL: pf.local?.goles,
-                gV: pf.visitante?.goles,
-                marcadorFinal: `${pf.local?.goles} - ${pf.visitante?.goles}`
-            });
-
             // Resolver quién anotó primero después del snapshot si hace falta (Próximo Gol)
             let proximoGolScorer = null;
             let golesRef = null;
@@ -365,6 +355,17 @@ async function cicloCentinela() {
                     );
                 }
             } catch (e) {}
+
+            const r = AA.registrarResultadoReal({
+                partidoId: pf.id,
+                ligaId: pf.ligaId,
+                local: pf.local?.nombre,
+                visita: pf.visitante?.nombre,
+                gL: pf.local?.goles,
+                gV: pf.visitante?.goles,
+                marcadorFinal: `${pf.local?.goles} - ${pf.visitante?.goles}`,
+                proximoGolScorer
+            });
 
             if (r && r.ok && !r.yaProcesado && !r.sinPrediccion) {
                 nuevosCerrados++;

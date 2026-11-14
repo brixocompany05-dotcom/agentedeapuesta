@@ -293,7 +293,7 @@ function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoG
             SELECT id, mercado, aprobado, minuto, metadata_json
             FROM predicciones_ia
             WHERE partido_id = ? AND aprobado = 1 AND mercado IS NOT NULL
-            ORDER BY minuto DESC
+            ORDER BY minuto ASC
         `).all(pid);
     } catch (e) {
         return { ok: false, motivo: e.message };
@@ -303,10 +303,31 @@ function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoG
         return { ok: true, sinJugadaOperable: true };
     }
 
-    // Evaluar el snapshot operativo más representativo (evitar sobre-pesar un mismo partido)
-    const f = filas[Math.floor(filas.length / 2)] || filas[0];
-    let meta = {};
-    try { meta = JSON.parse(f.metadata_json || '{}'); } catch (e) {}
+    // Seleccionar la PRIMERA señal competitiva real (no el flip tardío después de un gol,
+    // ni goleadas >=2-0 donde es trivial acertar): así evitamos el sesgo de retrospectiva.
+    const parseMeta = fila => {
+        try { return JSON.parse(fila.metadata_json || '{}'); } catch (e) { return {}; }
+    };
+    const conMargen = filas.map(fila => {
+        const m = parseMeta(fila);
+        const mg = m.golesAlMomento || m.marcador || {};
+        const diff = (Number.isFinite(Number(mg.local)) && Number.isFinite(Number(mg.visitante)))
+            ? Math.abs(Number(mg.local) - Number(mg.visitante))
+            : 0;
+        return { fila, meta: m, diff };
+    });
+    const competitiva = conMargen.find(x => x.diff <= 1) || conMargen[0];
+    const f = competitiva.fila;
+    const meta = competitiva.meta;
+
+    // Si la única señal emitida ocurrió cuando ya iban >=2 goles de diferencia, no inflar
+    // las estadísticas de aprendizaje del mercado con victorias triviales (ej: 3-0 al 70').
+    if (competitiva.diff >= 2) {
+        c.partidosCerrados = (c.partidosCerrados || 0) + 1;
+        c.partidosCerradosIds.push(pid);
+        guardarConocimiento(c);
+        return { ok: true, omitidoPorGoleada: true, partidosCerrados: c.partidosCerrados };
+    }
 
     const clave = meta.claveJugada || null;
     const golesAlMomento = meta.golesAlMomento || meta.marcador || null;
