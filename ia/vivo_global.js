@@ -1228,7 +1228,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const lineaInmediata = estado.golesActuales + 0.5;
     const deltaSotReciente = delta?.disponible ? ((delta.deltaSotL || 0) + (delta.deltaSotV || 0)) : 0;
     const presionAlta = sotTotal >= 3 && (
-        sotTotal >= Math.max(5, Math.round(min / 11)) ||
+        sotTotal >= Math.max(min <= 45 ? 3 : 5, Math.round(min / 9)) ||
         (sotTotal >= 4 && (estado.xgVivoL + estado.xgVivoV) >= Math.max((min / 90) * 2.55, 1.15)) ||
         (min <= 55 && Math.abs(estado.sotL - estado.sotV) >= 3 && Math.max(estado.sotL, estado.sotV) >= 5) ||
         (min >= 73 && (sotTotal >= 6 || deltaSotReciente >= 2 || (estado.xgVivoL + estado.xgVivoV) >= 1.75))
