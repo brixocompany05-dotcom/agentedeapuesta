@@ -123,7 +123,7 @@ function guardarAlertaEnHistorial(alerta) {
 }
 
 // Comandos locales de consulta directa (cero tickets, cero bankroll, cero sermones)
-const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|partidos|proximos|proximos partidos|ratings|alineaciones|aprendizaje|conocimiento|historial|paper|\/clear|\/new|\/reset|\/start|\/ayuda|\/menu|\/ratings|\/alineaciones|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/paper|\/partidos|\/agenda|\/proximos)\b/i;
+const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|aprendizaje|conocimiento|historial|paper|pronosticos|aciertos|\/start|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/paper|\/pronosticos|\/aciertos)\b/i;
 
 /**
  * Motor único EN VIVO: busca cualquier partido/equipo del mundo jugándose AHORA
@@ -181,14 +181,9 @@ async function escucharMensajesTelegram() {
                 const textoOriginal = msg.text.trim();
                 let texto = textoOriginal;
 
-                if (texto === '/partidos' || texto === '/agenda') texto = 'partidos';
-                if (texto === '/proximos') texto = 'proximos partidos';
-                if (texto === '/ratings') texto = 'ratings';
-                if (texto === '/alineaciones') texto = 'alineaciones';
                 if (texto === '/aprendizaje' || texto === '/conocimiento' || texto === '/lecciones') texto = 'aprendizaje';
-                if (texto === '/historial' || texto === '/paper') texto = 'historial';
-                if (texto === '/clear' || texto === '/new' || texto === '/reset') texto = '/clear';
-                if (texto === '/start' || texto === '/ayuda' || texto === '/menu') texto = 'hola';
+                if (texto === '/historial' || texto === '/paper' || texto === '/pronosticos' || texto === '/aciertos') texto = 'historial';
+                if (texto === '/start') texto = 'hola';
 
                 registrarLog(`📩 Consulta recibida por Telegram: "${textoOriginal}"`);
 
@@ -208,12 +203,12 @@ async function escucharMensajesTelegram() {
                     respuesta = '👍 Listo. Dime cualquier partido <b>EN VIVO</b> (ej: <i>"Barca vs Madrid"</i>) o usa <b>/radar</b>.';
                 } else if (esComandoEstado) {
                     try {
-                        const necesitaLigas = /\b(ratings|alineaciones)\b/i.test(texto);
-                        const partidos = necesitaLigas ? await obtenerPartidosEnVivo() : [];
-                        respuesta = await procesarConsulta(texto, partidos);
+                        respuesta = await procesarConsulta(texto, []);
                     } catch (e) {
                         respuesta = `⛔ No se pudo resolver el comando: ${e.message}`;
                     }
+                } else if (/^\//.test(textoOriginal) && !/^\/radar\b/i.test(textoOriginal)) {
+                    respuesta = `⚡ Comandos disponibles:\n• <b>/radar</b> — Mejores jugadas EN VIVO\n• <b>/historial</b> — Aciertos y fallos de pronósticos\n• <b>/aprendizaje</b> — Qué ha aprendido el motor`;
                 } else {
                     try {
                         respuesta = await responderEnVivo(textoOriginal);
@@ -425,11 +420,8 @@ async function configurarComandosBot() {
         const url = `https://api.telegram.org/bot${conf.botToken}/setMyCommands`;
         const comandos = [
             { command: "radar", description: "📡 Buscar mejores jugadas EN VIVO ahora mismo" },
-            { command: "partidos", description: "🔴 Ver partidos en vivo en curso ahora" },
-            { command: "historial", description: "📋 Últimos picks cerrados del Paper Trading" },
-            { command: "aprendizaje", description: "🧠 Ver conocimiento y evolución del motor" },
-            { command: "clear", description: "🧹 Limpiar chat y reiniciar contexto" },
-            { command: "ayuda", description: "ℹ️ Cómo pedir jugadas en vivo" }
+            { command: "historial", description: "📋 Aciertos y fallos de todos los pronósticos" },
+            { command: "aprendizaje", description: "🧠 Ver conocimiento y evolución del motor" }
         ];
 
         const res = await fetch(url, {

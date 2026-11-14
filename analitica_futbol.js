@@ -807,25 +807,21 @@ async function procesarConsulta(mensaje, partidos) {
         const { limpiarHistorial } = require('./historial');
         limpiarHistorial();
         return `🧹 <b>CONVERSACIÓN REINICIADA</b>\n\n` +
-               `Memoria del chat limpia. Escríbeme cualquier partido <b>EN VIVO</b> de cualquier liga del mundo (ej: <i>"Barca vs Madrid"</i>).\n\n` +
-               `⚡ <b>Comandos:</b>\n` +
-               `• <b>/radar</b> — Buscar mejores jugadas EN VIVO ahora mismo\n` +
-               `• <b>/partidos</b> — Ver lista de partidos en curso\n` +
-               `• <b>/historial</b> — Ver últimos picks cerrados (Paper Trading)\n` +
-               `• <b>/aprendizaje</b> — Ver evolución y conocimiento aprendido`;
+               `Memoria limpia. Escríbeme un partido <b>EN VIVO</b> o usa los 3 comandos disponibles:\n` +
+               `• <b>/radar</b> — Mejores jugadas EN VIVO ahora mismo\n` +
+               `• <b>/historial</b> — Historial de pronósticos (✅ acertados y ❌ fallados)\n` +
+               `• <b>/aprendizaje</b> — Qué ha aprendido el motor`;
     }
 
     // 3. Saludos y bienvenida (/start, /ayuda, "hola", "buenas", etc.)
     if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|que tal|como estas|que haces|saludos|\/start|\/ayuda|menu)$/i.test(texto)) {
         return `👋 <b>Analista Deportivo EN VIVO + Aprendizaje Continuo</b>\n\n` +
-               `Analizo <b>partidos EN VIVO de cualquier liga y equipo del mundo</b> y aprendo automáticamente de cada partido finalizado para afinar el motor y el vocabulario.\n\n` +
-               `⚽ <b>Cómo usarlo:</b>\n` +
-               `• Escríbeme un partido o equipo en curso: ej. <code>Barca vs Madrid</code>, <code>Arsenal</code>, <code>Boca</code>\n` +
+               `Analizo <b>partidos EN VIVO de cualquier liga y equipo del mundo</b> y aprendo de cada resultado final.\n\n` +
+               `⚡ <b>Comandos disponibles:</b>\n` +
                `• <b>/radar</b> — Buscar las mejores jugadas EN VIVO ahora\n` +
-               `• <b>/partidos</b> — Ver partidos jugándose en este instante\n` +
-               `• <b>/historial</b> — Ver últimos picks cerrados (Paper Trading)\n` +
-               `• <b>/aprendizaje</b> — Ver qué ha aprendido el motor\n` +
-               `• <b>/clear</b> — Limpiar el contexto del chat`;
+               `• <b>/historial</b> — Historial de pronósticos (✅ aciertos y ❌ fallos)\n` +
+               `• <b>/aprendizaje</b> — Ver qué ha aprendido el motor\n\n` +
+               `También puedes escribirme cualquier partido en curso (ej. <code>Barca vs Madrid</code>).`;
     }
 
     // 4. Conocimiento vivo y retroalimentación acumulada
@@ -834,10 +830,10 @@ async function procesarConsulta(mensaje, partidos) {
         return formatearResumenAprendizaje();
     }
 
-    // 4.5 Historial reciente de Paper Trading (/historial, /paper)
-    if (/^(historial|paper|\/historial|\/paper)$/i.test(texto)) {
+    // 4.5 Historial de pronósticos (/historial, /paper, /pronosticos)
+    if (/^(historial|paper|pronosticos|aciertos|\/historial|\/paper|\/pronosticos|\/aciertos)$/i.test(texto)) {
         const BT = require('./ia/backtest_roi');
-        return BT.formatearHistorialTexto(BT.obtenerHistorialReciente(12));
+        return BT.formatearHistorialTexto(BT.obtenerHistorialReciente(15));
     }
 
     // 6.5 Ratings online

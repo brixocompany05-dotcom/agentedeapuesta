@@ -859,7 +859,7 @@ test('separa proyección del algoritmo vs decisión operativa aún cuando no rec
     assert.equal(dossier.includes('%'), false);
 });
 
-test('19. Historial Paper Trading (/historial, /paper) y sanitización/rescate LLM tolerante', async () => {
+test('19. Historial de pronósticos (todas las jugadas ✅/❌), comandos mínimos y sanitización LLM tolerante', async () => {
     const BT = require('./ia/backtest_roi');
     const dbMem = new DatabaseSync(':memory:');
     dbMem.exec(`
@@ -879,37 +879,51 @@ test('19. Historial Paper Trading (/historial, /paper) y sanitización/rescate L
         'P1_60', 'M1', 'eng.1', 'E0', '2026-11-13', 'Arsenal', 'Chelsea', 0.80, 0.12, 0.08,
         'Arsenal (1X2)', 1.25, 1, '2-0', 0, 1, 60, '{}', '2026-11-13T15:35:00Z'
     );
-    // Partido más reciente M2 (fallado)
+    // Partido M2 con jugada aprobada fallada
     dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         'P2_40', 'M2', 'esp.1', 'SP1', '2026-11-14', 'Sevilla', 'Betis', 0.52, 0.28, 0.20,
         'Sevilla @ Casa (1X2)', 2.10, 1, '1-1', 1, 0, 40, '{}', '2026-11-14T18:00:00Z'
     );
+    // Partido M3 sin apuesta aprobada (solo proyección 1X2: empate acertado)
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P3_55', 'M3', 'ita.1', 'I1', '2026-11-14', 'Inter', 'Milan', 0.22, 0.56, 0.22,
+        null, null, 0, '1-1', 1, 1, 55, '{}', '2026-11-14T20:00:00Z'
+    );
 
     const hist = BT.obtenerHistorialReciente(10, dbMem);
-    assert.equal(hist.totalUnicos, 2);
-    assert.equal(hist.picks.length, 2);
-    // Más reciente primero (M2 antes que M1) y sin duplicar M1
-    assert.equal(hist.picks[0].partidoId, 'M2');
-    assert.equal(hist.picks[1].partidoId, 'M1');
-    assert.equal(hist.picks[1].cuota, 1.85);
+    assert.equal(hist.totalUnicos, 3);
+    assert.equal(hist.acertados, 2);
+    assert.equal(hist.fallados, 1);
+    assert.equal(hist.picks.length, 3);
+    // Más reciente primero (M3 -> M2 -> M1) y sin duplicar M1
+    assert.equal(hist.picks[0].partidoId, 'M3');
+    assert.match(hist.picks[0].mercado, /Proyección 1X2: Empate/);
+    assert.equal(hist.picks[1].partidoId, 'M2');
+    assert.equal(hist.picks[2].partidoId, 'M1');
+    assert.equal(hist.picks[2].cuota, 1.85);
     assert.equal(hist.resumen.ganados, 1);
     assert.equal(hist.resumen.perdidos, 1);
     assert.equal(hist.resumen.profitUnidades, -0.15);
 
     const html = BT.formatearHistorialTexto(hist);
-    assert.match(html, /HISTORIAL PAPER TRADING/);
+    assert.match(html, /HISTORIAL DE PRONÓSTICOS/);
+    assert.match(html, /✅ <b>Acertados:<\/b> 2\s+\|\s+❌ <b>Fallados:<\/b> 1/);
+    assert.match(html, /Inter vs Milan<\/b> \(1-1\)/);
     assert.match(html, /Sevilla vs Betis<\/b> \(1-1\)/);
     assert.match(html, /Arsenal vs Chelsea<\/b> \(2-0\)/);
     assert.match(html, /Sevilla en Casa \(1X2\)/);
     assert.equal(html.includes('%'), false);
     assert.equal(html.includes('@'), false);
 
-    // Enrutamiento en AF.procesarConsulta para /historial y /paper
+    // Enrutamiento en AF.procesarConsulta para /historial y /start (solo 3 comandos)
     const rHist = await AF.procesarConsulta('/historial', []);
-    const rPaper = await AF.procesarConsulta('/paper', []);
-    assert.match(rHist, /HISTORIAL PAPER TRADING/);
-    assert.match(rPaper, /HISTORIAL PAPER TRADING/);
+    assert.match(rHist, /HISTORIAL DE PRONÓSTICOS/);
     assert.equal(rHist.includes('%'), false);
+    const rStart = await AF.procesarConsulta('/start', []);
+    assert.match(rStart, /\/radar/);
+    assert.match(rStart, /\/historial/);
+    assert.match(rStart, /\/aprendizaje/);
+    assert.equal(/\/partidos|\/ratings|\/alineaciones/i.test(rStart), false);
 
     // Rescate de JSON con salto de línea sin escapar + limpieza de ** y %
     const jsonRoto = `{"veto_contextual": false, "razon_veto": "", "respuesta": "**Buen momento** del local (68%)\nLlega con 65% de control en campo rival."}`;
