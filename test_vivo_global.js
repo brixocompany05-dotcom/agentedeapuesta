@@ -814,6 +814,50 @@ test('EV en vivo prioriza cuotas.live, veta apuestas con EV negativo y Platt rec
     assert.ok(pCal < 0.75 && pCal > 0.45);
 });
 
+test('separa proyección del algoritmo vs decisión operativa aún cuando no recomienda apostar (sin %)', () => {
+    const CONOCIMIENTO = require('./ia/conocimiento_vivo');
+    const analisisWait = {
+        info: {
+            partidoId: 'PROJ_1', ligaId: 'eng.1', ligaNombre: 'Premier League',
+            estado: "78'", minuto: 78, telemetriaDisponible: true,
+            local: { nombre: 'Tottenham', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Everton', goles: 0, rojas: 0 }
+        },
+        estado: {
+            minuto: 78, sotL: 3, sotV: 2, shotsL: 12, shotsV: 6, corL: 7, corV: 1,
+            clrL: 3, clrV: 25, blkL: 1, blkV: 3, ycL: 1, ycV: 1, rojasL: 0, rojasV: 0,
+            acrL: 3, crsL: 10, acrV: 0, crsV: 3,
+            marcadorMasProbable: '0-0',
+            probs: {
+                L: 0.22, E: 0.65, V: 0.13, '1X': 0.87, X2: 0.78,
+                alMenosUnGolMas: 0.34, sinMasGoles: 0.66, proxGolL: 0.23, proxGolV: 0.11
+            }
+        },
+        seleccion: {
+            operar: false,
+            decision: 'ESPERAR SEÑAL CLARA',
+            jugada: null,
+            motivos: ['Partido trabado sin ventaja frente a la cuota en vivo.']
+        }
+    };
+
+    const tend = VIVO.describirTendenciaModelo(analisisWait);
+    assert.match(tend, /empate/i);
+    assert.match(tend, /no caigan más goles/i);
+    assert.match(tend, /0-0/);
+    assert.equal(tend.includes('%'), false);
+
+    const htmlWait = VIVO.formatearAnalisisEnVivo(analisisWait);
+    assert.match(htmlWait, /Proyección del algoritmo/);
+    assert.match(htmlWait, /empate/i);
+    assert.equal(htmlWait.includes('%'), false);
+
+    const dossier = CONOCIMIENTO.construirBloqueContextoProfundo(analisisWait);
+    assert.match(dossier, /Proyección numérica del algoritmo/);
+    assert.equal(dossier.includes('%'), false);
+});
+
+
 
 
 

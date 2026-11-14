@@ -494,6 +494,13 @@ function construirBloqueContextoProfundo(analisis) {
     if (Array.isArray(info.eventosClave) && info.eventosClave.length) {
         lineas.push(`Eventos recientes: ${info.eventosClave.slice(-4).map(e => `${e.min} ${e.tipo}${e.equipo ? ` (${e.equipo})` : ''}`).join(' · ')}`);
     }
+    try {
+        const VIVO = require('./vivo_global');
+        if (VIVO?.describirTendenciaModelo) {
+            const tend = VIVO.describirTendenciaModelo(analisis);
+            if (tend) lineas.push(`Proyección numérica del algoritmo: ${tend}`);
+        }
+    } catch (e) {}
     if (casosSimilares?.resumenTexto) lineas.push(casosSimilares.resumenTexto);
     if (seleccion?.motivos?.length) lineas.push(`Notas motor: ${seleccion.motivos.slice(0, 3).join(' | ')}`);
     return lineas.join('\n');
@@ -588,11 +595,13 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
 
         const systemHumano =
             `Eres un amigo experto en fútbol en vivo hablando por Telegram en español natural. ` +
-            `Habla directo, cercano y humano en 2 a 4 líneas corridas razonando sobre la evidencia real (tiros al arco, despejes, bloqueos, Live Odds, tabla y últimos juegos). ` +
+            `Habla directo, cercano y humano en 2 a 4 líneas corridas separando SIEMPRE dos cosas usando la evidencia entregada: ` +
+            `1) qué escenario proyecta como más probable el algoritmo (empate, ganador o gol adicional según "Proyección numérica del algoritmo"), y ` +
+            `2) por qué hoy conviene esperar o no apostar (falta de valor en cuota, cierre, equilibrio o falta de datos). ` +
             `Usa SOLO los datos entregados. NUNCA uses el símbolo %, NUNCA inventes datos/cuotas/dinero, ni uses **asteriscos**; usa SOLO <b>negritas</b> HTML suaves.`;
 
         const prompt =
-            `Explícame con claridad qué está pasando en el partido y por qué conviene esperar:\n\n` +
+            `Explícame qué proyecta el algoritmo como más probable para el partido y por qué recomienda esperar sin apostar:\n\n` +
             `${dossier}\n\n${veredicto}\n` +
             (lecciones ? `\n${lecciones}` : '');
 

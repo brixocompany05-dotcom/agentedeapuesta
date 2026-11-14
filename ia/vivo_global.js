@@ -1562,6 +1562,47 @@ function evaluarEVJugada(jugada, estado, cuotas) {
 }
 
 /**
+ * Traduce la proyección numérica del modelo (1X2, gol adicional, próximo gol y
+ * marcador más probable) a lectura clara sin porcentajes.
+ */
+function describirTendenciaModelo(analisis) {
+    const { info, estado } = analisis || {};
+    const p = estado?.probs;
+    if (!info || !p) return '';
+    const loc = info.local?.nombre || 'Local';
+    const vis = info.visitante?.nombre || 'Visita';
+
+    let escenario1X2;
+    if (p.E >= p.L && p.E >= p.V) {
+        if (p.L >= p.V + 0.08 && p['1X'] >= 0.70) escenario1X2 = `empate con inclinación hacia ${loc} (1X)`;
+        else if (p.V >= p.L + 0.08 && p.X2 >= 0.70) escenario1X2 = `empate con inclinación hacia ${vis} (X2)`;
+        else escenario1X2 = 'empate como resultado más probable';
+    } else if (p.L >= p.V) {
+        escenario1X2 = p.L >= 0.55 ? `triunfo de ${loc}` : `duelo equilibrado inclinado hacia ${loc} o empate`;
+    } else {
+        escenario1X2 = p.V >= 0.55 ? `triunfo de ${vis}` : `duelo equilibrado inclinado hacia ${vis} o empate`;
+    }
+
+    let escenarioGol;
+    if (p.alMenosUnGolMas >= 0.62) {
+        let quien = 'ambos con opciones';
+        if (p.proxGolL >= p.proxGolV * 1.35) quien = `más probable que anote ${loc}`;
+        else if (p.proxGolV >= p.proxGolL * 1.35) quien = `más probable que anote ${vis}`;
+        escenarioGol = `probable al menos un gol más (${quien})`;
+    } else if (p.sinMasGoles >= 0.60) {
+        escenarioGol = 'tendencia a que no caigan más goles';
+    } else {
+        escenarioGol = 'opción dividida de gol adicional';
+    }
+
+    const marcador = estado.marcadorMasProbable ? ` · marcador proyectado ${estado.marcadorMasProbable}` : '';
+    if (!info.telemetriaDisponible && info.minuto >= 10) {
+        return `Lectura preliminar (solo cuotas y marcador, sin stats de cancha): apunta a ${escenario1X2} y ${escenarioGol}${marcador}.`;
+    }
+    return `El algoritmo proyecta ${escenario1X2} y ${escenarioGol}${marcador}.`;
+}
+
+/**
  * Formato limpio para el usuario: SIN porcentajes, SIN cuotas, SIN tickets ni montos.
  * Solo partido en vivo, jugada a ganar y lectura táctica real.
  */
@@ -1574,8 +1615,10 @@ function formatearAnalisisEnVivo(analisis) {
 
     if (!seleccion.operar) {
         const motivos = seleccion.motivos.map(m => `• ${m}`).join('\n');
+        const tendencia = describirTendenciaModelo(analisis);
+        const lineaTendencia = tendencia ? `\n\n🧭 <b>Proyección del algoritmo:</b> ${tendencia}` : '';
         return `${encabezado}\n\n` +
-            `⏸️ <b>DECISIÓN: ${seleccion.decision}</b>\n\n` +
+            `⏸️ <b>DECISIÓN: ${seleccion.decision}</b>${lineaTendencia}\n\n` +
             `🔎 <b>LECTURA EN VIVO:</b>\n${motivos}\n\n` +
             `💡 <i>Escribe /radar si quieres revisar otros partidos en vivo ahora mismo.</i>`;
     }
@@ -1758,6 +1801,7 @@ module.exports = {
     escanearRadarEnVivo,
     resolverCuotaRealParaMercado,
     evaluarEVJugada,
+    describirTendenciaModelo,
     formatearListaEnVivo,
     esPreguntaConversacionalSinEquipo,
     esLigaUniversitaria,
