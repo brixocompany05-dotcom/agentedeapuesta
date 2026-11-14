@@ -364,3 +364,133 @@ test('ancla fuerza base a cuotas reales, frena falsas señales 0-0 tempranas y v
     }
 });
 
+test('odds_feed separa DraftKings pre-partido de DraftKings - Live Odds y calcula probImplicitaMercado', () => {
+    const ODDS = require('./ia/odds_feed');
+    const summarySim = {
+        odds: [
+            {
+                provider: { name: 'DraftKings' },
+                homeTeamOdds: { moneyLine: '-140' },
+                drawOdds: { moneyLine: '+260' },
+                awayTeamOdds: { moneyLine: '+350' },
+                overUnder: 2.5,
+                overOdds: '-120',
+                underOdds: '+100'
+            },
+            {
+                provider: { name: 'DraftKings - Live Odds' },
+                homeTeamOdds: { moneyLine: '+130' },
+                drawOdds: { moneyLine: '+190' },
+                awayTeamOdds: { moneyLine: '+240' },
+                overUnder: 1.5,
+                overOdds: '+165',
+                underOdds: '-220'
+            }
+        ]
+    };
+
+    const c = ODDS.extraerCuotas(summarySim, { eventId: 'SIM1' });
+    assert.ok(c);
+    assert.equal(c.proveedor, 'DraftKings');
+    assert.equal(c.lineaTotales, 2.5);
+    assert.equal(c.esPrecioEnVivoVerificado, true);
+    assert.ok(c.live);
+    assert.equal(c.live.proveedor, 'DraftKings - Live Odds');
+    assert.equal(c.live.lineaTotales, 1.5);
+    assert.ok(c.live.H > c.H, 'Cuota live en 0-0 debe diferir del cierre pre-partido');
+
+    const imp = ODDS.probImplicitaMercado(c.live);
+    assert.ok(imp && Math.abs((imp.pH + imp.pD + imp.pA) - 1) < 0.002);
+    assert.ok(imp.pUnder > imp.pOver, 'Under -220 debe tener mayor probabilidad implícita que Over +165');
+});
+
+test('Motor Real V2 aplica muro defensivo, respeta veto de Live Odds y no usa frases enlatadas', () => {
+    const CONOCIMIENTO = require('./ia/conocimiento_vivo');
+    const infoMuro = {
+        partidoId: 'MURO_60',
+        ligaId: 'eng.w.1',
+        ligaNombre: "English Women's Super League",
+        minuto: 60,
+        estado: "60'",
+        esEnVivo: true,
+        esFinal: false,
+        telemetriaDisponible: true,
+        cuotas: {
+            H: 1.75, D: 3.6, A: 4.5, completo1X2: true,
+            live: {
+                proveedor: 'DraftKings - Live Odds',
+                H: 2.35, D: 2.55, A: 4.1, completo1X2: true,
+                lineaTotales: 0.5, Over: 2.1, Under: 1.65, completosTotales: true
+            }
+        },
+        tabla: {
+            local: { rank: 6, points: 18, gamesPlayed: 12 },
+            visita: { rank: 9, points: 12, gamesPlayed: 12 }
+        },
+        ultimos5: {
+            local: { racha: 'G-E-P', lista: [{ rival: 'Arsenal', score: '2-1', res: 'G' }] },
+            visita: { racha: 'E-P-G', lista: [{ rival: 'Chelsea', score: '0-2', res: 'P' }] }
+        },
+        eventosClave: [{ min: "34'", tipo: 'Yellow Card', equipo: 'Everton', gol: false }],
+        local: { nombre: 'Tottenham Hotspur', goles: 0, rojas: 0 },
+        visitante: { nombre: 'Everton', goles: 0, rojas: 0 }
+    };
+
+    // A) Al descanso (HT / min 45) con muro defensivo rival: bloquea Gana Local, Over 0.5 y 1X -> no opera
+    const estMuroHT = VIVO.calcularEstadoEnVivo({
+        minuto: 45, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 11, wonCorners: 7, possessionPct: 60, blockedShots: 5, effectiveClearance: 6, yellowCards: 1, accurateCrosses: 2, totalCrosses: 15 },
+        statsV: { shotsOnTarget: 1, totalShots: 4, wonCorners: 1, possessionPct: 40, blockedShots: 5, effectiveClearance: 21, yellowCards: 2, accurateCrosses: 1, totalCrosses: 5 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 1.45, lambdaBaseV: 0.75, rho: -0.04,
+        cuotasLive: infoMuro.cuotas.live
+    });
+
+    assert.equal(estMuroHT.muroDefensivoContraL, true, '21 despejes y 5 bloqueos vs 1 al arco debe activar muro defensivo');
+    const selMuroHT = VIVO.seleccionarJugadaEnVivo({ info: { ...infoMuro, minuto: 45, estado: 'HT' }, estado: estMuroHT });
+    assert.equal(selMuroHT.operar, false, 'En HT con muro defensivo y 1-1 al arco no debe forzar Over ni Ganador');
+
+    // B) Minuto 60 cerrado con muro defensivo: nunca recomienda L, PROX_GOL_L, OVER_0.5 ni 1X; solo Under si aplica
+    const estMuro60 = VIVO.calcularEstadoEnVivo({
+        minuto: 60, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 11, wonCorners: 7, possessionPct: 60, blockedShots: 5, effectiveClearance: 6, yellowCards: 1, accurateCrosses: 2, totalCrosses: 15 },
+        statsV: { shotsOnTarget: 1, totalShots: 4, wonCorners: 1, possessionPct: 40, blockedShots: 5, effectiveClearance: 21, yellowCards: 2, accurateCrosses: 1, totalCrosses: 5 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 1.45, lambdaBaseV: 0.75, rho: -0.04,
+        cuotasLive: infoMuro.cuotas.live
+    });
+    const selMuro60 = VIVO.seleccionarJugadaEnVivo({ info: infoMuro, estado: estMuro60 });
+    if (selMuro60.operar && selMuro60.jugada) {
+        assert.match(selMuro60.jugada.clave, /^UNDER_/, 'En 0-0 cerrado con muro defensivo no puede disparar Over ni Ganador');
+    }
+
+    // Verificar motivos tácticos reales sin FRASES_* ni % ni @ en un escenario operable con telemetría profunda
+    const estClaro = VIVO.calcularEstadoEnVivo({
+        minuto: 40, golesLocal: 1, golesVisita: 0,
+        statsL: { shotsOnTarget: 7, totalShots: 15, wonCorners: 6, possessionPct: 62, blockedShots: 2, effectiveClearance: 8, yellowCards: 1, accurateCrosses: 5, totalCrosses: 12 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 38, blockedShots: 4, effectiveClearance: 12, yellowCards: 2, accurateCrosses: 0, totalCrosses: 4 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 1.75, lambdaBaseV: 0.70, rho: -0.04,
+        cuotasLive: { proveedor: 'DraftKings - Live Odds', H: 1.28, D: 5.2, A: 11.0, Over: 1.45, Under: 2.6, lineaTotales: 2.5, completo1X2: true, completosTotales: true }
+    });
+    const infoClaro = { ...infoMuro, partidoId: 'CLARO_40', minuto: 40, estado: "40'", local: { nombre: 'Tottenham Hotspur', goles: 1, rojas: 0 } };
+    const selClaro = VIVO.seleccionarJugadaEnVivo({ info: infoClaro, estado: estClaro });
+    assert.equal(selClaro.operar, true);
+    const texto = VIVO.formatearAnalisisEnVivo({ info: infoClaro, seleccion: selClaro });
+    assert.equal(/%/.test(texto), false, 'No debe incluir %');
+    assert.equal(/@\d/.test(texto), false, 'No debe incluir @cuota');
+    assert.match(texto, /Femenino/);
+    assert.match(texto, /DraftKings - Live Odds/);
+    assert.match(texto, /Tabla:/);
+    assert.match(texto, /despejes/);
+    const todasFrases = [
+        ...CONOCIMIENTO.FRASES_ASEDIO,
+        ...CONOCIMIENTO.FRASES_RITMO_ABIERTO,
+        ...CONOCIMIENTO.FRASES_CERRADO
+    ];
+    for (const f of todasFrases) {
+        assert.equal(texto.includes(f), false, `No debe incluir frase enlatada: ${f}`);
+    }
+});
+
+

@@ -102,18 +102,39 @@ function extraerCuotas(summary, meta = {}) {
         };
     });
 
+    const esLiveNombre = nombre => /\blive\b/i.test(String(nombre || ''));
+    const preProveedores = proveedores.filter(p => !esLiveNombre(p.nombre));
+    const liveProveedores = proveedores.filter(p => esLiveNombre(p.nombre));
+
     const completeness = p => ['H', 'D', 'A', 'Over', 'Under']
         .reduce((s, k) => s + (p[k] ? 1 : 0), 0);
-    const main = proveedores.slice().sort((a, b) => completeness(b) - completeness(a))[0];
+    const poolBase = preProveedores.length ? preProveedores : proveedores;
+    const main = poolBase.slice().sort((a, b) => completeness(b) - completeness(a))[0];
     if (!main) return null;
 
-    const otros = proveedores.filter(p => p !== main);
+    const otros = poolBase.filter(p => p !== main);
     const H = primerValido(main.H, ...otros.map(p => p.H));
     const D = primerValido(main.D, ...otros.map(p => p.D));
     const A = primerValido(main.A, ...otros.map(p => p.A));
     const Over = primerValido(main.Over, ...otros.map(p => p.Over));
     const Under = primerValido(main.Under, ...otros.map(p => p.Under));
     const lineaTotales = main.lineaTotales;
+
+    const liveMain = liveProveedores.slice().sort((a, b) => completeness(b) - completeness(a))[0] || null;
+    const live = (liveMain && (liveMain.H || liveMain.D || liveMain.A || liveMain.Over || liveMain.Under)) ? {
+        proveedor: liveMain.nombre,
+        H: liveMain.H,
+        D: liveMain.D,
+        A: liveMain.A,
+        Over: liveMain.Over,
+        Under: liveMain.Under,
+        lineaTotales: liveMain.lineaTotales,
+        spreadLinea: liveMain.spreadLinea,
+        spreadLocal: liveMain.spreadLocal,
+        spreadVisita: liveMain.spreadVisita,
+        completo1X2: !!(liveMain.H && liveMain.D && liveMain.A),
+        completosTotales: !!(liveMain.Over && liveMain.Under && liveMain.lineaTotales !== null)
+    } : null;
 
     const claves = ['H', 'D', 'A', 'Over', 'Under'];
     const movimientoPp = {};
@@ -134,13 +155,16 @@ function extraerCuotas(summary, meta = {}) {
         eventId: meta.eventId || null,
         capturadoEn: new Date().toISOString(),
 
-        // PRECIOS REALES (decimal) con su LÍNEA.
+        // PRECIOS REALES pre-partido/cierre (decimal) con su LÍNEA.
         H, D, A, Over, Under,
         lineaTotales,
         lineaOverUnder: lineaTotales,          // compat: es la LÍNEA, no un precio
         spreadLinea: main.spreadLinea,
         spreadLocal: main.spreadLocal,
         spreadVisita: main.spreadVisita,
+
+        // PRECIOS EN VIVO reales cuando ESPN entrega "<Provider> - Live Odds"
+        live,
 
         apertura: main.apertura,
         cierre: main.cierre,
@@ -154,11 +178,45 @@ function extraerCuotas(summary, meta = {}) {
         completosTotales: !!(Over && Under && lineaTotales !== null),
         numProveedores: proveedores.length,
 
-        esPrecioEnVivoVerificado: false,
-        nota: 'ESPN entrega línea apertura/cierre/actual del corredor, no ticks por minuto. ' +
-              'El precio Over/Under corresponde a lineaTotales (2.5, 3.5, ...). ' +
-              'Los mercados sin precio real (BTTS, otras líneas) se omiten.'
+        esPrecioEnVivoVerificado: !!(live && (live.completo1X2 || live.completosTotales)),
+        nota: live
+            ? 'Pre-partido/cierre en H/D/A/Over/Under y mercado EN VIVO real separado en cuotas.live.'
+            : 'ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento.'
     };
+}
+
+/**
+ * Calcula probabilidades implícitas devigged (0..1) a partir de cuotas decimales reales.
+ * Sirve tanto para el bloque pre-partido como para cuotas.live.
+ */
+function probImplicitaMercado(c) {
+    if (!c) return null;
+    const out = {
+        pH: null, pD: null, pA: null,
+        p1X: null, pX2: null,
+        pOver: null, pUnder: null,
+        lineaTotales: c.lineaTotales ?? null
+    };
+    if (c.H > 1 && c.D > 1 && c.A > 1) {
+        const iH = 1 / c.H, iD = 1 / c.D, iA = 1 / c.A;
+        const s = iH + iD + iA;
+        if (s > 0) {
+            out.pH = +(iH / s).toFixed(4);
+            out.pD = +(iD / s).toFixed(4);
+            out.pA = +(iA / s).toFixed(4);
+            out.p1X = +(out.pH + out.pD).toFixed(4);
+            out.pX2 = +(out.pA + out.pD).toFixed(4);
+        }
+    }
+    if (c.Over > 1 && c.Under > 1) {
+        const iO = 1 / c.Over, iU = 1 / c.Under;
+        const s = iO + iU;
+        if (s > 0) {
+            out.pOver = +(iO / s).toFixed(4);
+            out.pUnder = +(iU / s).toFixed(4);
+        }
+    }
+    return out;
 }
 
 /**
@@ -182,4 +240,11 @@ function derivarDe1X2(c) {
     return out;
 }
 
-module.exports = { desdeAmericano, desdeDecimal, implicita, extraerCuotas, derivarDe1X2 };
+module.exports = {
+    desdeAmericano,
+    desdeDecimal,
+    implicita,
+    extraerCuotas,
+    derivarDe1X2,
+    probImplicitaMercado
+};
