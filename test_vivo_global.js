@@ -945,6 +945,103 @@ test('19. Historial de pronósticos (todas las jugadas ✅/❌), comandos mínim
     assert.equal(CON.sanitizarTextoTelegram('Cuida tu bankroll siempre.'), '');
 });
 
+test('20. Filtros anti-fallos: veto <22 min con ventaja mínima, cuota <1.25, asedio contragolpe y Over/Under estricto', () => {
+    // 1. Trampa 0-1 al min 17 (tipo Melbourne Victory vs Adelaide United) sin actividad abrumadora -> esperar
+    const estMin17 = VIVO.calcularEstadoEnVivo({
+        minuto: 17, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 0, totalShots: 0, wonCorners: 1, possessionPct: 56.5, redCards: 0 },
+        statsV: { shotsOnTarget: 2, totalShots: 4, wonCorners: 1, possessionPct: 43.5, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.7, lambdaBaseV: 0.9, rho: -0.04
+    });
+    const selMin17 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'TRAP_17', ligaNombre: 'AUS', minuto: 17, estado: "17'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { H: 1.67, D: 3.85, A: 4.6, live: { H: 3.1, D: 3.4, A: 2.15 } },
+            local: { nombre: 'Melbourne Victory', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Adelaide United', goles: 1, rojas: 0 }
+        },
+        estado: estMin17
+    });
+    assert.equal(selMin17.operar, false);
+
+    // 2. Contragolpe bajo asedio con 0 al arco rival pero 8 tiros y 71% posesión (tipo Mali vs Rwanda) -> veta visita
+    const estAsedioCero = VIVO.calcularEstadoEnVivo({
+        minuto: 34, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 0, totalShots: 8, wonCorners: 1, possessionPct: 71.4, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 1, wonCorners: 0, possessionPct: 28.6, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.8, lambdaBaseV: 0.7, rho: -0.04
+    });
+    const selAsedioCero = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'MALI_34', ligaNombre: 'CAF', minuto: 34, estado: "34'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Mali', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Rwanda', goles: 1, rojas: 0 }
+        },
+        estado: estAsedioCero
+    });
+    if (selAsedioCero.operar && selAsedioCero.jugada) {
+        assert.notEqual(selAsedioCero.jugada.clave, 'V');
+        assert.notEqual(selAsedioCero.jugada.clave, 'X2');
+    }
+
+    // 3. Tiros desviados (tipo Kosovo 0-0 min 32 con 1-1 al arco y 9 tiros) nunca dispara Over 0.5
+    const estKosovo = VIVO.calcularEstadoEnVivo({
+        minuto: 32, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 9, wonCorners: 2, possessionPct: 58.6, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 1, wonCorners: 2, possessionPct: 41.4, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.4, lambdaBaseV: 0.9, rho: -0.04
+    });
+    const selKosovo = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'KOS_32', ligaNombre: 'UEFA', minuto: 32, estado: "32'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Kosovo', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Israel', goles: 0, rojas: 0 }
+        },
+        estado: estKosovo
+    });
+    assert.equal(selKosovo.operar, false);
+
+    // 4. Partido abierto (tipo Zambia 0-0 min 61 con 9 tiros y 2 al arco sin muro defensivo) no dispara Under
+    const estZambia = VIVO.calcularEstadoEnVivo({
+        minuto: 61, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 0, totalShots: 2, wonCorners: 2, possessionPct: 53.6, redCards: 0 },
+        statsV: { shotsOnTarget: 2, totalShots: 7, wonCorners: 1, possessionPct: 46.4, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.2, lambdaBaseV: 0.9, rho: -0.04
+    });
+    const selZambia = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'ZAM_61', ligaNombre: 'CAF', minuto: 61, estado: "61'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Zambia', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Burundi', goles: 0, rojas: 0 }
+        },
+        estado: estZambia
+    });
+    assert.equal(selZambia.operar, false);
+
+    // 5. Bloquea cuotas operables inferiores a 1.25 incluso con ventaja fuerte (evita riesgo 1u por +0.12u)
+    const selCuotaBaja = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'LOW_ODDS', ligaNombre: 'CAF', minuto: 52, estado: "52'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 1.19, D: 6.2, A: 15.0, lineaTotales: 1.5, Over: 1.22, Under: 3.9 } },
+            local: { nombre: 'Local', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Visita', goles: 0, rojas: 0 }
+        },
+        estado: VIVO.calcularEstadoEnVivo({
+            minuto: 52, golesLocal: 1, golesVisita: 0,
+            statsL: { shotsOnTarget: 4, totalShots: 11, wonCorners: 5, possessionPct: 62, redCards: 0 },
+            statsV: { shotsOnTarget: 2, totalShots: 4, wonCorners: 2, possessionPct: 38, redCards: 0 },
+            telemetriaDisponible: true, lambdaBaseL: 1.9, lambdaBaseV: 0.6, rho: -0.04,
+            cuotasLive: { H: 1.19, D: 6.2, A: 15.0, lineaTotales: 1.5, Over: 1.22, Under: 3.9 }
+        })
+    });
+    assert.equal(selCuotaBaja.operar, false);
+});
+
 
 
 

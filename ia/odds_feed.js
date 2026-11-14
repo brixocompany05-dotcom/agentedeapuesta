@@ -229,9 +229,14 @@ function derivarDe1X2(c) {
     const out = { m1X: null, mX2: null, dnbL: null, dnbV: null };
     if (!(cL > 1 && cV > 1 && cE > 1)) return out;
     const invL = 1 / cL, invV = 1 / cV, invE = 1 / cE;
+    const sum3 = invL + invE + invV;
     const d1 = invL + invE, d2 = invV + invE;
-    if (d1 > 0 && d1 < 1) out.m1X = +(1 / d1).toFixed(3);
-    if (d2 > 0 && d2 < 1) out.mX2 = +(1 / d2).toFixed(3);
+    out.m1X = (d1 > 0 && d1 < 1)
+        ? +(1 / d1).toFixed(3)
+        : +Math.max(1.01, Math.min(cL - 0.02, 1 / (((invL + invE) / sum3) * 1.05))).toFixed(3);
+    out.mX2 = (d2 > 0 && d2 < 1)
+        ? +(1 / d2).toFixed(3)
+        : +Math.max(1.01, Math.min(cV - 0.02, 1 / (((invV + invE) / sum3) * 1.05))).toFixed(3);
     const factor = 1 - invE;
     if (factor > 0) {
         out.dnbL = +(cL * factor).toFixed(3);
