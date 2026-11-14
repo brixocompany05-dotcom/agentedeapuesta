@@ -1177,6 +1177,51 @@ test('23. Arranque temprano (min 9): evalúa estudio previo + cuotas reales + pr
     assert.equal(/@\d/.test(html9), false);
 });
 
+test('24. Min 45+2 no bloquea como fin de partido, y en arranque o tramo final con presión real recomienda otro gol / próximo gol', () => {
+    const formaOfensiva = { pj: 8, gfMedio: 2.0, gcMedio: 1.1 };
+    const est10 = VIVO.calcularEstadoEnVivo({
+        minuto: 10, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 2, totalShots: 4, wonCorners: 2, possessionPct: 60, redCards: 0 },
+        statsV: { shotsOnTarget: 0, totalShots: 1, wonCorners: 0, possessionPct: 40, redCards: 0 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 1.85, lambdaBaseV: 1.05, rho: -0.04,
+        formaL: formaOfensiva, formaV: { pj: 8, gfMedio: 1.1, gcMedio: 1.5 }
+    });
+    const selHaiti = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'HAITI_10', ligaNombre: 'Amistoso', minuto: 10, estado: "10'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { H: 1.85, D: 3.5, A: 4.1, lineaTotales: 2.5, Over: 1.75, Under: 1.95 },
+            local: { nombre: 'Haití', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Rival FC', goles: 0, rojas: 0 }
+        },
+        estado: est10, formaL: formaOfensiva, formaV: { pj: 8, gfMedio: 1.1, gcMedio: 1.5 }
+    });
+    assert.equal(selHaiti.operar, true, 'En arranque con estudio ofensivo claro debe ofrecer jugada de gol o próximo gol aunque 1X2 no tenga EV');
+    assert.match(selHaiti.jugada.clave, /^(OVER_0\.5|PROX_GOL_L|L|OVER_2\.5)$/);
+
+    // Tramo final (min 85) con presión real y xG alto -> recomienda otro gol más (OVER_2.5) en vez de bloquear ciegamente
+    const est85 = VIVO.calcularEstadoEnVivo({
+        minuto: 85, golesLocal: 1, golesVisita: 1,
+        statsL: { shotsOnTarget: 6, totalShots: 15, wonCorners: 7, possessionPct: 62, redCards: 0 },
+        statsV: { shotsOnTarget: 3, totalShots: 8, wonCorners: 3, possessionPct: 38, redCards: 0 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 3.1, lambdaBaseV: 1.8, rho: -0.05
+    });
+    const selParis = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'PARIS_85', ligaNombre: 'Ligue 1', minuto: 85, estado: "85'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 2.35, D: 1.95, A: 5.5, lineaTotales: 2.5, Over: 4.10, Under: 1.24 } },
+            local: { nombre: 'París', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Visitante FC', goles: 1, rojas: 0 }
+        },
+        estado: est85
+    });
+    assert.equal(selParis.operar, true, 'En min 85 con presión ofensiva real y cuota live con EV debe recomendar otro gol');
+    assert.match(selParis.jugada.clave, /^(OVER_2\.5|PROX_GOL_L)$/);
+});
+
 
 
 

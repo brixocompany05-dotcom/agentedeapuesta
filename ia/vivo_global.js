@@ -125,7 +125,7 @@ function parsearMinuto(estado) {
         const extra = Number(anadido[2]);
         return {
             minuto: base === 45 ? 45 : Math.min(base + extra, 99),
-            esTiempoAnadido: true
+            esTiempoAnadido: base >= 90
         };
     }
     const m = s.match(/(\d+)/);
@@ -992,22 +992,48 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         };
     }
 
-    if (estado.esTiempoAnadido || min >= 84) {
+    if (min >= 92 || (estado.esTiempoAnadido && min >= 93)) {
         return {
             operar: false,
             decision: 'NO ENTRAR · TRAMO FINAL / DESCUENTO',
             jugada: null,
             alternativa: null,
             motivos: [
-                `El partido está en el minuto ${info.estado || min + "'"} (cierre/añadido).`,
-                'En los últimos minutos el marcador manda y cualquier contra o pérdida de tiempo vuelve impredecible la jugada.'
+                `El partido está en el minuto ${info.estado || min + "'"} (cierre definitivo).`,
+                'Ya no queda margen operativo para que el mercado pague valor real antes del pitazo final.'
             ],
             scoreInterno: 0
         };
     }
 
-    const actividadTemprana = (estado.sotL + estado.sotV >= 4 && Math.abs(estado.sotL - estado.sotV) >= 2) || estado.rojasL !== estado.rojasV;
+    const sotTotalTemprano = estado.sotL + estado.sotV;
+    const lineaTemprana = estado.golesActuales + 0.5;
+    const actividadTemprana = (sotTotalTemprano >= 4 && Math.abs(estado.sotL - estado.sotV) >= 2) || estado.rojasL !== estado.rojasV;
     if (min < 22 && Math.abs(gL - gV) === 1 && !actividadTemprana) {
+        const refCTemp = info.cuotas?.live || info.cuotas || null;
+        const cOverExacto = (refCTemp && Number(refCTemp.lineaTotales) === lineaTemprana && Number(refCTemp.Over) >= 1.35) ? Number(refCTemp.Over) : null;
+        if (p.alMenosUnGolMas >= 0.78 && ((cOverExacto && (p.alMenosUnGolMas * cOverExacto - 1) >= 0.03) || sotTotalTemprano >= 4)) {
+            const jugadaGol = {
+                clave: `OVER_${lineaTemprana}`,
+                tipo: 'TOTALES',
+                mercado: `Más de ${lineaTemprana} Goles`,
+                jugadaLimpia: `Más de ${lineaTemprana} Goles (al menos 1 gol más)`,
+                cuotaMercado: cOverExacto ? +cOverExacto.toFixed(2) : undefined,
+                ev: cOverExacto ? +(p.alMenosUnGolMas * cOverExacto - 1).toFixed(4) : undefined,
+                cuotaEsLive: Boolean(info.cuotas?.live && cOverExacto),
+                score: +(p.alMenosUnGolMas + 0.05).toFixed(4),
+                explicacion: `Aciertas si cae al menos un gol más en el partido (total > ${lineaTemprana}).`
+            };
+            const motivos = construirMotivosTacticos({ info, estado, formaL, formaV, delta, casosSimilares, bloqueos, principal: jugadaGol });
+            return {
+                operar: true,
+                decision: 'JUGADA DETECTADA',
+                jugada: jugadaGol,
+                alternativa: null,
+                motivos,
+                scoreInterno: +jugadaGol.score.toFixed(3)
+            };
+        }
         return {
             operar: false,
             decision: 'ESPERAR · GOL TEMPRANO SIN MUESTRA SUFICIENTE',
@@ -1021,7 +1047,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         };
     }
 
-    // Arranque temprano (min 1'–21' en empate): evalúa jugadas reales usando estudio previo + cuotas si existe ventaja matemática (EV >= 0.04, cuota >= 1.35)
+    // Arranque temprano (min 1'–21' en empate): evalúa estudio previo + cuotas + mercado de gol en vivo (Otro gol / Próximo gol / 1X2 / DNB / Empate)
     if (min < 22 && gL === gV && !actividadTemprana) {
         const refC = info.cuotas?.live || info.cuotas || null;
         const candsTempranos = [];
@@ -1035,6 +1061,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         if (refC) {
             if (p.L >= 0.48) agregarTemprano({ clave: 'L', tipo: '1X2', mercado: `${local} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${local}`, explicacion: `Ganas si ${local} termina ganando el partido.` }, p.L, Number(refC.H));
             if (p.V >= 0.48) agregarTemprano({ clave: 'V', tipo: '1X2', mercado: `${visita} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${visita}`, explicacion: `Ganas si ${visita} termina ganando el partido.` }, p.V, Number(refC.A));
+            if (p.E >= 0.34) agregarTemprano({ clave: 'E', tipo: '1X2', mercado: 'Empate (1X2)', jugadaLimpia: 'Empate', explicacion: 'Ganas si el partido termina empatado al pitazo final.' }, p.E, Number(refC.D));
             const derT = (() => { try { return ODDS.derivarDe1X2(refC); } catch { return null; } })();
             if (derT) {
                 if (p.dnbL >= 0.60) agregarTemprano({ clave: 'DNB_L', tipo: 'DNB', mercado: `${local} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${local} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.` }, p.dnbL, Number(derT.dnbL));
@@ -1045,6 +1072,43 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             if (Number(refC.lineaTotales) === 2.5) {
                 if (p.over25 >= 0.54) agregarTemprano({ clave: 'OVER_2.5', tipo: 'TOTALES', mercado: 'Más de 2.5 Goles', jugadaLimpia: 'Más de 2.5 Goles', explicacion: 'Aciertas si el partido termina con 3 o más goles totales.' }, p.over25, Number(refC.Over));
                 if (p.under25 >= 0.56) agregarTemprano({ clave: 'UNDER_2.5', tipo: 'TOTALES', mercado: 'Menos de 2.5 Goles', jugadaLimpia: 'Menos de 2.5 Goles', explicacion: 'Aciertas si el partido termina con 2 goles o menos en total.' }, p.under25, Number(refC.Under));
+            }
+            if (Number(refC.lineaTotales) === lineaTemprana) {
+                if (p.alMenosUnGolMas >= 0.70) agregarTemprano({ clave: `OVER_${lineaTemprana}`, tipo: 'TOTALES', mercado: `Más de ${lineaTemprana} Goles`, jugadaLimpia: `Más de ${lineaTemprana} Goles (al menos 1 gol más)`, explicacion: `Aciertas si cae al menos un gol más (total > ${lineaTemprana}).` }, p.alMenosUnGolMas, Number(refC.Over));
+            }
+        }
+
+        // Si las cuotas de 1X2/2.5 están justas pero el estudio previo real (formaL/formaV) + arranque muestran clara tendencia de gol o favorito dominante
+        const hayEstudioPrevioReal = Boolean(formaL?.pj >= 3 || formaV?.pj >= 3);
+        const gfSumPrev = (formaL?.gfMedio || 0) + (formaV?.gfMedio || 0);
+        if (candsTempranos.length === 0 && hayEstudioPrevioReal && p.alMenosUnGolMas >= 0.78 && (gfSumPrev >= 2.2 || (p.over25 >= 0.56 && sotTotalTemprano >= 2))) {
+            if (p.proxGolL >= 0.60 && p.L >= 0.58) {
+                candsTempranos.push({
+                    clave: 'PROX_GOL_L',
+                    tipo: 'PROXIMO_GOL',
+                    mercado: `Próximo Gol: ${local}`,
+                    jugadaLimpia: `Próximo Gol: ${local}`,
+                    score: +(p.proxGolL + 0.08).toFixed(4),
+                    explicacion: `Aciertas si el siguiente gol del partido lo anota ${local}.`
+                });
+            } else if (p.proxGolV >= 0.60 && p.V >= 0.58) {
+                candsTempranos.push({
+                    clave: 'PROX_GOL_V',
+                    tipo: 'PROXIMO_GOL',
+                    mercado: `Próximo Gol: ${visita}`,
+                    jugadaLimpia: `Próximo Gol: ${visita}`,
+                    score: +(p.proxGolV + 0.08).toFixed(4),
+                    explicacion: `Aciertas si el siguiente gol del partido lo anota ${visita}.`
+                });
+            } else {
+                candsTempranos.push({
+                    clave: `OVER_${lineaTemprana}`,
+                    tipo: 'TOTALES',
+                    mercado: `Más de ${lineaTemprana} Goles`,
+                    jugadaLimpia: `Más de ${lineaTemprana} Goles (al menos 1 gol más)`,
+                    score: +(p.alMenosUnGolMas - 0.02).toFixed(4),
+                    explicacion: `Aciertas si cae al menos un gol más en el partido (total > ${lineaTemprana}).`
+                });
             }
         }
 
@@ -1143,10 +1207,13 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         });
     }
 
-    // 2. EMPATE DIRECTO (solo tramo tardío con partido realmente trabado)
+    // 2. EMPATE DIRECTO (cuando el partido va igualado y el modelo proyecta empate sólido o cuota con valor)
     const ritmoBajo = (estado.sotL + estado.sotV) <= 5 && (estado.xgVivoL + estado.xgVivoV) <= Math.max((min / 90) * 1.9, 0.85);
     const diferenciaGoles = Math.abs(gL - gV);
-    if (gL === gV && min >= 70 && p.E >= 0.60 && ritmoBajo && (estado.sotL + estado.sotV) <= 4) {
+    const sotTotal = estado.sotL + estado.sotV;
+    const cuotaEmpateLive = (cLive?.D > 1.35) ? cLive.D : null;
+    const empateConEV = cuotaEmpateLive && p.E >= 0.44 && (p.E * cuotaEmpateLive - 1) >= 0.03 && sotTotal <= 6;
+    if (gL === gV && min >= 62 && min <= 90 && ((p.E >= 0.54 && ritmoBajo && sotTotal <= 5) || empateConEV)) {
         candidatos.push({
             clave: 'E',
             tipo: '1X2',
@@ -1157,24 +1224,30 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         });
     }
 
-    // 3. PRÓXIMO GOL / MÁS DE (G + 0.5) GOLES (estricto: evita disparar Over con tiros desviados o contra muro defensivo)
+    // 3. PRÓXIMO GOL / MÁS DE (G + 0.5) GOLES (activo hasta min 90' si hay presión ofensiva real o cuota live con EV)
     const lineaInmediata = estado.golesActuales + 0.5;
-    const sotTotal = estado.sotL + estado.sotV;
+    const deltaSotReciente = delta?.disponible ? ((delta.deltaSotL || 0) + (delta.deltaSotV || 0)) : 0;
     const presionAlta = sotTotal >= 3 && (
         sotTotal >= Math.max(5, Math.round(min / 11)) ||
         (sotTotal >= 4 && (estado.xgVivoL + estado.xgVivoV) >= Math.max((min / 90) * 2.55, 1.15)) ||
-        (min <= 55 && Math.abs(estado.sotL - estado.sotV) >= 3 && Math.max(estado.sotL, estado.sotV) >= 5)
+        (min <= 55 && Math.abs(estado.sotL - estado.sotV) >= 3 && Math.max(estado.sotL, estado.sotV) >= 5) ||
+        (min >= 73 && (sotTotal >= 6 || deltaSotReciente >= 2 || (estado.xgVivoL + estado.xgVivoV) >= 1.75))
     );
-    const partidoTrabado = min >= 58 && gL === gV && sotTotal <= 4;
+    const partidoTrabado = min >= 58 && gL === gV && sotTotal <= 4 && deltaSotReciente < 2;
     const ambosMuros = estado.muroDefensivoContraL && estado.muroDefensivoContraV;
+    const overLiveExactoOk = cLive && Number.isFinite(cLive.lineaTotales) && Math.abs(cLive.lineaTotales - lineaInmediata) < 0.05 &&
+        Number(cLive.Over) >= 1.35 && (p.alMenosUnGolMas * Number(cLive.Over) - 1) >= 0.03;
     const overLiveVeto = cLive && Number.isFinite(cLive.lineaTotales) && cLive.lineaTotales <= lineaInmediata &&
-        ((cLive.Over && cLive.Over < 1.20) || (liveMkt?.pUnder && liveMkt.pUnder >= 0.62));
+        ((cLive.Over && cLive.Over < 1.20) || (!overLiveExactoOk && min < 70 && liveMkt?.pUnder && liveMkt.pUnder >= 0.65));
 
-    if (!partidoTrabado && !ambosMuros && min <= 72 && presionAlta && p.alMenosUnGolMas >= 0.72) {
+    const umbralGol = min <= 72 ? 0.65 : (overLiveExactoOk ? (min >= 80 ? 0.24 : 0.34) : 0.44);
+    const sinMuroBloqueante = !(estado.muroDefensivoContraL || estado.muroDefensivoContraV) || sotTotal >= 5;
+
+    if (!partidoTrabado && !ambosMuros && sinMuroBloqueante && min <= 90 && (presionAlta || (overLiveExactoOk && sotTotal >= 3)) && p.alMenosUnGolMas >= umbralGol) {
         const dominadorClaroL = !vetadoL && !estado.muroDefensivoContraL && estado.sotL >= estado.sotV + 3 && estado.xgVivoL >= estado.xgVivoV * 1.5 && p.proxGolL >= 0.48;
         const dominadorClaroV = !vetadoV && !estado.muroDefensivoContraV && estado.sotV >= estado.sotL + 3 && estado.xgVivoV >= estado.xgVivoL * 1.5 && p.proxGolV >= 0.48;
 
-        if (dominadorClaroL) {
+        if (dominadorClaroL && min <= 86) {
             candidatos.push({
                 clave: 'PROX_GOL_L',
                 tipo: 'PROXIMO_GOL',
@@ -1183,7 +1256,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 score: p.proxGolL + 0.14,
                 explicacion: `Aciertas si el siguiente gol del partido lo anota ${local}.`
             });
-        } else if (dominadorClaroV) {
+        } else if (dominadorClaroV && min <= 86) {
             candidatos.push({
                 clave: 'PROX_GOL_V',
                 tipo: 'PROXIMO_GOL',
@@ -1198,7 +1271,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 tipo: 'TOTALES',
                 mercado: `Más de ${lineaInmediata} Goles`,
                 jugadaLimpia: `Más de ${lineaInmediata} Goles (al menos 1 gol más)`,
-                score: p.alMenosUnGolMas - 0.03,
+                score: p.alMenosUnGolMas + (min >= 73 ? 0.06 : -0.03),
                 explicacion: `Aciertas si cae al menos un gol más en lo que queda de partido (total > ${lineaInmediata}).`
             });
         }
@@ -1338,7 +1411,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
         return {
             operar: false,
-            decision: 'ESPERAR SEÑAL CLARA',
+            decision: min >= 84 ? 'NO ENTRAR · TRAMO FINAL SIN VENTAJA' : 'ESPERAR SEÑAL CLARA',
             jugada: null,
             alternativa: null,
             motivos: razones,
