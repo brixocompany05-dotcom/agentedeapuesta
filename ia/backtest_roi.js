@@ -13,6 +13,8 @@ const U = require('./util');
 const GBM = require('./ml_gbm');
 const MEMORIA_CASOS = require('./memoria_casos');
 
+const FECHA_REINICIO_HISTORIAL = '2026-11-14T21:46:00Z';
+
 function obtenerDBPorDefecto() {
     return require('../base_datos_quant').obtenerDB();
 }
@@ -171,9 +173,12 @@ function evaluarCalibracionWalkForward(dbOverride = null, modeloOverride = null)
  * Audita Paper Trading deduplicado por partido sobre predicciones_ia y
  * observaciones_vivo con cuotas live reales.
  */
-function auditarPaperTrading(dbOverride = null) {
+function auditarPaperTrading(dbOverride = null, opciones = {}) {
     try {
         const db = dbOverride || obtenerDBPorDefecto();
+        const desdeFecha = opciones?.desde !== undefined ? opciones.desde : (dbOverride ? null : FECHA_REINICIO_HISTORIAL);
+        const filtroFechaSQL = desdeFecha ? ` AND COALESCE(fecha_analisis, fecha) >= ?` : '';
+        const paramsFecha = desdeFecha ? [desdeFecha] : [];
         const aprobadosUnicos = [];
         const edgePositivo = [];
         const vistosPred = new Set();
@@ -184,9 +189,9 @@ function auditarPaperTrading(dbOverride = null) {
                        prob_local, prob_empate, prob_visita, metadata_json, local, visitante
                 FROM predicciones_ia
                 WHERE y_real IS NOT NULL AND aprobado = 1 AND cuota > 1.01 AND cuota <= 15
-                  AND acierto IN (0, 1)
+                  AND acierto IN (0, 1)${filtroFechaSQL}
                 ORDER BY COALESCE(fecha_analisis, fecha) ASC, COALESCE(minuto, 0) ASC
-            `).all();
+            `).all(...paramsFecha);
 
             for (const r of rows) {
                 if (!r.partido_id || vistosPred.has(r.partido_id)) continue;
@@ -315,19 +320,24 @@ function clasificarTipoJugada(item) {
  * primera jugada aprobada si existió, o la primera proyección 1X2 evaluada en el
  * partido), con conteo total de ✅ aciertos y ❌ fallos sea cual sea la jugada.
  */
-function obtenerHistorialReciente(limite = 15, dbOverride = null) {
+function obtenerHistorialReciente(limite = 15, dbOverride = null, opciones = {}) {
     const vacio = {
         totalUnicos: 0,
         acertados: 0,
         fallados: 0,
         aprobados: { total: 0, acertados: 0, fallados: 0 },
         soloProyeccion: { total: 0, acertados: 0, fallados: 0 },
+        sinVentajaPrevia: { total: 0, acertados: 0, fallados: 0 },
+        conVentajaPrevia: { total: 0, acertados: 0, fallados: 0 },
         porTipo: [],
         resumen: calcularSerieFinanciera([]),
         picks: []
     };
     try {
         const db = dbOverride || obtenerDBPorDefecto();
+        const desdeFecha = opciones?.desde !== undefined ? opciones.desde : (dbOverride ? null : FECHA_REINICIO_HISTORIAL);
+        const filtroFechaSQL = desdeFecha ? ` AND COALESCE(fecha_analisis, fecha) >= ?` : '';
+        const paramsFecha = desdeFecha ? [desdeFecha] : [];
         let cols = new Set();
         try {
             cols = new Set(db.prepare('PRAGMA table_info(predicciones_ia)').all().map(c => c.name));
@@ -348,9 +358,9 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null) {
                    local, visitante, mercado, cuota, aprobado, acierto,
                    ${selPL}, ${selPE}, ${selPV}, ${selMarc}, ${selMeta}
             FROM predicciones_ia
-            WHERE y_real IS NOT NULL AND acierto IN (0, 1)
+            WHERE y_real IS NOT NULL AND acierto IN (0, 1)${filtroFechaSQL}
             ORDER BY COALESCE(fecha_analisis, fecha) ASC, COALESCE(minuto, 0) ASC
-        `).all();
+        `).all(...paramsFecha);
 
         // 1 registro representativo por partido: prioriza el primer pick aprobado; si no hubo, usa la proyección 1X2
         const mapa = new Map();
@@ -468,8 +478,9 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null) {
 function formatearHistorialTexto(hist) {
     if (!hist || !Array.isArray(hist.picks) || hist.picks.length === 0) {
         return `📋 <b>HISTORIAL DE PRONÓSTICOS</b>\n\n` +
-               `<i>Aún no hay pronósticos cerrados en el registro para mostrar.</i>\n` +
-               `Usa <b>/radar</b> para detectar jugadas en vivo y alimentar el historial.`;
+               `✅ <b>Acertados:</b> 0  |  ❌ <b>Fallados:</b> 0  (reiniciado)\n\n` +
+               `<i>Historial limpio desde cero bajo las reglas nuevas (sin apuestas sobre ventaja previa, cuota >= 1.35).</i>\n` +
+               `Usa <b>/radar</b> o consulta un partido en vivo para empezar a registrar los nuevos pronósticos al cierre.`;
     }
 
     const r = hist.resumen || calcularSerieFinanciera([]);
@@ -517,6 +528,7 @@ function formatearHistorialTexto(hist) {
 }
 
 module.exports = {
+    FECHA_REINICIO_HISTORIAL,
     evaluarCalibracionWalkForward,
     auditarPaperTrading,
     auditarSistemaCompleto,

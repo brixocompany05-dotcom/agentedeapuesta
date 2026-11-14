@@ -1105,6 +1105,43 @@ test('21. No recomienda apuestas obvias sobre ventaja previa (2-0 o 1-0 tardío)
     assert.equal(selEmpate.operar, true);
 });
 
+test('22. Reinicio limpio de /historial desde FECHA_REINICIO_HISTORIAL sin borrar entrenamiento ML', () => {
+    const BT = require('./ia/backtest_roi');
+    const dbMem = new DatabaseSync(':memory:');
+    dbMem.exec(`
+        CREATE TABLE predicciones_ia (
+            id TEXT PRIMARY KEY, partido_id TEXT, liga TEXT, div TEXT, fecha TEXT,
+            local TEXT, visitante TEXT, prob_local REAL, prob_empate REAL, prob_visita REAL,
+            mercado TEXT, cuota REAL, aprobado INTEGER, marcador_final TEXT,
+            y_real INTEGER, acierto INTEGER, minuto INTEGER, metadata_json TEXT, fecha_analisis TEXT
+        );
+    `);
+    // Registro viejo antes del reinicio -> debe excluirse cuando se aplica `desde`
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'OLD_1', 'M_OLD', 'eng.1', 'E0', '2026-11-14', 'OldA', 'OldB', 0.70, 0.20, 0.10,
+        'OldA (1X2)', 1.50, 1, '2-0', 0, 1, 30, '{}', '2026-11-14T15:00:00Z'
+    );
+    // Registro nuevo posterior al reinicio -> sí debe aparecer
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'NEW_1', 'M_NEW', 'esp.1', 'SP1', '2026-11-15', 'RealA', 'RealB', 0.55, 0.25, 0.20,
+        'Más de 0.5 Goles', 1.55, 1, '1-0', 0, 1, 48, '{}', '2026-11-15T10:00:00Z'
+    );
+
+    const histPost = BT.obtenerHistorialReciente(15, dbMem, { desde: BT.FECHA_REINICIO_HISTORIAL });
+    assert.equal(histPost.totalUnicos, 1);
+    assert.equal(histPost.picks[0].partidoId, 'M_NEW');
+    assert.equal(histPost.acertados, 1);
+    assert.equal(histPost.fallados, 0);
+
+    const ptPost = BT.auditarPaperTrading(dbMem, { desde: BT.FECHA_REINICIO_HISTORIAL });
+    assert.equal(ptPost.aprobados.n, 1);
+    assert.equal(ptPost.aprobados.profitUnidades, 0.55);
+
+    const textoVacio = BT.formatearHistorialTexto({ picks: [] });
+    assert.match(textoVacio, /Acertados:<\/b> 0/);
+    assert.match(textoVacio, /reiniciado/);
+});
+
 
 
 
