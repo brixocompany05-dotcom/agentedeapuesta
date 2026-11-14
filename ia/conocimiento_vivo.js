@@ -441,10 +441,18 @@ function construirBloqueContextoProfundo(analisis) {
     const lineas = [];
 
     lineas.push(`Partido: ${loc} ${info.local?.goles ?? 0}-${info.visitante?.goles ?? 0} ${vis} (${info.ligaNombre || info.ligaId || 'Fútbol'}, ${info.estado || estado.minuto + "'"})`);
-    lineas.push(
-        `En cancha: ${loc} [${estado.sotL} al arco, ${estado.shotsL} tiros, ${estado.blkV || 0} bloqueados por rival, ${estado.corL} córners, ${estado.clrL || 0} despejes, ${estado.ycL || 0} amarillas, ${estado.rojasL} rojas, ${estado.acrL || 0}/${estado.crsL || 0} centros] | ` +
-        `${vis} [${estado.sotV} al arco, ${estado.shotsV} tiros, ${estado.blkL || 0} bloqueados por rival, ${estado.corV} córners, ${estado.clrV || 0} despejes, ${estado.ycV || 0} amarillas, ${estado.rojasV} rojas, ${estado.acrV || 0}/${estado.crsV || 0} centros]`
-    );
+    if (info.telemetriaDisponible) {
+        lineas.push(
+            `En cancha: ${loc} [${estado.sotL} al arco, ${estado.shotsL} tiros, ${estado.blkV || 0} bloqueados por rival, ${estado.corL} córners, ${estado.clrL || 0} despejes, ${estado.ycL || 0} amarillas, ${estado.rojasL} rojas, ${estado.acrL || 0}/${estado.crsL || 0} centros] | ` +
+            `${vis} [${estado.sotV} al arco, ${estado.shotsV} tiros, ${estado.blkL || 0} bloqueados por rival, ${estado.corV} córners, ${estado.clrV || 0} despejes, ${estado.ycV || 0} amarillas, ${estado.rojasV} rojas, ${estado.acrV || 0}/${estado.crsV || 0} centros]`
+        );
+    } else {
+        lineas.push(
+            `En cancha: SIN estadísticas en vivo de tiros/córners/posesión/despejes en ESPN ` +
+            `(PROHIBIDO decir "0 tiros", "maneja la pelota" o inventar dominio; solo constan tarjetas: ` +
+            `${loc} ${estado.ycL || 0} amarillas/${estado.rojasL} rojas vs ${vis} ${estado.ycV || 0} amarillas/${estado.rojasV} rojas).`
+        );
+    }
 
     const banderas = [];
     if (estado.muroDefensivoContraL) banderas.push(`Muro defensivo de ${vis}`);
@@ -459,11 +467,13 @@ function construirBloqueContextoProfundo(analisis) {
 
     const c = info.cuotas;
     if (c?.live) {
-        const l1x2 = c.live.completo1X2 ? `1X2 vivo ${c.live.H}/${c.live.D}/${c.live.A}${c.completo1X2 ? ` (cierre ${c.H}/${c.D}/${c.A})` : ''}` : '';
+        const l1x2 = c.live.completo1X2
+            ? `1X2 vivo: ${loc} (L) ${c.live.H} / Empate ${c.live.D} / ${vis} (V) ${c.live.A}${c.completo1X2 ? ` (pre: ${loc} ${c.H} / Empate ${c.D} / ${vis} ${c.A})` : ''}`
+            : '';
         const lou = c.live.completosTotales ? `O/U ${c.live.lineaTotales}: Over ${c.live.Over} / Under ${c.live.Under}` : '';
         lineas.push(`Mercado en vivo (${c.live.proveedor}): ${[l1x2, lou].filter(Boolean).join(' | ')}`);
     } else if (c?.completo1X2) {
-        lineas.push(`Cuotas cierre (${c.proveedor}): 1X2 ${c.H}/${c.D}/${c.A}`);
+        lineas.push(`Cuotas pre-partido (${c.proveedor}): ${loc} (L) ${c.H} / Empate ${c.D} / ${vis} (V) ${c.A}`);
     }
 
     const tL = info.tabla?.local, tV = info.tabla?.visita;

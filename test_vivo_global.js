@@ -505,6 +505,7 @@ test('Fase 2: LLM recibe telemetría profunda completa, parsea veto contextual J
             ligaNombre: 'LaLiga',
             estado: "58'",
             minuto: 58,
+            telemetriaDisponible: true,
             local: { nombre: 'Sevilla', goles: 1, rojas: 0 },
             visitante: { nombre: 'Valencia', goles: 0, rojas: 0 },
             cuotas: {
@@ -534,11 +535,20 @@ test('Fase 2: LLM recibe telemetría profunda completa, parsea veto contextual J
 
     const dossier = CONOCIMIENTO.construirBloqueContextoProfundo(analisisSim);
     assert.match(dossier, /DraftKings - Live Odds/);
+    assert.match(dossier, /Sevilla \(L\) 1\.45/);
     assert.match(dossier, /16 despejes/);
     assert.match(dossier, /4 bloqueados por rival/);
     assert.match(dossier, /Tabla: Sevilla #7/);
     assert.match(dossier, /vs Betis/);
     assert.match(dossier, /Eventos recientes: 31' Goal \(Sevilla\)/);
+
+    const dossierSinTel = CONOCIMIENTO.construirBloqueContextoProfundo({
+        ...analisisSim,
+        info: { ...analisisSim.info, telemetriaDisponible: false },
+        estado: { ...analisisSim.estado, sotL: 0, sotV: 0, shotsL: 0, shotsV: 0 }
+    });
+    assert.match(dossierSinTel, /SIN estadísticas en vivo/);
+    assert.equal(dossierSinTel.includes('0 al arco'), false);
 
     const vetoOk = CONOCIMIENTO.parsearRespuestaCriticaLLM('```json\n{"veto_contextual": true, "razon_veto": "Sevilla acumuló 3 amarillas y bajó el ritmo", "respuesta": "Mejor <b>esperar</b>, el ritmo cayó en la segunda parte."}\n```');
     assert.equal(vetoOk.okJson, true);
