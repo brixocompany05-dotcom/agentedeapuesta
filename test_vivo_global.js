@@ -285,6 +285,16 @@ test('ancla fuerza base a cuotas reales, frena falsas señales 0-0 tempranas y v
         formaV: { pj: 10, gfMedio: 2.9, gcMedio: 1.5 }
     });
     assert.match(baseConCuotas.origenFuerza, /cuotas reales ESPN/);
+    assert.ok(baseConCuotas.lambdaBaseL > baseConCuotas.lambdaBaseV, 'Favorito local en cuotas debe tener lambdaBaseL > lambdaBaseV');
+    const baseVisitaFav = VIVO.estimarFuerzaBase({
+        ligaId: 'friendly',
+        local: 'Local',
+        visita: 'Visita',
+        formaL: { pj: 10, gfMedio: 2.5, gcMedio: 0.8 },
+        formaV: { pj: 10, gfMedio: 1.4, gcMedio: 1.4 },
+        cuotas: { H: 6.5, D: 4.5, A: 1.40 }
+    });
+    assert.ok(baseVisitaFav.lambdaBaseV > baseVisitaFav.lambdaBaseL, 'Favorito visitante en cuotas debe tener lambdaBaseV > lambdaBaseL');
     assert.ok(baseSinCuotas.lambdaBaseL <= 2.55);
 
     // 2. Minuto 14 en 0-0 con 1 tiro vs 0 no dispara jugada prematura

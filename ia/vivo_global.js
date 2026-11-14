@@ -513,7 +513,9 @@ function shareDesdeCuotasMercado(cuotas, lambdaTotal, rho) {
     for (let it = 0; it < 14; it++) {
         const mid = (lo + hi) / 2;
         const dc = U.matrizDixonColes(lambdaTotal * mid, lambdaTotal * (1 - mid), rho, 6);
-        const r = dc.pL / Math.max(dc.pL + dc.pV, 1e-6);
+        const pL = dc.p?.[0] ?? 0;
+        const pV = dc.p?.[2] ?? 0;
+        const r = pL / Math.max(pL + pV, 1e-6);
         if (r < targetRatio) lo = mid;
         else hi = mid;
     }
@@ -1128,8 +1130,26 @@ function construirMotivosTacticos({ info, estado, formaL, formaV, delta, casosSi
  * Si `partidoSeed` ya viene de `buscarPartidoEnVivoGlobal`, consulta `summary`
  * para traer estadísticas en vivo exactas y calcula el dictamen.
  */
+function etiquetaLigaVisible(ligaId, ligaNombre) {
+    const raw = `${ligaId || ''} ${ligaNombre || ''}`;
+    const base = ligaNombre || ligaId || 'Fútbol';
+    if (/\bncaa\b/i.test(raw)) return /ncaa/i.test(base) ? base : `NCAA · ${base}`;
+    if (/(?:^|\.)w(?:\.|$)|women|femenin|feminin|nwsl/i.test(raw)) {
+        return /femenin/i.test(base) ? base : `♀️ Femenino · ${base}`;
+    }
+    if (/\bu21\b|\bu20\b|\bu19\b|sub-?2[01]/i.test(raw)) {
+        return /u2[01]|sub/i.test(base) ? base : `Sub-21 · ${base}`;
+    }
+    return base;
+}
+
+function esLigaUniversitaria(ligaId, ligaNombre) {
+    return /\bncaa\b/i.test(`${ligaId || ''} ${ligaNombre || ''}`);
+}
+
 async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {}) {
-    const info = await obtenerResumenEnVivoESPN(partidoSeed.id);
+    const pid = partidoSeed?.id || partidoSeed?.partidoId;
+    const info = await obtenerResumenEnVivoESPN(pid);
     if (!info.ligaId || info.ligaId === 'soccer') {
         info.ligaId = partidoSeed.ligaId || info.ligaId;
         info.ligaNombre = partidoSeed.ligaNombre || info.ligaNombre;
@@ -1300,8 +1320,9 @@ function resolverCuotaRealParaMercado(jugada, cuotas) {
 function formatearAnalisisEnVivo(analisis) {
     const { info, seleccion } = analisis;
     const marcador = `${info.local.goles} - ${info.visitante.goles}`;
+    const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
     const encabezado = `⚽ <b>${info.local.nombre} ${marcador} ${info.visitante.nombre}</b>\n` +
-        `🏆 ${info.ligaNombre} · ⏱️ ${info.estado || info.minuto + "'"}`;
+        `🏆 ${ligaVis} · ⏱️ ${info.estado || info.minuto + "'"}`;
 
     if (!seleccion.operar) {
         const motivos = seleccion.motivos.map(m => `• ${m}`).join('\n');
@@ -1337,8 +1358,10 @@ async function escanearRadarEnVivo(maxCandidatos = 12) {
         };
     }
 
-    // Priorizar partidos en tramo operativo (12' a 82') si es posible
-    const ordenados = vivos.slice().sort((a, b) => {
+    // Priorizar ligas profesionales sobre universitarias NCAA, y tramo operativo (12' a 82')
+    const vivosRadar = vivos.filter(p => !esLigaUniversitaria(p.ligaId, p.ligaNombre));
+    const pool = vivosRadar.length ? vivosRadar : vivos;
+    const ordenados = pool.slice().sort((a, b) => {
         const ma = parsearMinuto(a.estado).minuto;
         const mb = parsearMinuto(b.estado).minuto;
         const okA = (ma >= 12 && ma <= 80) ? 1 : 0;
@@ -1376,7 +1399,8 @@ async function escanearRadarEnVivo(maxCandidatos = 12) {
     let msg = `📡 <b>RADAR EN VIVO (${vivos.length} en juego · ${oportunidades.length} con señal clara)</b>\n\n`;
     top.forEach((op, idx) => {
         const { info, seleccion } = op;
-        msg += `<b>${idx + 1}. ${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"} · ${info.ligaNombre})\n` +
+        const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
+        msg += `<b>${idx + 1}. ${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"} · ${ligaVis})\n` +
             `🎯 <b>Jugada:</b> ${seleccion.jugada.jugadaLimpia}\n` +
             `🔎 ${seleccion.motivos[0] || seleccion.jugada.explicacion}\n\n`;
     });
@@ -1391,7 +1415,7 @@ async function formatearListaEnVivo() {
         return 'Ahora mismo no hay ningún partido jugándose en vivo en ESPN. Apenas empiece alguno te lo analizo.';
     }
     const lineas = vivos.slice(0, 20).map(p =>
-        `• <b>${p.local.nombre}</b> ${p.local.goles}-${p.visitante.goles} <b>${p.visitante.nombre}</b> (${p.estado} · ${p.ligaNombre})`
+        `• <b>${p.local.nombre}</b> ${p.local.goles}-${p.visitante.goles} <b>${p.visitante.nombre}</b> (${p.estado} · ${etiquetaLigaVisible(p.ligaId, p.ligaNombre)})`
     );
     const extra = vivos.length > 20 ? `\n<i>...y ${vivos.length - 20} partidos más en juego.</i>` : '';
     return `Ahora mismo se están jugando <b>${vivos.length}</b> partido(s) en vivo:\n\n` +
