@@ -1042,6 +1042,69 @@ test('20. Filtros anti-fallos: veto <22 min con ventaja mínima, cuota <1.25, as
     assert.equal(selCuotaBaja.operar, false);
 });
 
+test('21. No recomienda apuestas obvias sobre ventaja previa (2-0 o 1-0 tardío); solo jugadas reales >= 1.35', () => {
+    // 1. Ganando 2-0 al min 68: nunca recomienda L ni 1X; solo espera o mercado de goles si hay valor
+    const est20 = VIVO.calcularEstadoEnVivo({
+        minuto: 68, golesLocal: 2, golesVisita: 0,
+        statsL: { shotsOnTarget: 6, totalShots: 14, wonCorners: 5, possessionPct: 62, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 4, wonCorners: 2, possessionPct: 38, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.9, lambdaBaseV: 0.6, rho: -0.04,
+        cuotasLive: { H: 1.05, D: 11.0, A: 26.0, lineaTotales: 2.5, Over: 1.95, Under: 1.85 }
+    });
+    const sel20 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'OBVIO_20', ligaNombre: 'ENG', minuto: 68, estado: "68'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 1.05, D: 11.0, A: 26.0, lineaTotales: 2.5, Over: 1.95, Under: 1.85 } },
+            local: { nombre: 'Arsenal', goles: 2, rojas: 0 },
+            visitante: { nombre: 'Leeds', goles: 0, rojas: 0 }
+        },
+        estado: est20
+    });
+    if (sel20.operar && sel20.jugada) {
+        assert.notEqual(sel20.jugada.clave, 'L');
+        assert.notEqual(sel20.jugada.clave, '1X');
+    }
+
+    // 2. Ganando 1-0 al min 60 sin cuotas live: no recomienda 1X ni L obvio
+    const est10Tardio = VIVO.calcularEstadoEnVivo({
+        minuto: 60, golesLocal: 1, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 9, wonCorners: 4, possessionPct: 58, redCards: 0 },
+        statsV: { shotsOnTarget: 2, totalShots: 6, wonCorners: 3, possessionPct: 42, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.6, lambdaBaseV: 0.9, rho: -0.04
+    });
+    const sel10Tardio = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'OBVIO_10', ligaNombre: 'ESP', minuto: 60, estado: "60'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Sevilla', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Getafe', goles: 0, rojas: 0 }
+        },
+        estado: est10Tardio
+    });
+    assert.equal(sel10Tardio.operar, false);
+
+    // 3. Partido empatado 0-0 con cuota live >= 1.40 sí opera normalmente
+    const estEmpate = VIVO.calcularEstadoEnVivo({
+        minuto: 50, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 6, totalShots: 13, wonCorners: 6, possessionPct: 64, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 36, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.8, lambdaBaseV: 0.65, rho: -0.04,
+        cuotasLive: { H: 1.52, D: 3.9, A: 7.0, lineaTotales: 0.5, Over: 1.45, Under: 2.65 }
+    });
+    const selEmpate = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'REAL_00', ligaNombre: 'GER', minuto: 50, estado: "50'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 1.52, D: 3.9, A: 7.0, lineaTotales: 0.5, Over: 1.45, Under: 2.65 } },
+            local: { nombre: 'Leverkusen', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Bochum', goles: 0, rojas: 0 }
+        },
+        estado: estEmpate
+    });
+    assert.equal(selEmpate.operar, true);
+});
+
 
 
 

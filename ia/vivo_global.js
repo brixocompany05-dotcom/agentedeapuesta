@@ -1016,38 +1016,42 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
 
     const candidatos = [];
 
-    // 1. GANADOR DIRECTO (L o V): requiere superioridad real en cancha + filtro Live Odds
+    // 1. GANADOR DIRECTO (L o V): nunca repetir ventaja obvia (>=2 goles o 2da mitad ya ganando sin cuota live >= 1.35)
     const dominaL = (estado.sotL >= estado.sotV + 2 && estado.sotL >= 2) ||
-        (gL - gV >= 2) ||
         (gL > gV && min >= 58 && estado.sotL > estado.sotV && estado.shotsL >= estado.shotsV) ||
         estado.rojasV > estado.rojasL;
     const dominaV = (estado.sotV >= estado.sotL + 2 && estado.sotV >= 2) ||
-        (gV - gL >= 2) ||
         (gV > gL && min >= 58 && estado.sotV > estado.sotL && estado.shotsV >= estado.shotsL) ||
         estado.rojasL > estado.rojasV;
+
+    const ventajaObviaL = (gL - gV >= 2) || (gL > gV && (min >= 55 || !(cLive?.H >= 1.35)));
+    const ventajaObviaV = (gV - gL >= 2) || (gV > gL && (min >= 55 || !(cLive?.A >= 1.35)));
+    if (gL - gV >= 2 || gV - gL >= 2) {
+        bloqueos.push(`Diferencia de ${Math.abs(gL - gV)} goles (${gL}-${gV}): no se recomiendan apuestas obvias al ganador; solo mercados de goles si hay valor.`);
+    }
 
     const umbralGanadorL = (gL <= gV || min < 55) ? 0.74 : 0.68;
     const umbralGanadorV = (gV <= gL || min < 55) ? 0.74 : 0.68;
     const precioLiveOkL = !(cLive?.H && cLive.H < 1.20) && !(liveMkt?.pH && liveMkt.pH < 0.36 && estado.rojasV <= estado.rojasL);
     const precioLiveOkV = !(cLive?.A && cLive.A < 1.20) && !(liveMkt?.pA && liveMkt.pA < 0.36 && estado.rojasL <= estado.rojasV);
 
-    if (!vetadoL && !(estado.muroDefensivoContraL && gL <= gV) && dominaL && precioLiveOkL && p.L >= umbralGanadorL) {
+    if (!vetadoL && !ventajaObviaL && !(estado.muroDefensivoContraL && gL <= gV) && dominaL && precioLiveOkL && p.L >= umbralGanadorL) {
         candidatos.push({
             clave: 'L',
             tipo: '1X2',
             mercado: `${local} (Ganador Directo 1X2)`,
             jugadaLimpia: `Gana ${local}`,
-            score: p.L + (gL > gV ? 0.04 : 0.02) + (estado.xgVivoL > estado.xgVivoV ? 0.03 : 0),
+            score: p.L + (gL === gV ? 0.03 : 0.01) + (estado.xgVivoL > estado.xgVivoV ? 0.03 : 0),
             explicacion: `Ganas si ${local} termina ganando el partido.`
         });
     }
-    if (!vetadoV && !(estado.muroDefensivoContraV && gV <= gL) && dominaV && precioLiveOkV && p.V >= umbralGanadorV) {
+    if (!vetadoV && !ventajaObviaV && !(estado.muroDefensivoContraV && gV <= gL) && dominaV && precioLiveOkV && p.V >= umbralGanadorV) {
         candidatos.push({
             clave: 'V',
             tipo: '1X2',
             mercado: `${visita} (Ganador Directo 1X2)`,
             jugadaLimpia: `Gana ${visita}`,
-            score: p.V + (gV > gL ? 0.04 : 0.02) + (estado.xgVivoV > estado.xgVivoL ? 0.03 : 0),
+            score: p.V + (gV === gL ? 0.03 : 0.01) + (estado.xgVivoV > estado.xgVivoL ? 0.03 : 0),
             explicacion: `Ganas si ${visita} termina ganando el partido.`
         });
     }
@@ -1143,17 +1147,17 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
     }
 
-    // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (exige ventaja genuina y cuota mínima >= 1.25 / 1.22)
+    // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (solo sin ventaja previa en el marcador; cuota mínima >= 1.35)
     const ventajaCanchaL = dominaL || (estado.sotL >= 2 && estado.sotL >= estado.sotV + 2);
     const ventajaCanchaV = dominaV || (estado.sotV >= 2 && estado.sotV >= estado.sotL + 2);
     const refCuotas1X2 = (cLive?.H > 1 && cLive?.D > 1 && cLive?.A > 1) ? cLive : info.cuotas;
     const derCuotas = refCuotas1X2 ? (() => { try { return ODDS.derivarDe1X2(refCuotas1X2); } catch { return null; } })() : null;
-    const cuota1XOk = !(derCuotas?.m1X && derCuotas.m1X < 1.25) && !(cLive?.H && cLive.H < 1.28);
-    const cuotaX2Ok = !(derCuotas?.mX2 && derCuotas.mX2 < 1.25) && !(cLive?.A && cLive.A < 1.28);
+    const cuota1XOk = !(derCuotas?.m1X && derCuotas.m1X < 1.35) && !(cLive?.H && cLive.H < 1.40);
+    const cuotaX2Ok = !(derCuotas?.mX2 && derCuotas.mX2 < 1.35) && !(cLive?.A && cLive.A < 1.40);
     const freezeL = delta?.disponible && delta.deltaMin >= 12 && delta.deltaSotL === 0 && delta.deltaSotV >= 2 && estado.sotV >= estado.sotL;
     const freezeV = delta?.disponible && delta.deltaMin >= 12 && delta.deltaSotV === 0 && delta.deltaSotL >= 2 && estado.sotL >= estado.sotV;
 
-    if (!vetadoL && !freezeL && cuota1XOk && (gL > gV || (gL === gV && min >= 25 && ventajaCanchaL)) && p['1X'] >= (gL === gV ? 0.82 : 0.80) && diferenciaGoles <= 1) {
+    if (!vetadoL && !freezeL && cuota1XOk && gL <= gV && min >= 25 && ventajaCanchaL && p['1X'] >= 0.80 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: '1X',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -1163,7 +1167,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         });
     }
-    if (!vetadoV && !freezeV && cuotaX2Ok && (gV > gL || (gL === gV && min >= 25 && ventajaCanchaV)) && p.X2 >= (gL === gV ? 0.82 : 0.80) && diferenciaGoles <= 1) {
+    if (!vetadoV && !freezeV && cuotaX2Ok && gV <= gL && min >= 25 && ventajaCanchaV && p.X2 >= 0.80 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: 'X2',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -1173,8 +1177,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${visita} gana o si el partido termina empatado.`
         });
     }
-    const cuotaDnbLOk = !(derCuotas?.dnbL && derCuotas.dnbL < 1.22);
-    const cuotaDnbVOk = !(derCuotas?.dnbV && derCuotas.dnbV < 1.22);
+    const cuotaDnbLOk = !(derCuotas?.dnbL && derCuotas.dnbL < 1.32);
+    const cuotaDnbVOk = !(derCuotas?.dnbV && derCuotas.dnbV < 1.32);
     if (!vetadoL && !estado.muroDefensivoContraL && cuotaDnbLOk && dominaL && p.dnbL >= 0.69 && gL <= gV) {
         candidatos.push({
             clave: 'DNB_L',
@@ -1223,7 +1227,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 }
                 cand.score = +(cand.score + U.clamp(evInfo.ev, -0.02, 0.25) * 0.55).toFixed(4);
             }
-            if (evInfo.cuota < 1.25) {
+            if (evInfo.cuota < 1.35) {
                 filtradosPorCuotaBaja = true;
                 continue;
             }
@@ -1239,7 +1243,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             razones.push('Las cuotas en vivo actuales de la casa no ofrecen ventaja matemática (EV negativo frente a la probabilidad del modelo).');
         }
         if (filtradosPorCuotaBaja) {
-            razones.push('La cuota disponible es demasiado baja (inferior a 1.25) para justificar el riesgo en vivo.');
+            razones.push('La cuota disponible es demasiado baja (inferior a 1.35) para tener valor real de apuesta.');
         }
         if (!razones.length) {
             razones.push(`Trámite muy equilibrado en el minuto ${min}' (al arco: ${local} ${estado.sotL} vs ${visita} ${estado.sotV}; despejes: ${estado.clrL} vs ${estado.clrV}).`);

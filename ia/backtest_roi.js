@@ -370,12 +370,20 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null) {
             const gano = Number(r.acierto) === 1;
 
             let marcador = r.marcador_final || null;
-            if (!marcador && r.metadata_json) {
+            let meta = {};
+            if (r.metadata_json) {
                 try {
-                    const meta = JSON.parse(r.metadata_json);
-                    if (meta && meta.marcadorFinal) marcador = meta.marcadorFinal;
+                    meta = JSON.parse(r.metadata_json) || {};
+                    if (!marcador && meta.marcadorFinal) marcador = meta.marcadorFinal;
                 } catch (e) {}
             }
+            const gMomL = Number(meta.golesAlMomento?.local ?? meta.marcador?.local);
+            const gMomV = Number(meta.golesAlMomento?.visita ?? meta.marcador?.visitante);
+            const clJ = String(meta.claveJugada || '');
+            const conVentajaPrevia = operada && Number.isFinite(gMomL) && Number.isFinite(gMomV) && (
+                ((clJ === 'L' || clJ === '1X') && gMomL > gMomV) ||
+                ((clJ === 'V' || clJ === 'X2') && gMomV > gMomL)
+            );
 
             const mercadoOriginal = operada ? String(r.mercado) : null;
             const item = {
@@ -388,6 +396,7 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null) {
                 mercadoOriginal,
                 mercado: mercadoOriginal || inferirProyeccion1X2(r),
                 operada,
+                conVentajaPrevia,
                 cuota: tieneCuota ? Number(cuotaNum.toFixed(2)) : null,
                 gano,
                 netUnidades: (operada && tieneCuota) ? Number((gano ? (cuotaNum - 1) : -1).toFixed(2)) : null,
@@ -402,6 +411,8 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null) {
         let acertados = 0, fallados = 0;
         const aprobados = { total: 0, acertados: 0, fallados: 0 };
         const soloProyeccion = { total: 0, acertados: 0, fallados: 0 };
+        const sinVentajaPrevia = { total: 0, acertados: 0, fallados: 0 };
+        const conVentajaPreviaStats = { total: 0, acertados: 0, fallados: 0 };
         const mapaTipos = new Map();
 
         for (const u of unicos) {
@@ -412,6 +423,13 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null) {
             grp.total++;
             if (u.gano) grp.acertados++;
             else grp.fallados++;
+
+            if (u.operada) {
+                const vGrp = u.conVentajaPrevia ? conVentajaPreviaStats : sinVentajaPrevia;
+                vGrp.total++;
+                if (u.gano) vGrp.acertados++;
+                else vGrp.fallados++;
+            }
 
             if (!mapaTipos.has(u.tipo)) mapaTipos.set(u.tipo, { tipo: u.tipo, total: 0, acertados: 0, fallados: 0 });
             const st = mapaTipos.get(u.tipo);
@@ -432,6 +450,8 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null) {
             fallados,
             aprobados,
             soloProyeccion,
+            sinVentajaPrevia,
+            conVentajaPrevia: conVentajaPreviaStats,
             porTipo,
             resumen,
             picks
@@ -462,6 +482,12 @@ function formatearHistorialTexto(hist) {
     if (hist.aprobados?.total > 0) {
         const finTxt = r.n > 0 ? ` · 💰 ${signoBal}${r.profitUnidades}u` : '';
         lineas.push(`🎯 <b>Jugadas operadas:</b> ✅ ${hist.aprobados.acertados} / ❌ ${hist.aprobados.fallados}${finTxt}`);
+    }
+    if (hist.sinVentajaPrevia?.total > 0) {
+        lineas.push(`⚡ <b>Predicción real (empate/abajo/goles):</b> ✅ ${hist.sinVentajaPrevia.acertados} / ❌ ${hist.sinVentajaPrevia.fallados}`);
+    }
+    if (hist.conVentajaPrevia?.total > 0) {
+        lineas.push(`📌 <b>Con ventaja previa en marcador:</b> ✅ ${hist.conVentajaPrevia.acertados} / ❌ ${hist.conVentajaPrevia.fallados}`);
     }
     if (hist.soloProyeccion?.total > 0) {
         lineas.push(`🔭 <b>Solo proyección 1X2 (sin apuesta):</b> ✅ ${hist.soloProyeccion.acertados} / ❌ ${hist.soloProyeccion.fallados}`);
