@@ -1892,7 +1892,7 @@ function formatearAnalisisEnVivo(analisis) {
 /**
  * Escanea ÚNICAMENTE partidos EN VIVO de este instante en todas las ligas ESPN.
  */
-async function escanearRadarEnVivo(maxCandidatos = 12) {
+async function escanearRadarEnVivo(maxCandidatos = 16) {
     const vivos = await obtenerPartidosGlobal({ soloEnVivo: true });
     if (!vivos.length) {
         return {
@@ -1939,7 +1939,10 @@ async function escanearRadarEnVivo(maxCandidatos = 12) {
         };
     }
 
-    const top = oportunidades.slice(0, 3);
+    const top = oportunidades.slice(0, 5);
+    const idsTop = new Set(top.map(op => op.info.partidoId));
+    const otros = resultados.filter(r => !idsTop.has(r.info.partidoId)).slice(0, 8);
+
     let msg = `📡 <b>RADAR EN VIVO (${vivos.length} en juego · ${oportunidades.length} con señal clara)</b>\n\n`;
     top.forEach((op, idx) => {
         const { info, seleccion } = op;
@@ -1949,6 +1952,11 @@ async function escanearRadarEnVivo(maxCandidatos = 12) {
             `🎯 <b>Jugada:</b> ${seleccion.jugada.jugadaLimpia}\n` +
             `${razones || `🔎 ${seleccion.jugada.explicacion}`}\n\n`;
     });
+    if (otros.length) {
+        msg += `📋 <b>Otros partidos revisados (${otros.length}):</b>\n` +
+            otros.map(r => `• ${r.info.local.nombre} ${r.info.local.goles}-${r.info.visitante.goles} ${r.info.visitante.nombre} (${r.info.estado || r.info.minuto + "'"}) — ${r.seleccion.decision}`).join('\n') +
+            '\n\n';
+    }
     msg += `👉 <i>Escribe el nombre de cualquiera de estos partidos para ver la lectura táctica completa.</i>`;
 
     return { totalEnVivo: vivos.length, oportunidades, texto: msg };
@@ -2001,12 +2009,39 @@ async function resolverConsultaEnVivo(textoUsuario) {
         (!tieneCruceExplicito && !esPreguntaRazonamiento && /\b(radar|mejores jugadas|oportunidades en vivo|partidos para apostar|algo bueno|que ves bueno|que me recomiendas|que recomiendas|que apuesto|que jugar)\b/.test(n));
 
     if (pideRadarDirecto) {
-        const radar = await escanearRadarEnVivo(10);
+        const radar = await escanearRadarEnVivo(16);
         return { tipo: 'radar', texto: radar.texto, analisis: radar.oportunidades[0] || null };
     }
 
     const busq = await buscarPartidoEnVivoGlobal(t);
     if (!busq.encontrado) {
+        const pideLectura1T = !tieneCruceExplicito && /\b(primer\s*tiempo|primera\s*mitad|1t\b|antes del descanso|otro gol)\b/.test(n);
+        if (pideLectura1T) {
+            const vivos = await obtenerPartidosGlobal({ soloEnVivo: true }).catch(() => []);
+            const en1T = vivos.filter(p => parsearMinuto(p.estado).minuto < 45 && !esLigaUniversitaria(p.ligaId, p.ligaNombre)).slice(0, 5);
+            const objetivos = en1T.length ? en1T : vivos.slice(0, 4);
+            if (objetivos.length) {
+                const analisis1T = (await Promise.all(
+                    objetivos.map(p => analizarPartidoEnVivo(p, { guardarSnapshot: false }).catch(() => null))
+                )).filter(Boolean);
+                if (analisis1T.length) {
+                    const lineas = analisis1T.map(a => {
+                        const { info, estado, seleccion } = a;
+                        const h = estado.ht;
+                        const lecturaHT = h
+                            ? `${h.pGolAntesDescanso >= 0.56 ? 'alta opción de otro gol antes del descanso' : (h.pGolAntesDescanso <= 0.36 ? 'baja opción de otro gol en 1T' : 'opción moderada de gol en 1T')} · HT esperado ${h.marcadorHT}`
+                            : `${estado.probs?.alMenosUnGolMas >= 0.62 ? 'alta opción de otro gol en lo que queda' : 'ritmo cerrado de gol adicional'}`;
+                        const jugadaTxt = seleccion?.operar && seleccion?.jugada ? ` | 🎯 ${seleccion.jugada.jugadaLimpia}` : '';
+                        return `• <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"}) — ${lecturaHT} (al arco ${estado.sotL}-${estado.sotV})${jugadaTxt}`;
+                    });
+                    return {
+                        tipo: 'lectura_1t',
+                        texto: `⏱️ <b>Lectura de goles / 1.er Tiempo en los partidos en juego:</b>\n\n${lineas.join('\n')}\n\n👉 <i>Si quieres ver uno a fondo, dime el nombre del equipo.</i>`,
+                        analisis: analisis1T[0]
+                    };
+                }
+            }
+        }
         if (esPreguntaConversacionalSinEquipo(n)) {
             const vivos = await obtenerPartidosGlobal({ soloEnVivo: true }).catch(() => []);
             const texto = CONOCIMIENTO
