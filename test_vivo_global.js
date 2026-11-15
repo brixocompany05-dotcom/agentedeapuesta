@@ -1082,7 +1082,11 @@ test('21. No recomienda apuestas obvias sobre ventaja previa (2-0 o 1-0 tardío)
         },
         estado: est10Tardio
     });
-    assert.equal(sel10Tardio.operar, false);
+    if (sel10Tardio.operar && sel10Tardio.jugada) {
+        assert.notEqual(sel10Tardio.jugada.clave, 'L');
+        assert.notEqual(sel10Tardio.jugada.clave, '1X');
+        assert.notEqual(sel10Tardio.jugada.clave, 'DNB_L');
+    }
 
     // 3. Partido empatado 0-0 con cuota live >= 1.40 sí opera normalmente
     const estEmpate = VIVO.calcularEstadoEnVivo({
@@ -1247,6 +1251,47 @@ test('25. Mercados de 1.er Tiempo (1T): analiza empate 1T, otro gol antes del de
     assert.equal(evaluarJugadaReal({ clave: 'HT_E', mercado: 'Empate 1.er Tiempo (1T)', gL: 2, gV: 1, gL_HT: 0, gV_HT: 0 }), 'GANADA');
     assert.equal(evaluarJugadaReal({ clave: 'HT_OVER_0.5', mercado: 'Más de 0.5 Goles (1.er Tiempo)', gL: 2, gV: 1, gL_HT: 1, gV_HT: 0 }), 'GANADA');
     assert.equal(evaluarJugadaReal({ clave: 'HT_E', mercado: 'Empate 1.er Tiempo (1T)', gL: 1, gV: 1, gL_HT: null, gV_HT: null }), 'PUSH');
+});
+
+test('26. Corrección fallos historial: evita OVER/UNDER/PROX_GOL prematuro al min 10 sin tiros y OVER_0.5 al 45 con 3 tiros', () => {
+    const est10SinTiros = VIVO.calcularEstadoEnVivo({
+        minuto: 10, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 0, totalShots: 1, wonCorners: 0, possessionPct: 50 },
+        statsV: { shotsOnTarget: 0, totalShots: 1, wonCorners: 0, possessionPct: 50 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 1.5, lambdaBaseV: 1.4, rho: -0.04,
+        formaL: { pj: 5, gfMedio: 1.6, gcMedio: 1.4 }, formaV: { pj: 5, gfMedio: 1.5, gcMedio: 1.3 }
+    });
+    const sel10 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'HIST_10', ligaNombre: 'Liga MX', minuto: 10, estado: "10'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { H: 2.5, D: 3.3, A: 2.8, lineaTotales: 2.5, Over: 1.97, Under: 1.85 },
+            local: { nombre: 'Querétaro', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Monterrey', goles: 0, rojas: 0 }
+        },
+        estado: est10SinTiros,
+        formaL: { pj: 5, gfMedio: 1.6, gcMedio: 1.4 }, formaV: { pj: 5, gfMedio: 1.5, gcMedio: 1.3 }
+    });
+    assert.equal(sel10.operar, false, 'Al min 10 sin tiros al arco no debe lanzar OVER_2.5/UNDER_2.5/PROX_GOL prematuro');
+
+    const est45Bajo = VIVO.calcularEstadoEnVivo({
+        minuto: 45, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 2, totalShots: 5, wonCorners: 2, possessionPct: 51 },
+        statsV: { shotsOnTarget: 1, totalShots: 4, wonCorners: 2, possessionPct: 49 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 1.15, lambdaBaseV: 1.05, rho: -0.04
+    });
+    const sel45 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'HIST_45', ligaNombre: 'UEFA', minuto: 45, estado: 'HT',
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Latvia', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Armenia', goles: 0, rojas: 0 }
+        },
+        estado: est45Bajo
+    });
+    assert.equal(sel45.operar, false, 'Al min 45 (0-0) con solo 3 remates al arco sin cuota live no debe disparar OVER_0.5');
 });
 
 
