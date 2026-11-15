@@ -146,17 +146,79 @@ async function responderEnVivo(texto) {
     return r.texto;
 }
 
+let ultimoInicioTelegramMs = 0;
+
+function dividirTextoTelegram(texto, maxLen = 3900) {
+    const t = String(texto || '').trim();
+    if (!t) return ['ℹ️ Sin datos disponibles para esa consulta ahora mismo.'];
+    if (t.length <= maxLen) return [t];
+    const partes = [];
+    let resto = t;
+    while (resto.length > maxLen) {
+        let corte = resto.lastIndexOf('\n', maxLen);
+        if (corte < Math.floor(maxLen * 0.4)) corte = maxLen;
+        partes.push(resto.slice(0, corte).trim());
+        resto = resto.slice(corte).trim();
+    }
+    if (resto) partes.push(resto);
+    return partes;
+}
+
+async function enviarMensajeTelegram(conf, chatId, texto) {
+    const partes = dividirTextoTelegram(texto, 3900);
+    for (const parte of partes) {
+        const resEnvio = await fetch(`https://api.telegram.org/bot${conf.botToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                chat_id: chatId,
+                text: parte,
+                parse_mode: 'HTML'
+            }),
+            signal: AbortSignal.timeout(10000)
+        });
+        if (!resEnvio.ok) {
+            const errBody = await resEnvio.text().catch(() => '');
+            registrarLog(`⚠️ sendMessage HTML falló (${resEnvio.status}): ${errBody.slice(0, 140)}`);
+            const resPlano = await fetch(`https://api.telegram.org/bot${conf.botToken}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    chat_id: chatId,
+                    text: parte.replace(/<[^>]+>/g, '') || 'ℹ️ Respuesta generada.'
+                }),
+                signal: AbortSignal.timeout(10000)
+            });
+            if (!resPlano.ok) {
+                registrarLog(`⚠️ sendMessage plano falló (${resPlano.status})`);
+            }
+        }
+    }
+}
+
 async function escucharMensajesTelegram() {
-    if (procesandoTelegram) return;
+    if (procesandoTelegram) {
+        if (ultimoInicioTelegramMs && (Date.now() - ultimoInicioTelegramMs) > 45000) {
+            registrarLog('⚠️ Watchdog Telegram: liberando lock tras >45s sin respuesta.');
+            procesandoTelegram = false;
+        } else {
+            return;
+        }
+    }
     procesandoTelegram = true;
+    ultimoInicioTelegramMs = Date.now();
 
     try {
         const conf = obtenerConfigTelegram();
         if (!conf.activo || !conf.botToken || conf.botToken === 'TU_BOT_TOKEN_AQUI') return;
 
         const url = `https://api.telegram.org/bot${conf.botToken}/getUpdates?offset=${ultimoUpdateId + 1}&timeout=1`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
         const data = await res.json();
+        if (data && data.ok === false) {
+            registrarLog(`⚠️ Telegram getUpdates error ${data.error_code || ''}: ${data.description || 'desconocido'}`);
+            return;
+        }
 
         if (data.result && data.result.length > 0) {
             const updates = data.result;
@@ -218,28 +280,9 @@ async function escucharMensajesTelegram() {
                     }
                 }
 
-                const respLimpia = respuesta.replace(/={10,}/g, '').trim();
+                const respLimpia = String(respuesta || '').replace(/={10,}/g, '').trim() || 'ℹ️ No encontré datos en vivo para responder esa consulta. Prueba /radar o escribe el nombre de un partido en juego.';
                 try {
-                    const resEnvio = await fetch(`https://api.telegram.org/bot${conf.botToken}/sendMessage`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            chat_id: msg.chat.id,
-                            text: respLimpia,
-                            parse_mode: 'HTML'
-                        })
-                    });
-
-                    if (!resEnvio.ok) {
-                        await fetch(`https://api.telegram.org/bot${conf.botToken}/sendMessage`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                chat_id: msg.chat.id,
-                                text: respLimpia.replace(/<[^>]+>/g, '')
-                            })
-                        });
-                    }
+                    await enviarMensajeTelegram(conf, msg.chat.id, respLimpia);
                 } catch (errEnv) {
                     registrarLog(`⚠️ Error al enviar respuesta Telegram: ${errEnv.message}`);
                 }
