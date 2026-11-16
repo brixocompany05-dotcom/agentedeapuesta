@@ -485,31 +485,37 @@ function formatearHistorialTexto(hist) {
 
     const r = hist.resumen || calcularSerieFinanciera([]);
     const signoBal = r.profitUnidades >= 0 ? '+' : '';
+    const hayOperadas = (hist.aprobados?.total || 0) > 0;
+    const aciertosMostrados = hayOperadas ? hist.aprobados.acertados : hist.acertados;
+    const fallosMostrados = hayOperadas ? hist.aprobados.fallados : hist.fallados;
+    const totalMostrado = hayOperadas ? hist.aprobados.total : hist.totalUnicos;
+    const finTxt = (hayOperadas && r.n > 0) ? ` · 💰 ${signoBal}${r.profitUnidades}u` : '';
+
     const lineas = [
         `📋 <b>HISTORIAL DE PRONÓSTICOS</b>`,
-        `✅ <b>Acertados:</b> ${hist.acertados}  |  ❌ <b>Fallados:</b> ${hist.fallados}  (${hist.totalUnicos} partidos)`
+        `✅ <b>Acertados:</b> ${aciertosMostrados}  |  ❌ <b>Fallados:</b> ${fallosMostrados}  (${totalMostrado} ${hayOperadas ? 'jugadas recomendadas' : 'partidos'})${finTxt}`
     ];
 
-    if (hist.aprobados?.total > 0) {
-        const finTxt = r.n > 0 ? ` · 💰 ${signoBal}${r.profitUnidades}u` : '';
-        lineas.push(`🎯 <b>Jugadas operadas:</b> ✅ ${hist.aprobados.acertados} / ❌ ${hist.aprobados.fallados}${finTxt}`);
-    }
     if (hist.sinVentajaPrevia?.total > 0) {
-        lineas.push(`⚡ <b>Predicción real (empate/abajo/goles):</b> ✅ ${hist.sinVentajaPrevia.acertados} / ❌ ${hist.sinVentajaPrevia.fallados}`);
+        lineas.push(`⚡ <b>Sin ventaja previa (empate/abajo/goles):</b> ✅ ${hist.sinVentajaPrevia.acertados} / ❌ ${hist.sinVentajaPrevia.fallados}`);
     }
     if (hist.conVentajaPrevia?.total > 0) {
         lineas.push(`📌 <b>Con ventaja previa en marcador:</b> ✅ ${hist.conVentajaPrevia.acertados} / ❌ ${hist.conVentajaPrevia.fallados}`);
     }
     if (hist.soloProyeccion?.total > 0) {
-        lineas.push(`🔭 <b>Solo proyección 1X2 (sin apuesta):</b> ✅ ${hist.soloProyeccion.acertados} / ❌ ${hist.soloProyeccion.fallados}`);
+        lineas.push(`🔭 <b>Proyecciones 1X2 (sin apuesta):</b> ✅ ${hist.soloProyeccion.acertados} / ❌ ${hist.soloProyeccion.fallados}`);
     }
     if (Array.isArray(hist.porTipo) && hist.porTipo.length > 0) {
-        lineas.push(`📊 <b>Por jugada:</b> ${hist.porTipo.map(t => `${t.tipo} (${t.acertados}✅/${t.fallados}❌)`).join(' · ')}`);
+        const tiposFiltrados = hayOperadas ? hist.porTipo.filter(t => !t.tipo.includes('sin apuesta')) : hist.porTipo;
+        if (tiposFiltrados.length) {
+            lineas.push(`📊 <b>Por jugada:</b> ${tiposFiltrados.map(t => `${t.tipo} (${t.acertados}✅/${t.fallados}❌)`).join(' · ')}`);
+        }
     }
 
-    lineas.push(``, `📌 <b>Últimos ${hist.picks.length} pronósticos:</b>`);
+    const listaPicks = hayOperadas ? hist.picks.filter(p => p.operada) : hist.picks;
+    lineas.push(``, `📌 <b>Últimos ${listaPicks.length} pronósticos:</b>`);
 
-    hist.picks.forEach((p, idx) => {
+    listaPicks.forEach((p, idx) => {
         const ico = p.gano ? '✅' : '❌';
         const minTxt = p.minuto !== null ? ` · min ${p.minuto}'` : '';
         const marcTxt = p.marcadorFinal ? ` (${p.marcadorFinal})` : '';

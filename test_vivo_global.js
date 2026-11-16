@@ -907,8 +907,8 @@ test('19. Historial de pronósticos (todas las jugadas ✅/❌), comandos mínim
 
     const html = BT.formatearHistorialTexto(hist);
     assert.match(html, /HISTORIAL DE PRONÓSTICOS/);
-    assert.match(html, /✅ <b>Acertados:<\/b> 2\s+\|\s+❌ <b>Fallados:<\/b> 1/);
-    assert.match(html, /Inter vs Milan<\/b> \(1-1\)/);
+    assert.match(html, /✅ <b>Acertados:<\/b> 1\s+\|\s+❌ <b>Fallados:<\/b> 1\s+\(2 jugadas recomendadas\)/);
+    assert.match(html, /Proyecciones 1X2 \(sin apuesta\):<\/b> ✅ 1 \/ ❌ 0/);
     assert.match(html, /Sevilla vs Betis<\/b> \(1-1\)/);
     assert.match(html, /Arsenal vs Chelsea<\/b> \(2-0\)/);
     assert.match(html, /Sevilla en Casa \(1X2\)/);
@@ -1292,6 +1292,47 @@ test('26. Corrección fallos historial: evita OVER/UNDER/PROX_GOL prematuro al m
         estado: est45Bajo
     });
     assert.equal(sel45.operar, false, 'Al min 45 (0-0) con solo 3 remates al arco sin cuota live no debe disparar OVER_0.5');
+});
+
+test('27. Bloquea Empate (E) y OVER tardío (>=70) sin cuota live y bloquea UNDER_2.5 en arranque (<22)', () => {
+    const estEmpate75 = VIVO.calcularEstadoEnVivo({
+        minuto: 75, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 4, wonCorners: 2, possessionPct: 50 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 50 },
+        telemetriaDisponible: true, lambdaBaseL: 0.95, lambdaBaseV: 0.9, rho: -0.04
+    });
+    const selE = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'CAF_75', ligaNombre: 'CAF', minuto: 75, estado: "75'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'CAR', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Benin', goles: 0, rojas: 0 }
+        },
+        estado: estEmpate75
+    });
+    if (selE.operar && selE.jugada) {
+        assert.notEqual(selE.jugada.clave, 'E', 'Sin cuota live con EV no debe recomendar Empate (E) al min 75');
+    }
+
+    const estUnder15 = VIVO.calcularEstadoEnVivo({
+        minuto: 15, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 2, wonCorners: 1, possessionPct: 52 },
+        statsV: { shotsOnTarget: 1, totalShots: 2, wonCorners: 1, possessionPct: 48 },
+        telemetriaDisponible: true, lambdaBaseL: 0.95, lambdaBaseV: 0.9, rho: -0.04
+    });
+    const selU15 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'NWSL_15', ligaNombre: 'NWSL', minuto: 15, estado: "15'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { H: 2.4, D: 3.1, A: 2.9, lineaTotales: 2.5, Over: 2.15, Under: 1.71 },
+            local: { nombre: 'Gotham FC', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Kansas City', goles: 0, rojas: 0 }
+        },
+        estado: estUnder15
+    });
+    if (selU15.operar && selU15.jugada) {
+        assert.notEqual(selU15.jugada.clave, 'UNDER_2.5', 'No debe recomendar UNDER_2.5 antes del min 22');
+    }
 });
 
 

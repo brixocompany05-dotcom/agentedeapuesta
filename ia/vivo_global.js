@@ -1071,7 +1071,6 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             }
             if ((min >= 15 || sotTotalTemprano >= 3) && Number(refC.lineaTotales) === 2.5) {
                 if (p.over25 >= 0.56) agregarTemprano({ clave: 'OVER_2.5', tipo: 'TOTALES', mercado: 'Más de 2.5 Goles', jugadaLimpia: 'Más de 2.5 Goles', explicacion: 'Aciertas si el partido termina con 3 o más goles totales.' }, p.over25, Number(refC.Over));
-                if (p.under25 >= 0.58) agregarTemprano({ clave: 'UNDER_2.5', tipo: 'TOTALES', mercado: 'Menos de 2.5 Goles', jugadaLimpia: 'Menos de 2.5 Goles', explicacion: 'Aciertas si el partido termina con 2 goles o menos en total.' }, p.under25, Number(refC.Under));
             }
             if ((min >= 15 || sotTotalTemprano >= 3) && Number(refC.lineaTotales) === lineaTemprana) {
                 if (p.alMenosUnGolMas >= 0.72) agregarTemprano({ clave: `OVER_${lineaTemprana}`, tipo: 'TOTALES', mercado: `Más de ${lineaTemprana} Goles`, jugadaLimpia: `Más de ${lineaTemprana} Goles (al menos 1 gol más)`, explicacion: `Aciertas si cae al menos un gol más (total > ${lineaTemprana}).` }, p.alMenosUnGolMas, Number(refC.Over));
@@ -1187,13 +1186,13 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         });
     }
 
-    // 2. EMPATE DIRECTO (cuando el partido va igualado y el modelo proyecta empate sólido o cuota con valor)
+    // 2. EMPATE DIRECTO (solo cuando hay cuota live con EV positivo real y control de llegadas)
     const ritmoBajo = (estado.sotL + estado.sotV) <= 5 && (estado.xgVivoL + estado.xgVivoV) <= Math.max((min / 90) * 1.9, 0.85);
     const diferenciaGoles = Math.abs(gL - gV);
     const sotTotal = estado.sotL + estado.sotV;
     const cuotaEmpateLive = (cLive?.D > 1.35) ? cLive.D : null;
     const empateConEV = cuotaEmpateLive && p.E >= 0.44 && (p.E * cuotaEmpateLive - 1) >= 0.03 && sotTotal <= 6;
-    if (gL === gV && min >= 62 && min <= 90 && ((p.E >= 0.54 && ritmoBajo && sotTotal <= 5) || empateConEV)) {
+    if (gL === gV && min >= 62 && min <= 90 && empateConEV) {
         candidatos.push({
             clave: 'E',
             tipo: '1X2',
@@ -1223,7 +1222,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const umbralGol = min <= 72 ? 0.65 : (overLiveExactoOk ? (min >= 80 ? 0.24 : 0.34) : 0.44);
     const sinMuroBloqueante = !(estado.muroDefensivoContraL || estado.muroDefensivoContraV) || sotTotal >= 5;
 
-    if (!partidoTrabado && !ambosMuros && sinMuroBloqueante && min <= 90 && (presionAlta || (overLiveExactoOk && sotTotal >= 3)) && p.alMenosUnGolMas >= umbralGol) {
+    const tardioConRespaldo = min < 70 || overLiveExactoOk || (sotTotal >= 6 && deltaSotReciente >= 2);
+    if (!partidoTrabado && !ambosMuros && sinMuroBloqueante && tardioConRespaldo && min <= 90 && (presionAlta || (overLiveExactoOk && sotTotal >= 3)) && p.alMenosUnGolMas >= umbralGol) {
         const dominadorClaroL = min >= 25 && gL <= gV && !vetadoL && !estado.muroDefensivoContraL && estado.sotL >= estado.sotV + 4 && estado.xgVivoL >= estado.xgVivoV * 2.0 && p.proxGolL >= 0.54;
         const dominadorClaroV = min >= 25 && gV <= gL && !vetadoV && !estado.muroDefensivoContraV && estado.sotV >= estado.sotL + 4 && estado.xgVivoV >= estado.xgVivoL * 2.0 && p.proxGolV >= 0.54;
 
