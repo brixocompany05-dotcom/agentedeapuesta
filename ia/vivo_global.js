@@ -2240,7 +2240,7 @@ async function resolverConsultaEnVivo(textoUsuario) {
     }
 
     if (pideRadarDirecto) {
-        const radar = radarOverride || await escanearRadarEnVivo(16);
+        const radar = await escanearRadarEnVivo(16);
         if (radar.oportunidades[0]?.info) {
             ultimoContextoVivo.partidoNombre = `${radar.oportunidades[0].info.local.nombre} vs ${radar.oportunidades[0].info.visitante.nombre}`;
             ultimoContextoVivo.partidoId = radar.oportunidades[0].info.partidoId;
