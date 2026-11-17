@@ -273,7 +273,10 @@ async function escucharMensajesTelegram() {
                     respuesta = `⚡ Comandos disponibles:\n• <b>/radar</b> — Mejores jugadas EN VIVO\n• <b>/historial</b> — Aciertos y fallos de pronósticos\n• <b>/aprendizaje</b> — Qué ha aprendido el motor`;
                 } else {
                     try {
-                        respuesta = await responderEnVivo(textoOriginal);
+                        respuesta = await Promise.race([
+                            responderEnVivo(textoOriginal),
+                            new Promise((_, rej) => setTimeout(() => rej(new Error('Tiempo de espera agotado consultando datos en vivo')), 25000))
+                        ]);
                         registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
                     } catch (e) {
                         respuesta = `⛔ No se pudo analizar en vivo: ${e.message}`;

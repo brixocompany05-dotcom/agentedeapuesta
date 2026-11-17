@@ -1335,6 +1335,27 @@ test('27. Bloquea Empate (E) y OVER tardío (>=70) sin cuota live y bloquea UNDE
     }
 });
 
+test('28. Medición real de riesgo (BAJO/MEDIO/ALTO) y sugerencia de si arriesgar en formatearAnalisisEnVivo', () => {
+    const estNoOp = VIVO.calcularEstadoEnVivo({
+        minuto: 25, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 5, wonCorners: 2, possessionPct: 55 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 45 },
+        telemetriaDisponible: true, lambdaBaseL: 1.5, lambdaBaseV: 1.2, rho: -0.04
+    });
+    const infoNoOp = {
+        partidoId: 'RISK_25', ligaNombre: 'Serie A', minuto: 25, estado: "25'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+        local: { nombre: 'Roma', goles: 0, rojas: 0 },
+        visitante: { nombre: 'Lazio', goles: 0, rojas: 0 }
+    };
+    const selNoOp = VIVO.seleccionarJugadaEnVivo({ info: infoNoOp, estado: estNoOp });
+    const htmlNoOp = VIVO.formatearAnalisisEnVivo({ info: infoNoOp, estado: estNoOp, seleccion: selNoOp });
+    assert.match(htmlNoOp, /Riesgo \((BAJO|MEDIO|ALTO)\):/);
+    assert.match(htmlNoOp, /Sugerencia:/);
+    assert.equal(htmlNoOp.includes('%'), false);
+    assert.equal(/@\d/.test(htmlNoOp), false);
+});
+
 
 
 

@@ -1845,9 +1845,94 @@ function describirTendenciaModelo(analisis) {
     return `Final (FT): ${escenario1X2} y ${escenarioGol}${marcador}.${bloqueHT}`;
 }
 
+function evaluarRiesgoYSugerencia(analisis) {
+    const { info, estado, formaL, formaV, seleccion } = analisis || {};
+    if (!info || !estado) return { nivel: 'ALTO', resumen: 'Sin lectura suficiente para medir riesgo.', sugerencia: 'No arriesgar a ciegas.' };
+
+    const min = estado.minuto || 0;
+    const p = estado.probs || {};
+    const sotTotal = (estado.sotL || 0) + (estado.sotV || 0);
+    const shotsTotal = (estado.shotsL || 0) + (estado.shotsV || 0);
+    const loc = info.local?.nombre || 'Local';
+    const vis = info.visitante?.nombre || 'Visita';
+
+    let puntosRiesgo = 0;
+    const factores = [];
+
+    if (!info.telemetriaDisponible && min >= 10) {
+        return {
+            nivel: 'ALTO',
+            resumen: 'ESPN no entrega estadísticas en vivo (tiros, despejes ni córners).',
+            sugerencia: 'No arriesgar: sin datos reales de cancha es apostar a ciegas.'
+        };
+    }
+    if (min < 15) {
+        puntosRiesgo += 2;
+        factores.push(`minuto temprano (${min}') con muestra corta`);
+    } else if (min >= 78) {
+        puntosRiesgo += 2;
+        factores.push(`tramo final (${min}') con poco margen de tiempo`);
+    }
+    if (estado.rojasL !== estado.rojasV) {
+        puntosRiesgo += 1;
+        factores.push('expulsión en cancha altera el guion');
+    }
+    if (estado.muroDefensivoContraL || estado.muroDefensivoContraV) {
+        puntosRiesgo += 2;
+        factores.push('muro defensivo rival (muchos despejes y tiros bloqueados)');
+    }
+    if (estado.posesionEsterilL || estado.posesionEsterilV) {
+        puntosRiesgo += 1;
+        factores.push('posesión estéril sin profundidad');
+    }
+    if (seleccion?.operar && seleccion?.jugada) {
+        const j = seleccion.jugada;
+        if (Number.isFinite(Number(j.ev)) && Number(j.ev) >= 0.06) puntosRiesgo -= 1;
+        if (!j.cuotaMercado) {
+            puntosRiesgo += 1;
+            factores.push('sin cuota live exacta publicada para esa línea');
+        }
+    } else {
+        puntosRiesgo += 1;
+        if (sotTotal <= 2) factores.push('muy pocas llegadas claras al arco');
+    }
+
+    const nivel = puntosRiesgo <= 1 ? 'BAJO' : (puntosRiesgo <= 3 ? 'MEDIO' : 'ALTO');
+    const motivoRiesgo = factores.length ? factores.slice(0, 2).join('; ') : 'ritmo estable y respaldo previo + cancha coherentes';
+
+    if (seleccion?.operar && seleccion?.jugada) {
+        const sug = nivel === 'BAJO'
+            ? `Sí conviene entrar en ${seleccion.jugada.jugadaLimpia} (respaldo sólido entre estudio previo y cancha).`
+            : (nivel === 'MEDIO'
+                ? `Se puede operar con prudencia en ${seleccion.jugada.jugadaLimpia}${seleccion.alternativa ? `, o cubrirte con ${seleccion.alternativa.jugadaLimpia}` : ''}.`
+                : `Entrada especulativa: solo para arriesgar suave en ${seleccion.jugada.jugadaLimpia}.`);
+        return { nivel, resumen: `Riesgo ${nivel} (${motivoRiesgo}).`, sugerencia: sug };
+    }
+
+    // No opera de forma segura: medir si vale la pena arriesgar o pasar
+    const lineaInm = (estado.golesActuales || 0) + 0.5;
+    let sugNoOp = 'Mejor no arriesgar ahora: no hay ventaja clara frente al riesgo.';
+    if (min < 45 && estado.ht) {
+        if (estado.ht.pGolAntesDescanso >= 0.52 && !(estado.muroDefensivoContraL && estado.muroDefensivoContraV) && shotsTotal >= 4) {
+            sugNoOp = `Si quieres arriesgar en 1T: hay llegada (HT esperado ${estado.ht.marcadorHT}), busca Más de ${lineaInm} Goles (1T) solo si sube la presión.`;
+        } else if (estado.ht.pE >= 0.62 && info.local.goles === info.visitante.goles && sotTotal <= 3) {
+            sugNoOp = `Si buscas arriesgar en 1T: duelo cerrado (${sotTotal} al arco), inclinado a Empate 1.er Tiempo (HT ${estado.ht.marcadorHT}).`;
+        } else {
+            sugNoOp = `No arriesgar en 1T todavía (${motivoRiesgo}); espera al minuto 25-30 o al segundo tiempo.`;
+        }
+    } else if (p.alMenosUnGolMas >= 0.60 && !(estado.muroDefensivoContraL && estado.muroDefensivoContraV)) {
+        const lado = p.proxGolL >= p.proxGolV * 1.3 ? loc : (p.proxGolV >= p.proxGolL * 1.3 ? vis : 'cualquiera de los dos');
+        sugNoOp = `Si asumes riesgo moderado: el modelo ve gol probable (inclinado a ${lado}), opción especulativa Más de ${lineaInm} Goles.`;
+    } else if ((formaL?.pj >= 3 || formaV?.pj >= 3) && min < 22) {
+        sugNoOp = `Partido recién arrancado: espera 10-15 minutos para confirmar si el ritmo de tiros acompaña al estudio previo.`;
+    }
+
+    return { nivel, resumen: `Riesgo ${nivel} (${motivoRiesgo}).`, sugerencia: sugNoOp };
+}
+
 /**
  * Formato limpio para el usuario: SIN porcentajes ni @cuota, pero mostrando el estudio
- * previo real (últimos partidos/tabla), proyección 1T+FT, jugada y cuota real.
+ * previo real (últimos partidos/tabla), proyección 1T+FT, riesgo, jugada y cuota real.
  */
 function formatearAnalisisEnVivo(analisis) {
     const { info, estado, formaL, formaV, seleccion } = analisis;
@@ -1866,10 +1951,12 @@ function formatearAnalisisEnVivo(analisis) {
     const bloquePrevio = partesPrevio.length ? `\n📚 <b>Estudio previo:</b> ${partesPrevio.join(' · ')}` : '';
     const tendencia = describirTendenciaModelo(analisis);
     const lineaTendencia = tendencia ? `\n🧭 <b>Proyección:</b> ${tendencia}` : '';
+    const riesgo = evaluarRiesgoYSugerencia(analisis);
+    const bloqueRiesgo = `\n⚖️ <b>Riesgo (${riesgo.nivel}):</b> ${riesgo.resumen}\n🎲 <b>Sugerencia:</b> ${riesgo.sugerencia}`;
 
     if (!seleccion.operar) {
         const motivos = seleccion.motivos.map(m => `• ${m}`).join('\n');
-        return `${encabezado}${bloquePrevio}${lineaTendencia}\n\n` +
+        return `${encabezado}${bloquePrevio}${lineaTendencia}${bloqueRiesgo}\n\n` +
             `⏸️ <b>DECISIÓN: ${seleccion.decision}</b>\n\n` +
             `🔎 <b>LECTURA EN VIVO:</b>\n${motivos}\n\n` +
             `💡 <i>Escribe /radar si quieres buscar jugadas activas con ventaja ahora mismo.</i>`;
@@ -1882,7 +1969,7 @@ function formatearAnalisisEnVivo(analisis) {
         : '';
     const motivos = seleccion.motivos.map(m => `• ${m}`).join('\n');
 
-    return `${encabezado}${bloquePrevio}${lineaTendencia}\n\n` +
+    return `${encabezado}${bloquePrevio}${lineaTendencia}${bloqueRiesgo}\n\n` +
         `🎯 <b>JUGADA PARA APOSTAR: ${j.jugadaLimpia}${cuotaTxt}</b>` +
         `${alt}\n` +
         `💡 <b>Cómo se cobra:</b> ${j.explicacion}\n\n` +
@@ -1985,6 +2072,8 @@ function esPreguntaConversacionalSinEquipo(textoNorm) {
     return palabras.length >= 4;
 }
 
+const ultimoContextoVivo = { partidoNombre: null, partidoId: null, actualizadoMs: 0 };
+
 /**
  * Punto de entrada unificado para CLI y Telegram (solo partidos EN VIVO).
  */
@@ -2010,33 +2099,45 @@ async function resolverConsultaEnVivo(textoUsuario) {
 
     if (pideRadarDirecto) {
         const radar = await escanearRadarEnVivo(16);
+        if (radar.oportunidades[0]?.info) {
+            ultimoContextoVivo.partidoNombre = `${radar.oportunidades[0].info.local.nombre} vs ${radar.oportunidades[0].info.visitante.nombre}`;
+            ultimoContextoVivo.partidoId = radar.oportunidades[0].info.partidoId;
+            ultimoContextoVivo.actualizadoMs = Date.now();
+        }
         return { tipo: 'radar', texto: radar.texto, analisis: radar.oportunidades[0] || null };
     }
 
     const busq = await buscarPartidoEnVivoGlobal(t);
     if (!busq.encontrado) {
-        const pideLectura1T = !tieneCruceExplicito && /\b(primer\s*tiempo|primera\s*mitad|1t\b|antes del descanso|otro gol)\b/.test(n);
+        const pideLectura1T = !tieneCruceExplicito && /\b(primer\s*tiempo|primera\s*mitad|1t\b|antes del descanso|otro gol|arriesgar|riesgo)\b/.test(n);
         if (pideLectura1T) {
             const vivos = await obtenerPartidosGlobal({ soloEnVivo: true }).catch(() => []);
-            const en1T = vivos.filter(p => parsearMinuto(p.estado).minuto < 45 && !esLigaUniversitaria(p.ligaId, p.ligaNombre)).slice(0, 5);
-            const objetivos = en1T.length ? en1T : vivos.slice(0, 4);
+            const tieneCtxReciente = ultimoContextoVivo.partidoId && (Date.now() - ultimoContextoVivo.actualizadoMs) < 30 * 60 * 1000;
+            const matchCtx = tieneCtxReciente ? vivos.find(p => String(p.partidoId) === String(ultimoContextoVivo.partidoId)) : null;
+            const en1T = vivos.filter(p => parsearMinuto(p.estado).minuto < 45 && !esLigaUniversitaria(p.ligaId, p.ligaNombre)).slice(0, 4);
+            const objetivos = matchCtx ? [matchCtx] : (en1T.length ? en1T : vivos.slice(0, 4));
             if (objetivos.length) {
-                const analisis1T = (await Promise.all(
-                    objetivos.map(p => analizarPartidoEnVivo(p, { guardarSnapshot: false }).catch(() => null))
-                )).filter(Boolean);
+                const analisis1T = await Promise.race([
+                    Promise.all(objetivos.map(p => analizarPartidoEnVivo(p, { guardarSnapshot: false }).catch(() => null))).then(r => r.filter(Boolean)),
+                    new Promise(resolve => setTimeout(() => resolve([]), 12000))
+                ]);
                 if (analisis1T.length) {
+                    if (analisis1T.length === 1) {
+                        return { tipo: 'lectura_1t', texto: formatearAnalisisEnVivo(analisis1T[0]), analisis: analisis1T[0] };
+                    }
                     const lineas = analisis1T.map(a => {
                         const { info, estado, seleccion } = a;
                         const h = estado.ht;
+                        const riesgo = evaluarRiesgoYSugerencia(a);
                         const lecturaHT = h
                             ? `${h.pGolAntesDescanso >= 0.56 ? 'alta opción de otro gol antes del descanso' : (h.pGolAntesDescanso <= 0.36 ? 'baja opción de otro gol en 1T' : 'opción moderada de gol en 1T')} · HT esperado ${h.marcadorHT}`
                             : `${estado.probs?.alMenosUnGolMas >= 0.62 ? 'alta opción de otro gol en lo que queda' : 'ritmo cerrado de gol adicional'}`;
-                        const jugadaTxt = seleccion?.operar && seleccion?.jugada ? ` | 🎯 ${seleccion.jugada.jugadaLimpia}` : '';
-                        return `• <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"}) — ${lecturaHT} (al arco ${estado.sotL}-${estado.sotV})${jugadaTxt}`;
+                        const jugadaTxt = seleccion?.operar && seleccion?.jugada ? `🎯 ${seleccion.jugada.jugadaLimpia}` : `🎲 ${riesgo.sugerencia}`;
+                        return `• <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n  ⏱️ ${lecturaHT} (al arco ${estado.sotL}-${estado.sotV} · tiros ${estado.shotsL}-${estado.shotsV})\n  ⚖️ Riesgo ${riesgo.nivel} · ${jugadaTxt}`;
                     });
                     return {
                         tipo: 'lectura_1t',
-                        texto: `⏱️ <b>Lectura de goles / 1.er Tiempo en los partidos en juego:</b>\n\n${lineas.join('\n')}\n\n👉 <i>Si quieres ver uno a fondo, dime el nombre del equipo.</i>`,
+                        texto: `⏱️ <b>Lectura de goles / 1.er Tiempo y Riesgo (${analisis1T.length} en juego):</b>\n\n${lineas.join('\n\n')}\n\n👉 <i>Dime el nombre de uno para ver su estudio previo completo.</i>`,
                         analisis: analisis1T[0]
                     };
                 }
@@ -2061,9 +2162,15 @@ async function resolverConsultaEnVivo(textoUsuario) {
     }
 
     const analisis = await analizarPartidoEnVivo(busq.partido, { guardarSnapshot: true });
+    ultimoContextoVivo.partidoNombre = `${analisis.info.local.nombre} vs ${analisis.info.visitante.nombre}`;
+    ultimoContextoVivo.partidoId = analisis.info.partidoId;
+    ultimoContextoVivo.actualizadoMs = Date.now();
     const textoBase = formatearAnalisisEnVivo(analisis);
     const textoFinal = CONOCIMIENTO
-        ? await CONOCIMIENTO.redactarConVocabularioInteligente(analisis, textoBase)
+        ? await Promise.race([
+            CONOCIMIENTO.redactarConVocabularioInteligente(analisis, textoBase),
+            new Promise(resolve => setTimeout(() => resolve(textoBase), 8000))
+        ])
         : textoBase;
 
     return {
