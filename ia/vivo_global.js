@@ -2056,6 +2056,133 @@ async function escanearRadarEnVivo(maxCandidatos = 16) {
     return { totalEnVivo: vivos.length, oportunidades, texto: msg };
 }
 
+function inferirProbMercadoUsuario(textoSeg, estado) {
+    const n = norm(textoSeg);
+    const p = estado?.probs;
+    if (!p) return null;
+    if (/\b(1x|local o empate)\b/.test(n)) return { etiqueta: 'Doble Oportunidad 1X', prob: p['1X'] };
+    if (/\b(x2|visita o empate|visitante o empate)\b/.test(n)) return { etiqueta: 'Doble Oportunidad X2', prob: p.X2 };
+    if (/\b(dnb|sin empate)\b/.test(n)) {
+        const esVis = /\b(visita|visitante|2)\b/.test(n);
+        return { etiqueta: esVis ? 'Visita (DNB)' : 'Local (DNB)', prob: esVis ? p.dnbV : p.dnbL };
+    }
+    const mOver = n.match(/\b(?:over|mas de)\s*(\d+(?:\.\d+)?)\b/);
+    if (mOver) {
+        const l = Number(mOver[1]);
+        const gAct = Number(estado.golesActuales) || 0;
+        if (Math.abs(l - (gAct + 0.5)) < 0.05) return { etiqueta: `Más de ${l} Goles`, prob: p.alMenosUnGolMas };
+        if (Math.abs(l - 2.5) < 0.05) return { etiqueta: 'Más de 2.5 Goles', prob: p.over25 };
+        if (Math.abs(l - 3.5) < 0.05) return { etiqueta: 'Más de 3.5 Goles', prob: p.over35 };
+    }
+    const mUnder = n.match(/\b(?:under|menos de)\s*(\d+(?:\.\d+)?)\b/);
+    if (mUnder) {
+        const l = Number(mUnder[1]);
+        const gAct = Number(estado.golesActuales) || 0;
+        if (Math.abs(l - (gAct + 0.5)) < 0.05) return { etiqueta: `Menos de ${l} Goles`, prob: p.sinMasGoles };
+        if (Math.abs(l - 2.5) < 0.05) return { etiqueta: 'Menos de 2.5 Goles', prob: p.under25 };
+        if (Math.abs(l - 3.5) < 0.05) return { etiqueta: 'Menos de 3.5 Goles', prob: p.under35 };
+    }
+    if (/\bempate\b/.test(n)) return { etiqueta: 'Empate (1X2)', prob: p.E };
+    return null;
+}
+
+async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null } = {}) {
+    const t = String(textoUsuario || '').trim();
+    const tieneCuotasUsuario = /(\d+\.\d{1,2})/.test(t) && /[,;\n]|\b(a|cuota)\b/i.test(t);
+
+    if (tieneCuotasUsuario) {
+        const segmentos = t.replace(/^\/?ticket[:\s-]*/i, '').split(/[,;\n]+/).map(s => s.trim()).filter(Boolean);
+        const patasEvaluadas = [];
+        for (const seg of segmentos.slice(0, 5)) {
+            const mCuota = seg.match(/(?:cuota|a)?\s*(\d+\.\d{1,2})\s*$/i) || seg.match(/(\d+\.\d{1,2})/);
+            if (!mCuota) continue;
+            const cuota = Number(mCuota[1]);
+            const busq = await buscarPartidoEnVivoGlobal(seg).catch(() => ({ encontrado: false }));
+            if (!busq.encontrado || !busq.esEnVivo) {
+                patasEvaluadas.push({ texto: seg, ok: false, motivo: 'no encontrado en vivo ahora en ESPN' });
+                continue;
+            }
+            const analisis = await analizarPartidoEnVivo(busq.partido, { guardarSnapshot: false }).catch(() => null);
+            if (!analisis) continue;
+            const inf = inferirProbMercadoUsuario(seg, analisis.estado);
+            const prob = inf ? inf.prob : (analisis.seleccion?.jugada ? (analisis.estado.probs[analisis.seleccion.jugada.clave] || analisis.estado.probs.alMenosUnGolMas) : null);
+            const etiqueta = inf ? inf.etiqueta : (analisis.seleccion?.jugada?.jugadaLimpia || 'Jugada sugerida');
+            if (!Number.isFinite(prob) || !(cuota >= 1.25)) {
+                patasEvaluadas.push({ texto: `${analisis.info.local.nombre} vs ${analisis.info.visitante.nombre}`, ok: false, motivo: 'cuota demasiado baja (<1.25)' });
+                continue;
+            }
+            const ev = +(prob * cuota - 1).toFixed(4);
+            const riesgo = evaluarRiesgoYSugerencia(analisis);
+            patasEvaluadas.push({
+                ok: ev >= 0.02,
+                partido: `${analisis.info.local.nombre} ${analisis.info.local.goles}-${analisis.info.visitante.goles} ${analisis.info.visitante.nombre} (${analisis.info.estado || analisis.info.minuto + "'"})`,
+                jugada: etiqueta,
+                cuota,
+                ev,
+                riesgo: riesgo.nivel,
+                motivo: ev >= 0.02 ? 'tiene valor matemático positivo' : 'cuota por debajo del valor real (EV negativo)'
+            });
+        }
+        const aprobadas = patasEvaluadas.filter(p => p.ok);
+        if (!aprobadas.length) {
+            const det = patasEvaluadas.map(p => `• ${p.partido || p.texto}: ❌ ${p.motivo}`).join('\n');
+            return {
+                tipo: 'ticket',
+                texto: `🎟️ <b>REVISIÓN DE TICKET (Apuesta Total)</b>\n\n⛔ Ninguna selección pasó el filtro de rentabilidad:\n${det || '• No pude identificar partidos en vivo con ese texto.'}\n\n💡 <i>Prueba con cuotas más altas o usa <b>/ticket</b> para armar uno automático con los partidos en vivo.</i>`,
+                analisis: null
+            };
+        }
+        const cuotaTotal = aprobadas.reduce((acc, p) => acc * p.cuota, 1);
+        const pago10 = (10 * cuotaTotal).toFixed(2);
+        const lineas = aprobadas.map((p, i) => `${i + 1}. ✅ <b>${p.partido}</b>\n   🎯 ${p.jugada} · Cuota ${p.cuota.toFixed(2)} · Riesgo ${p.riesgo}`);
+        const desc = patasEvaluadas.filter(p => !p.ok).map(p => `• ❌ ${p.partido || p.texto} (${p.motivo})`).join('\n');
+        return {
+            tipo: 'ticket',
+            texto: `🎟️ <b>TICKET ARMADO (${aprobadas.length} jugada${aprobadas.length > 1 ? 's' : ''})</b>\n\n${lineas.join('\n')}` +
+                (desc ? `\n\n🚫 <b>Descartadas:</b>\n${desc}` : '') +
+                `\n\n💰 <b>Cuota total:</b> ${cuotaTotal.toFixed(2)} (por cada S/ 10 cobras S/ ${pago10})`,
+            analisis: null
+        };
+    }
+
+    const radar = radarOverride || await escanearRadarEnVivo(16);
+    const ops = radar.oportunidades || [];
+    if (!ops.length) {
+        return {
+            tipo: 'ticket',
+            texto: `🎟️ <b>ARMADOR DE TICKET EN VIVO</b>\n\n⏸️ Ahora mismo no hay jugadas en vivo con ventaja clara para armar boleto rentable (${radar.totalEnVivo || 0} partidos en juego).\n💡 <i>Vuelve a probar en unos minutos o dime tus cuotas de Apuesta Total (ej: "ticket: Equipo A over 2.5 cuota 1.70").</i>`,
+            analisis: null
+        };
+    }
+
+    const conCuota = ops.filter(op => Number.isFinite(Number(op.seleccion?.jugada?.cuotaMercado)));
+    const elegidas = (conCuota.length >= 2 ? conCuota : ops).slice(0, 3);
+    let cuotaComb = 1;
+    let todasConCuota = true;
+    const lineas = elegidas.map((op, i) => {
+        const { info, seleccion } = op;
+        const j = seleccion.jugada;
+        const c = Number(j.cuotaMercado);
+        const riesgo = evaluarRiesgoYSugerencia(op);
+        if (Number.isFinite(c) && c > 1.01) {
+            cuotaComb *= c;
+            return `${i + 1}. <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n   🎯 ${j.jugadaLimpia} · Cuota ${c.toFixed(2)} · Riesgo ${riesgo.nivel}`;
+        }
+        todasConCuota = false;
+        return `${i + 1}. <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n   🎯 ${j.jugadaLimpia} · Sin cuota live en ESPN (revisa en Apuesta Total) · Riesgo ${riesgo.nivel}`;
+    });
+
+    const resumenPago = todasConCuota
+        ? `\n\n💰 <b>Cuota combinada:</b> ${cuotaComb.toFixed(2)} (por cada S/ 10 cobras S/ ${(10 * cuotaComb).toFixed(2)})`
+        : `\n\n💡 <i>Algunas ligas no publican su cuota exacta en ESPN: revisa cuánto paga cada una en Apuesta Total y mándame "ticket: partido a X.XX" para validar si es rentable antes de apostar.</i>`;
+
+    return {
+        tipo: 'ticket',
+        texto: `🎟️ <b>TICKET SUGERIDO EN VIVO (${elegidas.length} jugada${elegidas.length > 1 ? 's' : ''})</b>\n\n${lineas.join('\n')}${resumenPago}`,
+        analisis: elegidas[0] || null
+    };
+}
+
 async function formatearListaEnVivo() {
     const vivos = await obtenerPartidosGlobal({ soloEnVivo: true });
     if (!vivos.length) {
@@ -2104,8 +2231,16 @@ async function resolverConsultaEnVivo(textoUsuario) {
     const pideRadarDirecto = /^\/radar\b/i.test(t) ||
         (!tieneCruceExplicito && !esPreguntaRazonamiento && /\b(radar|mejores jugadas|oportunidades en vivo|partidos para apostar|algo bueno|que ves bueno|que me recomiendas|que recomiendas|que apuesto|que jugar)\b/.test(n));
 
+    const pideTicket = /^\/ticket\b/i.test(t) ||
+        (!tieneCruceExplicito && /\b(arma|armar|haz|crea|dame)\b.*\b(ticket|boleto|combinada|parlay)\b/i.test(n)) ||
+        (/\bticket\b/i.test(n) && /\b(cuota|apuestatotal|apuesta total)\b|\d+\.\d{1,2}/.test(n));
+
+    if (pideTicket) {
+        return await armarTicketEnVivo(t);
+    }
+
     if (pideRadarDirecto) {
-        const radar = await escanearRadarEnVivo(16);
+        const radar = radarOverride || await escanearRadarEnVivo(16);
         if (radar.oportunidades[0]?.info) {
             ultimoContextoVivo.partidoNombre = `${radar.oportunidades[0].info.local.nombre} vs ${radar.oportunidades[0].info.visitante.nombre}`;
             ultimoContextoVivo.partidoId = radar.oportunidades[0].info.partidoId;
@@ -2207,5 +2342,7 @@ module.exports = {
     formatearListaEnVivo,
     esPreguntaConversacionalSinEquipo,
     esLigaUniversitaria,
+    inferirProbMercadoUsuario,
+    armarTicketEnVivo,
     resolverConsultaEnVivo
 };

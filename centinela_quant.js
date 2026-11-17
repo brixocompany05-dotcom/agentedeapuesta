@@ -269,8 +269,8 @@ async function escucharMensajesTelegram() {
                     } catch (e) {
                         respuesta = `⛔ No se pudo resolver el comando: ${e.message}`;
                     }
-                } else if (/^\//.test(textoOriginal) && !/^\/radar\b/i.test(textoOriginal)) {
-                    respuesta = `⚡ Comandos disponibles:\n• <b>/radar</b> — Mejores jugadas EN VIVO\n• <b>/historial</b> — Aciertos y fallos de pronósticos\n• <b>/aprendizaje</b> — Qué ha aprendido el motor`;
+                } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket)\b/i.test(textoOriginal)) {
+                    respuesta = `⚡ Comandos disponibles:\n• <b>/radar</b> — Mejores jugadas EN VIVO\n• <b>/ticket</b> — Armar ticket con cuotas y pagos\n• <b>/historial</b> — Aciertos y fallos de pronósticos\n• <b>/aprendizaje</b> — Qué ha aprendido el motor`;
                 } else {
                     try {
                         respuesta = await Promise.race([

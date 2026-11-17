@@ -1356,6 +1356,32 @@ test('28. Medición real de riesgo (BAJO/MEDIO/ALTO) y sugerencia de si arriesga
     assert.equal(/@\d/.test(htmlNoOp), false);
 });
 
+test('29. Armador de ticket (/ticket) evalúa cuotas, calcula combinada y pagos sin % ni @', async () => {
+    const res = await VIVO.armarTicketEnVivo('/ticket', {
+        radarOverride: {
+            totalEnVivo: 2,
+            oportunidades: [
+                {
+                    info: { partidoId: 'T1', estado: "38'", minuto: 38, telemetriaDisponible: true, local: { nombre: 'Arsenal', goles: 1 }, visitante: { nombre: 'Chelsea', goles: 1 } },
+                    estado: { minuto: 38, golesActuales: 2, sotL: 4, sotV: 3, probs: { alMenosUnGolMas: 0.8 } },
+                    seleccion: { operar: true, jugada: { clave: 'OVER_2.5', jugadaLimpia: 'Más de 2.5 Goles', cuotaMercado: 1.65, ev: 0.12 } }
+                },
+                {
+                    info: { partidoId: 'T2', estado: "55'", minuto: 55, telemetriaDisponible: true, local: { nombre: 'Inter', goles: 0 }, visitante: { nombre: 'Milan', goles: 0 } },
+                    estado: { minuto: 55, golesActuales: 0, sotL: 5, sotV: 1, probs: { L: 0.68 } },
+                    seleccion: { operar: true, jugada: { clave: 'L', jugadaLimpia: 'Gana Inter', cuotaMercado: 1.80, ev: 0.14 } }
+                }
+            ]
+        }
+    });
+    assert.equal(res.tipo, 'ticket');
+    assert.match(res.texto, /TICKET SUGERIDO EN VIVO/);
+    assert.match(res.texto, /Cuota combinada:\<\/b> 2\.97/);
+    assert.match(res.texto, /S\/ 29\.70/);
+    assert.equal(res.texto.includes('%'), false);
+    assert.equal(/@\d/.test(res.texto), false);
+});
+
 
 
 
