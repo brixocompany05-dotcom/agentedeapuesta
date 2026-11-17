@@ -1827,7 +1827,13 @@ function describirTendenciaModelo(analisis) {
         escenarioGol = 'opción dividida de gol adicional';
     }
 
-    const marcador = estado.marcadorMasProbable ? ` · marcador final proyectado ${estado.marcadorMasProbable}` : '';
+    let marcadorProy = estado.marcadorMasProbable;
+    if (p.alMenosUnGolMas >= 0.62 && marcadorProy === `${info.local?.goles ?? 0}-${info.visitante?.goles ?? 0}`) {
+        const gL = Number(info.local?.goles) || 0;
+        const gV = Number(info.visitante?.goles) || 0;
+        marcadorProy = p.proxGolL >= p.proxGolV ? `${gL + 1}-${gV}` : `${gL}-${gV + 1}`;
+    }
+    const marcador = marcadorProy ? ` · marcador final proyectado ${marcadorProy}` : '';
     let bloqueHT = '';
     if (estado.ht) {
         const h = estado.ht;
@@ -1898,15 +1904,16 @@ function evaluarRiesgoYSugerencia(analisis) {
     }
 
     const nivel = puntosRiesgo <= 1 ? 'BAJO' : (puntosRiesgo <= 3 ? 'MEDIO' : 'ALTO');
+    const nivelReal = (seleccion?.operar && seleccion?.jugada && !seleccion.jugada.cuotaMercado && nivel === 'BAJO') ? 'MEDIO' : nivel;
     const motivoRiesgo = factores.length ? factores.slice(0, 2).join('; ') : 'ritmo estable y respaldo previo + cancha coherentes';
 
     if (seleccion?.operar && seleccion?.jugada) {
-        const sug = nivel === 'BAJO'
-            ? `Sí conviene entrar en ${seleccion.jugada.jugadaLimpia} (respaldo sólido entre estudio previo y cancha).`
-            : (nivel === 'MEDIO'
+        const sug = nivelReal === 'BAJO'
+            ? `Sí conviene entrar en ${seleccion.jugada.jugadaLimpia} (respaldo sólido entre estudio previo, cancha y cuota).`
+            : (nivelReal === 'MEDIO'
                 ? `Se puede operar con prudencia en ${seleccion.jugada.jugadaLimpia}${seleccion.alternativa ? `, o cubrirte con ${seleccion.alternativa.jugadaLimpia}` : ''}.`
                 : `Entrada especulativa: solo para arriesgar suave en ${seleccion.jugada.jugadaLimpia}.`);
-        return { nivel, resumen: `Riesgo ${nivel} (${motivoRiesgo}).`, sugerencia: sug };
+        return { nivel: nivelReal, resumen: `Riesgo ${nivelReal} (${motivoRiesgo}).`, sugerencia: sug };
     }
 
     // No opera de forma segura: medir si vale la pena arriesgar o pasar
