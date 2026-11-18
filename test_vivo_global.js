@@ -1567,6 +1567,55 @@ test('32. Pronóstico pre-partido real (/hoy y previa): quién gana FT, ambos ma
     assert.match(rStart, /\/radar/);
 });
 
+test('33. Coherencia FT vs marcador y respaldo por estudio previo en copas sin cuotas/telemetría ESPN (Levante vs Eibar)', () => {
+    const formaL = { pj: 2, gfMedio: 4.32, gcMedio: 1.0 };
+    const formaV = { pj: 10, gfMedio: 1.07, gcMedio: 1.62 };
+    const base = VIVO.estimarFuerzaBase({
+        ligaId: 'esp.copa_de_la_reina',
+        local: 'Levante',
+        visita: 'Eibar',
+        formaL,
+        formaV,
+        cuotas: null
+    });
+
+    for (const min of [10, 17]) {
+        const estado = VIVO.calcularEstadoEnVivo({
+            minuto: min,
+            golesLocal: 0,
+            golesVisita: 0,
+            telemetriaDisponible: false,
+            lambdaBaseL: base.lambdaBaseL,
+            lambdaBaseV: base.lambdaBaseV,
+            rho: base.rho,
+            formaL,
+            formaV
+        });
+        const info = {
+            partidoId: `LEV_${min}`,
+            ligaId: 'esp.copa_de_la_reina',
+            ligaNombre: 'Spanish Copa de la Reina',
+            minuto: min,
+            estado: `${min}'`,
+            esEnVivo: true,
+            esFinal: false,
+            telemetriaDisponible: false,
+            local: { nombre: 'Levante', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Eibar', goles: 0, rojas: 0 },
+            cuotas: null
+        };
+        const sel = VIVO.seleccionarJugadaEnVivo({ info, estado, formaL, formaV });
+        assert.equal(sel.operar, true, `En min ${min} con ventaja previa clara de Levante no debe cerrarse sin pronóstico`);
+        assert.ok(sel.jugada?.cuotaMinima >= 1.35);
+
+        const html = VIVO.formatearAnalisisEnVivo({ info, estado, formaL, formaV, seleccion: sel });
+        assert.equal(/triunfo de Levante.*marcador final proyectado 1-1/i.test(html), false, 'No debe contradecir triunfo con marcador 1-1');
+        assert.equal(/No arriesgar en 1T todav/i.test(html), false, 'No debe contradecir proyección 1T con No arriesgar en 1T');
+        assert.equal(html.includes('%'), false);
+        assert.equal(/@\d/.test(html), false);
+    }
+});
+
 
 
 

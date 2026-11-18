@@ -1043,6 +1043,100 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     }
 
     if (!info.telemetriaDisponible && min >= 10) {
+        const hayEstudioPrevioFuerte = ((formaL?.pj || 0) + (formaV?.pj || 0)) >= 6 &&
+            min <= 70 && Math.abs(gL - gV) <= 1 &&
+            (Math.abs(p.L - p.V) >= 0.22 || p.alMenosUnGolMas >= 0.82);
+
+        if (!hayEstudioPrevioFuerte) {
+            return {
+                operar: false,
+                decision: 'NO APOSTAR · SIN ESTADÍSTICAS EN VIVO',
+                jugada: null,
+                alternativa: null,
+                motivos: [
+                    'ESPN no está entregando estadísticas en vivo (remates al arco, tiros ni córners) para este encuentro.',
+                    'Sin lectura real de cancha ni muestra previa sólida no fuerzo una jugada a ciegas.'
+                ],
+                scoreInterno: 0
+            };
+        }
+
+        const candsPrevio = [];
+        const lineaST = estado.golesActuales + 0.5;
+        if (gL === gV && p.L >= 0.56) {
+            candsPrevio.push({
+                clave: 'L', tipo: '1X2',
+                mercado: `${local} (Ganador Directo 1X2)`,
+                jugadaLimpia: `Gana ${local}`,
+                score: +(p.L + 0.04).toFixed(4),
+                explicacion: `Ganas si ${local} termina ganando el partido.`
+            });
+            candsPrevio.push({
+                clave: 'DNB_L', tipo: 'DNB',
+                mercado: `${local} (Apuesta Sin Empate - DNB)`,
+                jugadaLimpia: `${local} — Apuesta Sin Empate (DNB)`,
+                score: +(p.dnbL - 0.04).toFixed(4),
+                explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.`
+            });
+        }
+        if (gL === gV && p.V >= 0.56) {
+            candsPrevio.push({
+                clave: 'V', tipo: '1X2',
+                mercado: `${visita} (Ganador Directo 1X2)`,
+                jugadaLimpia: `Gana ${visita}`,
+                score: +(p.V + 0.04).toFixed(4),
+                explicacion: `Ganas si ${visita} termina ganando el partido.`
+            });
+            candsPrevio.push({
+                clave: 'DNB_V', tipo: 'DNB',
+                mercado: `${visita} (Apuesta Sin Empate - DNB)`,
+                jugadaLimpia: `${visita} — Apuesta Sin Empate (DNB)`,
+                score: +(p.dnbV - 0.04).toFixed(4),
+                explicacion: `Ganas si gana ${visita}. Si termina empatado te reembolsan la apuesta.`
+            });
+        }
+        if (p.alMenosUnGolMas >= 0.80 && ((formaL?.gfMedio || 0) + (formaV?.gfMedio || 0)) >= 2.5) {
+            candsPrevio.push({
+                clave: `OVER_${lineaST}`, tipo: 'TOTALES',
+                mercado: `Más de ${lineaST} Goles`,
+                jugadaLimpia: `Más de ${lineaST} Goles (al menos 1 gol más)`,
+                score: +(p.alMenosUnGolMas - 0.06).toFixed(4),
+                explicacion: `Aciertas si cae al menos un gol más en el partido (total > ${lineaST}).`
+            });
+        }
+        if (min <= 36 && estado.ht?.pGolAntesDescanso >= 0.60) {
+            candsPrevio.push({
+                clave: `HT_OVER_${lineaST}`, tipo: 'PRIMER_TIEMPO',
+                mercado: `Más de ${lineaST} Goles (1.er Tiempo)`,
+                jugadaLimpia: `Más de ${lineaST} Goles en 1.er Tiempo (1T)`,
+                score: +(estado.ht.pGolAntesDescanso - 0.04).toFixed(4),
+                explicacion: `Aciertas si cae al menos un gol antes del descanso (1T > ${lineaST}).`
+            });
+        }
+
+        if (candsPrevio.length > 0) {
+            candsPrevio.sort((a, b) => b.score - a.score);
+            for (const cp of candsPrevio) {
+                const pr = obtenerProbTesis(cp.clave, estado) || 0.62;
+                cp.cuotaMinima = +Math.max(1.35, Math.min(3.50, 1.05 / Math.max(pr, 0.30))).toFixed(2);
+            }
+            const principalST = candsPrevio[0];
+            const alternativaST = candsPrevio.find(c => c.clave !== principalST.clave && c.tipo !== principalST.tipo)
+                || candsPrevio.find(c => c.clave !== principalST.clave)
+                || null;
+            return {
+                operar: true,
+                decision: 'JUGADA DETECTADA',
+                jugada: principalST,
+                alternativa: alternativaST,
+                motivos: [
+                    `Respaldo previo sólido (${local} ${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} GF/${formaL?.gcMedio ?? '-'} GC vs ${visita} ${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} GF/${formaV?.gcMedio ?? '-'} GC).`,
+                    `ESPN no publica conteo de remates en este torneo; la ventaja surge de la diferencia real de ataque/defensa y el reloj en vivo (${min}').`
+                ],
+                scoreInterno: +principalST.score.toFixed(3)
+            };
+        }
+
         return {
             operar: false,
             decision: 'NO APOSTAR · SIN ESTADÍSTICAS EN VIVO',
@@ -1140,9 +1234,48 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             }
         }
 
-        // Si las cuotas de 1X2/2.5 están justas pero el estudio previo real + muestra en cancha (>=2 tiros al arco) confirman tendencia goleadora, evaluar Over (nunca PROX_GOL al arranque)
+        // Si no hay cuotas en ESPN o están justas, apoyar con estudio previo real cuando haya diferencia clara o muestra en cancha
         const hayEstudioPrevioReal = Boolean(formaL?.pj >= 3 || formaV?.pj >= 3);
+        const pjTotTemp = (formaL?.pj || 0) + (formaV?.pj || 0);
         const gfSumPrev = (formaL?.gfMedio || 0) + (formaV?.gfMedio || 0);
+        if (!refC && pjTotTemp >= 6) {
+            if (p.L >= 0.56) {
+                candsTempranos.push({
+                    clave: 'L', tipo: '1X2',
+                    mercado: `${local} (Ganador Directo 1X2)`,
+                    jugadaLimpia: `Gana ${local}`,
+                    score: +(p.L + 0.04).toFixed(4),
+                    explicacion: `Ganas si ${local} termina ganando el partido.`
+                });
+            }
+            if (p.V >= 0.56) {
+                candsTempranos.push({
+                    clave: 'V', tipo: '1X2',
+                    mercado: `${visita} (Ganador Directo 1X2)`,
+                    jugadaLimpia: `Gana ${visita}`,
+                    score: +(p.V + 0.04).toFixed(4),
+                    explicacion: `Ganas si ${visita} termina ganando el partido.`
+                });
+            }
+            if (p.alMenosUnGolMas >= 0.80 && gfSumPrev >= 2.5) {
+                candsTempranos.push({
+                    clave: `OVER_${lineaTemprana}`, tipo: 'TOTALES',
+                    mercado: `Más de ${lineaTemprana} Goles`,
+                    jugadaLimpia: `Más de ${lineaTemprana} Goles (al menos 1 gol más)`,
+                    score: +(p.alMenosUnGolMas - 0.05).toFixed(4),
+                    explicacion: `Aciertas si cae al menos un gol más en el partido (total > ${lineaTemprana}).`
+                });
+            }
+            if (estado.ht?.pGolAntesDescanso >= 0.60) {
+                candsTempranos.push({
+                    clave: `HT_OVER_${lineaTemprana}`, tipo: 'PRIMER_TIEMPO',
+                    mercado: `Más de ${lineaTemprana} Goles (1.er Tiempo)`,
+                    jugadaLimpia: `Más de ${lineaTemprana} Goles en 1.er Tiempo (1T)`,
+                    score: +(estado.ht.pGolAntesDescanso - 0.04).toFixed(4),
+                    explicacion: `Aciertas si cae al menos un gol antes del descanso (1T > ${lineaTemprana}).`
+                });
+            }
+        }
         if (candsTempranos.length === 0 && hayEstudioPrevioReal && sotTotalTemprano >= 2 && p.alMenosUnGolMas >= 0.80 && (gfSumPrev >= 2.4 || p.over25 >= 0.58)) {
             candsTempranos.push({
                 clave: `OVER_${lineaTemprana}`,
@@ -1159,7 +1292,13 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             const principal = candsTempranos[0];
             const probRefT = obtenerProbTesis(principal.clave, estado) || 0.62;
             principal.cuotaMinima = +Math.max(1.35, Math.min(3.50, 1.05 / Math.max(probRefT, 0.30))).toFixed(2);
-            const alternativa = candsTempranos.find(c => c.clave !== principal.clave) || null;
+            const alternativa = candsTempranos.find(c => c.clave !== principal.clave && c.tipo !== principal.tipo)
+                || candsTempranos.find(c => c.clave !== principal.clave)
+                || null;
+            if (alternativa && !alternativa.cuotaMinima) {
+                const probAltT = obtenerProbTesis(alternativa.clave, estado) || 0.60;
+                alternativa.cuotaMinima = +Math.max(1.35, Math.min(3.50, 1.05 / Math.max(probAltT, 0.30))).toFixed(2);
+            }
             const motivos = construirMotivosTacticos({ info, estado, formaL, formaV, delta, casosSimilares, bloqueos, principal });
             return {
                 operar: true,
@@ -1173,13 +1312,18 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
 
         return {
             operar: false,
-            decision: 'ESPERAR · SIN VENTAJA DE CUOTA EN ARRANQUE',
+            decision: 'ESPERAR · SIN VENTAJA EN ARRANQUE',
             jugada: null,
             alternativa: null,
-            motivos: [
-                `Minuto ${min}' (${gL}-${gV}): el precio actual de mercado ya descuenta el estudio previo (sin EV positivo >= 1.35).`,
-                'Conviene esperar unos minutos de juego real para detectar desequilibrio en tiros o mejora de cuota.'
-            ],
+            motivos: refC
+                ? [
+                    `Minuto ${min}' (${gL}-${gV}): el precio actual de mercado ya descuenta el estudio previo (sin EV positivo >= 1.35).`,
+                    'Conviene esperar unos minutos de juego real para detectar desequilibrio en tiros o mejora de cuota.'
+                ]
+                : [
+                    `Minuto ${min}' (${gL}-${gV}): aún sin suficiente ritmo de remates ni ventaja clara en el estudio previo.`,
+                    'Conviene esperar unos minutos de juego real para confirmar tendencia.'
+                ],
             scoreInterno: 0
         };
     }
@@ -1765,7 +1909,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
 
     const seleccion = seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta, casosSimilares });
 
-    if (guardarSnapshot && AA && info.esEnVivo) {
+    if (guardarSnapshot && AA && info.esEnVivo && (info.telemetriaDisponible || !seleccion.operar)) {
         try {
             let omitirPredDuplicada = false;
             try {
@@ -2504,6 +2648,19 @@ function describirTendenciaModelo(analisis) {
         const gV = Number(info.visitante?.goles) || 0;
         marcadorProy = p.proxGolL >= p.proxGolV ? `${gL + 1}-${gV}` : `${gL}-${gV + 1}`;
     }
+    if (marcadorProy) {
+        const [mL, mV] = String(marcadorProy).split('-').map(Number);
+        if (Number.isFinite(mL) && Number.isFinite(mV)) {
+            if ((p.L >= 0.55 || escenario1X2.includes(`triunfo de ${loc}`) || escenario1X2.includes(`inclinado hacia ${loc}`)) && mL <= mV) {
+                marcadorProy = `${Math.max(mL, mV + 1)}-${mV}`;
+            } else if ((p.V >= 0.55 || escenario1X2.includes(`triunfo de ${vis}`) || escenario1X2.includes(`inclinado hacia ${vis}`)) && mV <= mL) {
+                marcadorProy = `${mL}-${Math.max(mV, mL + 1)}`;
+            } else if (escenario1X2 === 'empate como resultado más probable' && mL !== mV) {
+                const eq = Math.max(mL, mV);
+                marcadorProy = `${eq}-${eq}`;
+            }
+        }
+    }
     const marcador = marcadorProy ? ` · marcador final proyectado ${marcadorProy}` : '';
     let bloqueHT = '';
     if (estado.ht) {
@@ -2552,6 +2709,13 @@ function evaluarRiesgoYSugerencia(analisis) {
     const factores = [];
 
     if (!info.telemetriaDisponible && min >= 10) {
+        if (seleccion?.operar && seleccion?.jugada) {
+            return {
+                nivel: 'MEDIO',
+                resumen: 'Riesgo MEDIO (pronóstico respaldado por estudio previo real y marcador en vivo; ESPN sin conteo de tiros en este torneo).',
+                sugerencia: `Se puede operar con prudencia en ${seleccion.jugada.jugadaLimpia}${seleccion.alternativa ? `, o cubrirte con ${seleccion.alternativa.jugadaLimpia}` : ''}.`
+            };
+        }
         return {
             nivel: 'ALTO',
             resumen: 'ESPN no entrega estadísticas en vivo (tiros, despejes ni córners).',
@@ -2606,7 +2770,9 @@ function evaluarRiesgoYSugerencia(analisis) {
     const lineaInm = (estado.golesActuales || 0) + 0.5;
     let sugNoOp = seleccion?.cambioTesisNota || 'Mejor no arriesgar ahora: no hay ventaja clara frente al riesgo.';
     if (!seleccion?.cambioTesisNota && min < 45 && estado.ht) {
-        if (estado.ht.pGolAntesDescanso >= 0.52 && !(estado.muroDefensivoContraL && estado.muroDefensivoContraV) && shotsTotal >= 4) {
+        if (estado.ht.pGolAntesDescanso >= 0.56 && !(estado.muroDefensivoContraL && estado.muroDefensivoContraV)) {
+            sugNoOp = `Si decides arriesgar con prudencia en 1T: el modelo proyecta gol antes del descanso (HT ${estado.ht.marcadorHT}), opción Más de ${lineaInm} Goles (1T).`;
+        } else if (estado.ht.pGolAntesDescanso >= 0.52 && !(estado.muroDefensivoContraL && estado.muroDefensivoContraV) && shotsTotal >= 4) {
             sugNoOp = `Si quieres arriesgar en 1T: hay llegada (HT esperado ${estado.ht.marcadorHT}), busca Más de ${lineaInm} Goles (1T) solo si sube la presión.`;
         } else if (estado.ht.pE >= 0.62 && info.local.goles === info.visitante.goles && sotTotal <= 3) {
             sugNoOp = `Si buscas arriesgar en 1T: duelo cerrado (${sotTotal} al arco), inclinado a Empate 1.er Tiempo (HT ${estado.ht.marcadorHT}).`;
