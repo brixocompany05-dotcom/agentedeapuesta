@@ -108,7 +108,7 @@ function bucketMercado(clave, mercadoTexto) {
     if (c.startsWith('PROX_GOL') || m.includes('próximo gol') || m.includes('proximo gol')) return 'PROX_GOL';
     if (c === 'DNB_L' || c === 'DNB_V' || m.includes('sin empate') || m.includes('dnb')) return 'DNB';
     if (c === '1X' || c === 'X2' || m.includes('doble oportunidad') || m.includes('o empate')) return 'DOBLE_OPORTUNIDAD';
-    if (c.startsWith('OVER') || c.startsWith('HT_OVER') || m.includes('más de') || m.includes('mas de')) return 'OVER';
+    if (c.startsWith('OVER') || c.startsWith('HT_OVER') || c === 'BTTS_SI' || m.includes('más de') || m.includes('mas de') || m.includes('ambos equipos anotan') || m.includes('ambos anotan')) return 'OVER';
     if (c.startsWith('UNDER') || c.startsWith('HT_UNDER') || m.includes('menos de')) return 'UNDER';
     if (c === 'E' || c === 'HT_E' || m === 'empate' || m.startsWith('empate')) return 'EMPATE';
     if (c === 'L' || c === 'V' || c === 'HT_L' || c === 'HT_V' || m.startsWith('gana ')) return 'GANADOR';
@@ -180,7 +180,10 @@ function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, gL_HT = null
         return empate ? 'GANADA' : 'PERDIDA';
     }
 
-    // 6. Ganador directo (FT o 1T)
+    // 6. Ambos equipos anotan (BTTS) y Ganador directo (FT o 1T)
+    if (c === 'BTTS_SI' || m.includes('ambos equipos anotan') || m.includes('ambos anotan')) {
+        return (gl >= 1 && gv >= 1) ? 'GANADA' : 'PERDIDA';
+    }
     if (c === 'L' || c === 'HT_L') return locGana ? 'GANADA' : 'PERDIDA';
     if (c === 'V' || c === 'HT_V') return visGana ? 'GANADA' : 'PERDIDA';
     if (nVis && m.includes(nVis)) return visGana ? 'GANADA' : 'PERDIDA';

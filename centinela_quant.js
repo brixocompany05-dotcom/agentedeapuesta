@@ -589,18 +589,26 @@ async function iniciarCentinela() {
     registrarLog('==================================================================');
 
     iniciarServidorHTTP();
+    configurarComandosBot();
+    escucharMensajesTelegram();
+    setInterval(escucharMensajesTelegram, 2500);
+    setInterval(cicloCentinela, INTERVALO_MS);
+
     try {
         const FB = require('./ia/firebase_sync');
-        const hid = await FB.hidratarDesdeFirebase();
-        if (hid.ok) {
-            registrarLog(`☁️ Firestore hidratado: ${hid.restauradosJson} JSONs y ${hid.restauradosFilas} registros restaurados.`);
-        }
-    } catch (e) {}
-
-    configurarComandosBot();
-    cicloCentinela();
-    setInterval(cicloCentinela, INTERVALO_MS);
-    setInterval(escucharMensajesTelegram, 2500);
+        FB.hidratarDesdeFirebase()
+            .then((hid) => {
+                if (hid && hid.ok) {
+                    registrarLog(`☁️ Firestore hidratado: ${hid.restauradosJson} JSONs y ${hid.restauradosFilas} registros restaurados.`);
+                }
+            })
+            .catch(() => {})
+            .finally(() => {
+                cicloCentinela();
+            });
+    } catch (e) {
+        cicloCentinela();
+    }
 }
 
 module.exports = {

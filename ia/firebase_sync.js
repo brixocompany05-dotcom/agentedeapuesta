@@ -390,11 +390,17 @@ async function hidratarDesdeFirebase() {
 
             const placeholders = cols.map(() => '?').join(',');
             const stmt = dbSqlite.prepare(`INSERT OR IGNORE INTO ${tabla} (${cols.join(',')}) VALUES (${placeholders})`);
-            for (const doc of snap.docs) {
-                const data = doc.data() || {};
-                const vals = cols.map(c => (data[c] === undefined ? null : data[c]));
-                const info = stmt.run(...vals);
-                restauradosFilas += info?.changes || 0;
+            dbSqlite.exec('BEGIN');
+            try {
+                for (const doc of snap.docs) {
+                    const data = doc.data() || {};
+                    const vals = cols.map(c => (data[c] === undefined ? null : data[c]));
+                    const info = stmt.run(...vals);
+                    restauradosFilas += info?.changes || 0;
+                }
+                dbSqlite.exec('COMMIT');
+            } catch (eTx) {
+                try { dbSqlite.exec('ROLLBACK'); } catch (_) {}
             }
         } catch (e) {}
     }

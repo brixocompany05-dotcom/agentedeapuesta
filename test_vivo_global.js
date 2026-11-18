@@ -1458,6 +1458,63 @@ test('30. Coherencia 1T (1-1 con gol HT), bloqueo fallos reales (Niger/Congo/Cro
     VIVO.limpiarTesisActivas();
 });
 
+test('31. Filtro volumen falso de tiros, mercado BTTS_SI y cuota mínima rentable en Apuesta Total', () => {
+    const { evaluarJugadaReal } = require('./ia/conocimiento_vivo.js');
+
+    // 1. Equipo con 8 tiros totales pero 1 solo al arco y 4 bloqueados -> volumen falso, no recomienda Gana Local ni 1X
+    const estFalsoDom = VIVO.calcularEstadoEnVivo({
+        minuto: 52, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 8, blockedShots: 1, wonCorners: 5, possessionPct: 58 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, blockedShots: 4, effectiveClearance: 10, wonCorners: 1, possessionPct: 42 },
+        telemetriaDisponible: true, lambdaBaseL: 1.5, lambdaBaseV: 0.9, rho: -0.04
+    });
+    assert.equal(estFalsoDom.tirosSinPunteriaL, true, '8 tiros con 1 al arco y 4 bloqueados debe marcar tirosSinPunteriaL');
+    const selFalso = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'FALSO_52', ligaNombre: 'Liga Test', minuto: 52, estado: "52'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Volumen FC', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Orden FC', goles: 0, rojas: 0 }
+        },
+        estado: estFalsoDom
+    });
+    if (selFalso.operar && selFalso.jugada) {
+        assert.notEqual(selFalso.jugada.clave, 'L');
+        assert.notEqual(selFalso.jugada.clave, '1X');
+        assert.notEqual(selFalso.jugada.clave, 'DNB_L');
+    }
+
+    // 2. Partido abierto 1-0 al min 34 con el visitante presionando (4 al arco, 7 tiros, 4 córners) -> BTTS_SI habilitado y cuotaMinima >= 1.35
+    const estBtts = VIVO.calcularEstadoEnVivo({
+        minuto: 34, golesLocal: 1, golesVisita: 0,
+        statsL: { shotsOnTarget: 3, totalShots: 6, wonCorners: 3, possessionPct: 50 },
+        statsV: { shotsOnTarget: 4, totalShots: 7, wonCorners: 4, possessionPct: 50 },
+        telemetriaDisponible: true, lambdaBaseL: 1.65, lambdaBaseV: 1.85, rho: -0.04
+    });
+    assert.ok(estBtts.probs.btts >= 0.64, 'Partido 1-0 abierto con visitante presionando debe tener prob btts >= 0.64');
+    const infoBtts = {
+        partidoId: 'BTTS_34', ligaNombre: 'Bundesliga', minuto: 34, estado: "34'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+        local: { nombre: 'Dortmund', goles: 1, rojas: 0 },
+        visitante: { nombre: 'Leipzig', goles: 0, rojas: 0 }
+    };
+    const selBtts = VIVO.seleccionarJugadaEnVivo({ info: infoBtts, estado: estBtts });
+    assert.equal(selBtts.operar, true);
+    assert.ok(selBtts.jugada.cuotaMinima >= 1.35, 'Debe calcular cuotaMinima rentable >= 1.35');
+    assert.ok(
+        selBtts.jugada.clave === 'BTTS_SI' || selBtts.alternativa?.clave === 'BTTS_SI',
+        'Debe habilitar BTTS_SI cuando 1-0 tiene al rival presionando con llegada real'
+    );
+
+    const htmlBtts = VIVO.formatearAnalisisEnVivo({ info: infoBtts, estado: estBtts, seleccion: selBtts });
+    assert.match(htmlBtts, /Entra en Apuesta Total si paga >= \d+\.\d{2}/);
+    assert.equal(htmlBtts.includes('%'), false);
+    assert.equal(/@\d/.test(htmlBtts), false);
+
+    assert.equal(evaluarJugadaReal({ clave: 'BTTS_SI', mercado: 'Ambos Equipos Anotan (Sí)', gL: 1, gV: 1 }), 'GANADA');
+    assert.equal(evaluarJugadaReal({ clave: 'BTTS_SI', mercado: 'Ambos Equipos Anotan (Sí)', gL: 2, gV: 0 }), 'PERDIDA');
+});
+
 
 
 
