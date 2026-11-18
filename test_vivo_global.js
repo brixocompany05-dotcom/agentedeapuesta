@@ -1515,6 +1515,58 @@ test('31. Filtro volumen falso de tiros, mercado BTTS_SI y cuota mínima rentabl
     assert.equal(evaluarJugadaReal({ clave: 'BTTS_SI', mercado: 'Ambos Equipos Anotan (Sí)', gL: 2, gV: 0 }), 'PERDIDA');
 });
 
+test('32. Pronóstico pre-partido real (/hoy y previa): quién gana FT, ambos marcan BTTS, 1.ª mitad 1T y cuota mínima Apuesta Total', async () => {
+    const formaL = { pj: 10, victorias: 8, empates: 1, derrotas: 1, gfMedio: 2.4, gcMedio: 1.1 };
+    const formaV = { pj: 10, victorias: 7, empates: 2, derrotas: 1, gfMedio: 2.0, gcMedio: 1.2 };
+    const cuotas = { H: 2.05, D: 3.60, A: 3.40, lineaTotales: 2.5, Over: 1.68, Under: 2.15, proveedor: 'DraftKings' };
+    const baseCal = VIVO.calibrarLambdasPreviaConTotales({ lambdaBaseL: 1.70, lambdaBaseV: 1.40, rho: -0.04, origenFuerza: 'forma ESPN + cuotas' }, cuotas);
+    assert.ok(baseCal.lambdaBaseL > 1.3 && baseCal.lambdaBaseV > 1.0);
+
+    const estadoPrev = VIVO.calcularEstadoEnVivo({
+        minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+        lambdaBaseL: baseCal.lambdaBaseL, lambdaBaseV: baseCal.lambdaBaseV, rho: baseCal.rho,
+        formaL, formaV
+    });
+    estadoPrev.lambdaBaseL = baseCal.lambdaBaseL;
+    estadoPrev.lambdaBaseV = baseCal.lambdaBaseV;
+
+    const infoPrev = {
+        partidoId: 'PREV_CLASICO', ligaId: 'esp.1', ligaNombre: 'LALIGA',
+        estado: 'Previa antes del partido', esEnVivo: false, esFinal: false, esPrevia: true,
+        minuto: 0, telemetriaDisponible: false,
+        local: { id: '83', nombre: 'Barcelona', goles: 0, rojas: 0 },
+        visitante: { id: '86', nombre: 'Real Madrid', goles: 0, rojas: 0 },
+        cuotas
+    };
+
+    const selPrev = VIVO.seleccionarJugadaPrevia({ info: infoPrev, estado: estadoPrev, formaL, formaV });
+    assert.equal(selPrev.operar, true, 'Con forma real + cuotas previas claras debe emitir jugada pre-partido');
+    assert.ok(selPrev.jugada.cuotaMinima >= 1.35);
+
+    const htmlPrev = VIVO.formatearAnalisisPrevia({ esPrevia: true, info: infoPrev, formaL, formaV, estado: estadoPrev, seleccion: selPrev });
+    assert.match(htmlPrev, /PRONÓSTICO PRE-PARTIDO/);
+    assert.match(htmlPrev, /1\. ¿Quién gana\? \(Final FT\):/);
+    assert.match(htmlPrev, /2\. ¿Ambos equipos marcan\? \(BTTS\):/);
+    assert.match(htmlPrev, /3\. ¿Cómo queda la 1\.ª mitad\? \(1T\):/);
+    assert.match(htmlPrev, /JUGADA PRE-PARTIDO:/);
+    assert.equal(htmlPrev.includes('%'), false);
+    assert.equal(/@\d/.test(htmlPrev), false);
+
+    // Sin cuotas ni suficiente historial previo (< 4 PJ) debe abstenerse en previa
+    const sinDatos = VIVO.seleccionarJugadaPrevia({
+        info: { ...infoPrev, cuotas: null },
+        estado: estadoPrev,
+        formaL: { pj: 1 },
+        formaV: { pj: 1 }
+    });
+    assert.equal(sinDatos.operar, false);
+    assert.match(sinDatos.decision, /SIN DATOS PREVIOS/);
+
+    const rStart = await AF.procesarConsulta('/start', []);
+    assert.match(rStart, /\/hoy/);
+    assert.match(rStart, /\/radar/);
+});
+
 
 
 

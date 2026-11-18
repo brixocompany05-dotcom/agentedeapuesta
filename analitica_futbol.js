@@ -815,13 +815,15 @@ async function procesarConsulta(mensaje, partidos) {
 
     // 3. Saludos y bienvenida (/start, /ayuda, "hola", "buenas", etc.)
     if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|que tal|como estas|que haces|saludos|\/start|\/ayuda|menu)$/i.test(texto)) {
-        return `👋 <b>Analista Deportivo EN VIVO + Aprendizaje Continuo</b>\n\n` +
-               `Analizo <b>partidos EN VIVO de cualquier liga y equipo del mundo</b> y aprendo de cada resultado final.\n\n` +
+        return `👋 <b>Analista Deportivo EN VIVO + Previa + Aprendizaje Continuo</b>\n\n` +
+               `Analizo <b>partidos EN VIVO</b> con telemetría real en cancha y también <b>pronósticos pre-partido de hoy</b> antes del pitazo.\n\n` +
                `⚡ <b>Comandos disponibles:</b>\n` +
                `• <b>/radar</b> — Buscar las mejores jugadas EN VIVO ahora\n` +
+               `• <b>/hoy</b> — Pronósticos pre-partido de hoy (antes del pitazo)\n` +
+               `• <b>/ticket</b> — Armar ticket con cuotas y pagos\n` +
                `• <b>/historial</b> — Historial de pronósticos (✅ aciertos y ❌ fallos)\n` +
                `• <b>/aprendizaje</b> — Ver qué ha aprendido el motor\n\n` +
-               `También puedes escribirme cualquier partido en curso (ej. <code>Barca vs Madrid</code>).`;
+               `También puedes escribirme cualquier partido (ej. <code>Barca vs Madrid</code> o <code>previa Real Madrid vs Inter</code>).`;
     }
 
     // 4. Conocimiento vivo y retroalimentación acumulada
@@ -900,8 +902,8 @@ async function procesarConsulta(mensaje, partidos) {
         return salida;
     }
 
-    // 4. Bloqueo estricto de partidos futuros / próximos (solo se analizan partidos EN VIVO)
-    if (/\b(proxim[oa]s?|manana|semana|fin de semana|vienen|despues|calendario)\b/i.test(texto) || /^\/proximos$/i.test(mensaje.trim())) {
+    // 4. Bloqueo de comando /proximos o consultas multi-día futuras (hoy y previas sí pasan al motor)
+    if (/^\/proximos$/i.test(mensaje.trim()) || /\b(manana|semana|fin de semana|calendario)\b/i.test(texto)) {
         return `⛔ <b>SOLO ANALIZO PARTIDOS EN VIVO</b>\n\n` +
                `No analizo partidos próximos porque antes del pitazo no hay telemetría real en cancha.\n\n` +
                `👉 Escribe <b>/radar</b> para ver qué se está jugando AHORA MISMO, o dime un partido que esté en curso (ej: <i>"Barca vs Madrid"</i>).`;

@@ -269,8 +269,8 @@ async function escucharMensajesTelegram() {
                     } catch (e) {
                         respuesta = `⛔ No se pudo resolver el comando: ${e.message}`;
                     }
-                } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket)\b/i.test(textoOriginal)) {
-                    respuesta = `⚡ Comandos disponibles:\n• <b>/radar</b> — Mejores jugadas EN VIVO\n• <b>/ticket</b> — Armar ticket con cuotas y pagos\n• <b>/historial</b> — Aciertos y fallos de pronósticos\n• <b>/aprendizaje</b> — Qué ha aprendido el motor`;
+                } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal)) {
+                    respuesta = `⚡ Comandos disponibles:\n• <b>/radar</b> — Mejores jugadas EN VIVO\n• <b>/hoy</b> — Pronósticos pre-partido de hoy (1T, FT y Ambos Anotan)\n• <b>/ticket</b> — Armar ticket con cuotas y pagos\n• <b>/historial</b> — Aciertos y fallos de pronósticos\n• <b>/aprendizaje</b> — Qué ha aprendido el motor`;
                 } else {
                     try {
                         respuesta = await Promise.race([
@@ -466,6 +466,8 @@ async function configurarComandosBot() {
         const url = `https://api.telegram.org/bot${conf.botToken}/setMyCommands`;
         const comandos = [
             { command: "radar", description: "📡 Buscar mejores jugadas EN VIVO ahora mismo" },
+            { command: "hoy", description: "📅 Pronósticos pre-partido de hoy (1T, FT y Ambos Anotan)" },
+            { command: "ticket", description: "🎟️ Armar ticket con cuotas y pagos" },
             { command: "historial", description: "📋 Aciertos y fallos de todos los pronósticos" },
             { command: "aprendizaje", description: "🧠 Ver conocimiento y evolución del motor" }
         ];
