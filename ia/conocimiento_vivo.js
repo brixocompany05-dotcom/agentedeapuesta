@@ -682,29 +682,52 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
  * Respuesta humana conversacional con razonamiento real sobre partidos en vivo,
  * historial reciente del chat, predicciones guardadas y aprendizaje ML.
  */
-async function responderConversacionHumana(textoUsuario, { vivos = [] } = {}) {
+async function responderConversacionHumana(textoUsuario, { vivos = [], analisisActivo = null, historialTurnos = [] } = {}) {
     const listaTexto = vivos.length
         ? vivos.slice(0, 15).map(p => `- ${p.local?.nombre} ${p.local?.goles}-${p.visitante?.goles} ${p.visitante?.nombre} (${p.estado}, ${p.ligaNombre})`).join('\n')
         : 'Ahora mismo no hay partidos jugándose en vivo en ESPN.';
+
+    let contextoActivoTxt = '';
+    if (analisisActivo?.info) {
+        try {
+            const dossierActivo = construirBloqueContextoProfundo(analisisActivo);
+            const decTxt = analisisActivo.seleccion?.operar && analisisActivo.seleccion?.jugada
+                ? `Jugada activa del motor: ${analisisActivo.seleccion.jugada.jugadaLimpia}`
+                : `Dictamen actual del motor: ${analisisActivo.seleccion?.decision || 'ESPERAR'}`;
+            contextoActivoTxt = `Partido activo que acabamos de revisar:\n${dossierActivo}\n${decTxt}`;
+        } catch (e) {}
+    }
 
     try {
         const LLM = require('./llm_cliente');
         const cfg = LLM.cargarConfig ? LLM.cargarConfig() : null;
         if (!cfg || !cfg.activo || !cfg.apiKey) {
+            if (analisisActivo?.info) {
+                const { info, seleccion } = analisisActivo;
+                const jug = seleccion?.operar && seleccion?.jugada ? `Jugada activa: ${seleccion.jugada.jugadaLimpia}` : (seleccion?.decision || 'ESPERAR');
+                return `Sobre <b>${info.local?.nombre} ${info.local?.goles}-${info.visitante?.goles} ${info.visitante?.nombre}</b> (${info.estado || info.minuto + "'"}): ${jug}.`;
+            }
             return vivos.length
                 ? `Ahora mismo hay ${vivos.length} partido(s) en vivo:\n${listaTexto}\n\nDime cuál quieres que revise a detalle o escríbeme /radar para ver dónde hay ventaja.`
                 : 'Ahorita no hay partidos jugándose en vivo en ESPN. Apenas arranque alguno te lo analizo.';
         }
 
         let historial = '';
+        if (Array.isArray(historialTurnos) && historialTurnos.length) {
+            historial = historialTurnos
+                .map(u => `Usuario: ${u.pregunta}\nTú respondiste: ${String(u.respuesta || '').replace(/<[^>]+>/g, '').slice(0, 260)}`)
+                .join('\n---\n');
+        }
         let ultimasPreds = '';
         try {
             const dbMod = require('../base_datos_quant');
-            const ult = dbMod.obtenerUltimasConversaciones(4) || [];
-            if (ult.length) {
-                historial = ult.reverse()
-                    .map(u => `Usuario: ${u.pregunta}\nTú respondiste: ${String(u.respuesta || '').replace(/<[^>]+>/g, '').slice(0, 260)}`)
-                    .join('\n---\n');
+            if (!historial) {
+                const ult = dbMod.obtenerUltimasConversaciones(4) || [];
+                if (ult.length) {
+                    historial = ult.reverse()
+                        .map(u => `Usuario: ${u.pregunta}\nTú respondiste: ${String(u.respuesta || '').replace(/<[^>]+>/g, '').slice(0, 260)}`)
+                        .join('\n---\n');
+                }
             }
             const db = dbMod.obtenerDB();
             const rowsP = db.prepare(`
@@ -732,13 +755,14 @@ async function responderConversacionHumana(textoUsuario, { vivos = [] } = {}) {
         const systemHumano =
             `Eres un analista y amigo experto en apuestas de fútbol en vivo hablando por Telegram en español natural. ` +
             `Responde en 2 a 5 líneas corridas y humanas razonando de verdad con el usuario, sin frases robóticas. ` +
-            `Usa SOLO los partidos reales en vivo, el historial de chat, las predicciones recientes y el aprendizaje entregados aquí. ` +
-            `Si preguntan qué partidos hay en vivo, dáselos directo; si preguntan por qué o cómo aprende el algoritmo, razona con naturalidad y honestidad. ` +
+            `Usa SOLO los partidos reales en vivo, el partido activo recién analizado, el historial de chat, las predicciones recientes y el aprendizaje entregados aquí. ` +
+            `Si el usuario pregunta por el partido que acaban de revisar, mantén coherencia total con su jugada activa sin contradecirte. ` +
             `REGLAS DURAS: PROHIBIDO escribir el símbolo %, inventar porcentajes de memoria, inventar partidos o cuotas, o hablar de dinero/bankroll. ` +
             `Usa SOLO <b>negritas</b> en HTML de Telegram, nunca **asteriscos**.`;
 
         const prompt =
             `Mensaje del usuario: "${textoUsuario}"\n\n` +
+            (contextoActivoTxt ? `${contextoActivoTxt}\n\n` : '') +
             `Partidos EN VIVO en ESPN ahora mismo:\n${listaTexto}\n\n` +
             (ultimasPreds ? `Últimos análisis registrados: ${ultimasPreds}\n\n` : '') +
             (historial ? `Conversación reciente:\n${historial}\n\n` : '') +

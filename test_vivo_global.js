@@ -1382,6 +1382,82 @@ test('29. Armador de ticket (/ticket) evalúa cuotas, calcula combinada y pagos 
     assert.equal(/@\d/.test(res.texto), false);
 });
 
+test('30. Coherencia 1T (1-1 con gol HT), bloqueo fallos reales (Niger/Congo/Croatia) y memoria de seguimiento', async () => {
+    VIVO.limpiarTesisActivas();
+
+    // 1. Coherencia 1T: en 1-1 con pGolAntesDescanso >= 0.56 nunca debe decir "empate al descanso, marcador HT 1-1"
+    const est11 = VIVO.calcularEstadoEnVivo({
+        minuto: 19, golesLocal: 1, golesVisita: 1,
+        statsL: { shotsOnTarget: 3, totalShots: 7, wonCorners: 3, possessionPct: 55 },
+        statsV: { shotsOnTarget: 2, totalShots: 5, wonCorners: 2, possessionPct: 45 },
+        telemetriaDisponible: true, lambdaBaseL: 2.3, lambdaBaseV: 1.9, rho: -0.04
+    });
+    assert.ok(est11.ht && est11.ht.pGolAntesDescanso >= 0.56);
+    assert.notEqual(est11.ht.marcadorHT, '1-1');
+    const desc11 = VIVO.describirTendenciaModelo({
+        info: { local: { nombre: 'Arsenal', goles: 1 }, visitante: { nombre: 'London City', goles: 1 }, telemetriaDisponible: true, minuto: 19 },
+        estado: est11
+    });
+    assert.equal(/empate al descanso.*marcador HT 1-1/i.test(desc11), false);
+
+    // 2. Bloquea fallos reales observados: Niger 0-1 Morocco (perdedor con 0 tiros y cuota null) y Congo 0-0 min 18 (E)
+    const estNiger = VIVO.calcularEstadoEnVivo({
+        minuto: 35, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 0, totalShots: 0, wonCorners: 0, possessionPct: 26 },
+        statsV: { shotsOnTarget: 4, totalShots: 6, wonCorners: 8, possessionPct: 74 },
+        telemetriaDisponible: true, lambdaBaseL: 0.4, lambdaBaseV: 1.85, rho: -0.04
+    });
+    const selNiger = VIVO.seleccionarJugadaEnVivo({
+        info: { partidoId: 'NIGER_35', ligaNombre: 'CAF', minuto: 35, estado: "35'", esEnVivo: true, esFinal: false, telemetriaDisponible: true, local: { nombre: 'Niger', goles: 0, rojas: 0 }, visitante: { nombre: 'Morocco', goles: 1, rojas: 0 } },
+        estado: estNiger
+    });
+    if (selNiger.operar && selNiger.jugada) {
+        assert.notEqual(selNiger.jugada.clave, 'OVER_1.5', 'Con perdedor en 0 tiros y sin cuota live no debe disparar OVER_1.5');
+    }
+
+    const estCongo = VIVO.calcularEstadoEnVivo({
+        minuto: 18, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 0, totalShots: 1, wonCorners: 0, possessionPct: 55 },
+        statsV: { shotsOnTarget: 0, totalShots: 2, wonCorners: 1, possessionPct: 45 },
+        telemetriaDisponible: true, lambdaBaseL: 0.9, lambdaBaseV: 0.9, rho: -0.04
+    });
+    const selCongo = VIVO.seleccionarJugadaEnVivo({
+        info: { partidoId: 'CONGO_18', ligaNombre: 'CAF', minuto: 18, estado: "18'", esEnVivo: true, esFinal: false, telemetriaDisponible: true, cuotas: { H: 2.55, D: 2.90, A: 2.85 }, local: { nombre: 'Congo', goles: 0, rojas: 0 }, visitante: { nombre: 'Comoros', goles: 0, rojas: 0 } },
+        estado: estCongo
+    });
+    if (selCongo.operar && selCongo.jugada) {
+        assert.notEqual(selCongo.jugada.clave, 'E', 'No debe recomendar Empate (1X2) al minuto 18');
+    }
+
+    // 3. Coherencia de tesis activa y pregunta de seguimiento sin repetir nombre de partido
+    const aInicial = {
+        info: { partidoId: 'SEG_1', estado: "28'", minuto: 28, telemetriaDisponible: true, local: { nombre: 'Arsenal', goles: 1 }, visitante: { nombre: 'London City', goles: 1 } },
+        estado: { ...est11, minuto: 28, sotL: 4, sotV: 3, shotsL: 9, shotsV: 6, corL: 4, corV: 2, clrL: 3, clrV: 6 },
+        seleccion: { operar: true, decision: 'JUGADA DETECTADA', jugada: { clave: 'OVER_2.5', tipo: 'TOTALES', jugadaLimpia: 'Más de 2.5 Goles (al menos 1 gol más)', cuotaMercado: 1.65, ev: 0.11 }, motivos: ['Presión ofensiva alta'] }
+    };
+    VIVO.aplicarCoherenciaTesisActiva(aInicial);
+    VIVO.ultimoContextoVivo.partidoId = 'SEG_1';
+    VIVO.ultimoContextoVivo.partidoNombre = 'Arsenal vs London City';
+    VIVO.ultimoContextoVivo.ultimoAnalisis = aInicial;
+    VIVO.ultimoContextoVivo.actualizadoMs = Date.now();
+
+    const aSeguimiento = {
+        info: { partidoId: 'SEG_1', estado: "35'", minuto: 35, telemetriaDisponible: true, local: { nombre: 'Arsenal', goles: 1 }, visitante: { nombre: 'London City', goles: 1 } },
+        estado: { ...est11, minuto: 35, sotL: 4, sotV: 3, shotsL: 10, shotsV: 6, corL: 4, corV: 2, clrL: 4, clrV: 7 },
+        seleccion: { operar: false, decision: 'ESPERAR SEÑAL CLARA', jugada: null, motivos: ['Trámite equilibrado'] }
+    };
+    const rSeg = await VIVO.resolverConsultaEnVivo('le apuesto habra otro gol o no?', {
+        vivosOverride: [{ partidoId: 'SEG_1', local: { nombre: 'Arsenal', goles: 1 }, visitante: { nombre: 'London City', goles: 1 }, estado: "35'" }],
+        analisisOverride: aSeguimiento
+    });
+    assert.equal(rSeg.tipo, 'seguimiento');
+    assert.match(rSeg.texto, /Arsenal.*London City/);
+    assert.match(rSeg.texto, /SÍ entrar a .*Más de 2\.5 Goles/);
+    assert.equal(rSeg.texto.includes('%'), false);
+    assert.equal(/@\d/.test(rSeg.texto), false);
+    VIVO.limpiarTesisActivas();
+});
+
 
 
 
