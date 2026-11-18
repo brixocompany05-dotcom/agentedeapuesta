@@ -1202,7 +1202,7 @@ test('24. Min 45+2 no bloquea como fin de partido, y en arranque o tramo final c
         estado: est10, formaL: formaOfensiva, formaV: { pj: 8, gfMedio: 1.1, gcMedio: 1.5 }
     });
     assert.equal(selHaiti.operar, true, 'En arranque con estudio ofensivo claro debe ofrecer jugada de gol o próximo gol aunque 1X2 no tenga EV');
-    assert.match(selHaiti.jugada.clave, /^(OVER_0\.5|PROX_GOL_L|L|OVER_2\.5)$/);
+    assert.match(selHaiti.jugada.clave, /^(OVER_1\.5|HT_OVER_0\.5|OVER_0\.5|PROX_GOL_L|L|OVER_2\.5)$/);
 
     // Tramo final (min 85) con presión real y xG alto -> recomienda otro gol más (OVER_2.5) en vez de bloquear ciegamente
     const est85 = VIVO.calcularEstadoEnVivo({
@@ -1606,6 +1606,8 @@ test('33. Coherencia FT vs marcador y respaldo por estudio previo en copas sin c
         };
         const sel = VIVO.seleccionarJugadaEnVivo({ info, estado, formaL, formaV });
         assert.equal(sel.operar, true, `En min ${min} con ventaja previa clara de Levante no debe cerrarse sin pronóstico`);
+        assert.notEqual(sel.jugada?.clave, 'OVER_0.5', 'No debe proponer OVER_0.5 partido completo en 1.er tiempo 0-0');
+        assert.match(sel.jugada?.clave || '', /^(L|DNB_L|OVER_1\.5|HT_OVER_0\.5)$/);
         assert.ok(sel.jugada?.cuotaMinima >= 1.35);
 
         const html = VIVO.formatearAnalisisEnVivo({ info, estado, formaL, formaV, seleccion: sel });
@@ -1614,6 +1616,16 @@ test('33. Coherencia FT vs marcador y respaldo por estudio previo en copas sin c
         assert.equal(html.includes('%'), false);
         assert.equal(/@\d/.test(html), false);
     }
+
+    // 2. Alianza Atlético 0-1 Melgar (6 al arco en 23 tiros, 0 despejes) no debe marcar sin puntería ni muro con 0 despejes
+    const estMelgar = VIVO.calcularEstadoEnVivo({
+        minuto: 73, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 6, totalShots: 23, wonCorners: 8, possessionPct: 69, blockedShots: 9, effectiveClearance: 0 },
+        statsV: { shotsOnTarget: 2, totalShots: 7, wonCorners: 2, possessionPct: 31, blockedShots: 0, effectiveClearance: 0, redCards: 1 },
+        telemetriaDisponible: true, lambdaBaseL: 1.5, lambdaBaseV: 1.1, rho: -0.04
+    });
+    assert.equal(estMelgar.tirosSinPunteriaL, false, 'Con 6 tiros al arco no es volumen falso sin puntería');
+    assert.equal(estMelgar.muroDefensivoContraV, false, 'Con 0 despejes no sostiene muro defensivo');
 });
 
 
