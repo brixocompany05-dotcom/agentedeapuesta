@@ -15,7 +15,8 @@
     "llm:probar": "node ia/test_llm.js --probar",
     "odds": "node ia/test_odds.js",
     "prediccion": "node ia/mercados.js",
-    "firebase:subir": "node ia/subir_firebase.js"
+    "firebase:subir": "node ia/subir_firebase.js",
+    "turso:migrar": "node ia/migrar_a_turso.js"
   },
   "keywords": [
     "sports",

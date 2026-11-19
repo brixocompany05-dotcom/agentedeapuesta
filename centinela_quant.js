@@ -601,7 +601,8 @@ async function iniciarCentinela() {
         FB.hidratarDesdeFirebase()
             .then((hid) => {
                 if (hid && hid.ok) {
-                    registrarLog(`☁️ Firestore hidratado: ${hid.restauradosJson} JSONs y ${hid.restauradosFilas} registros restaurados.`);
+                    const motorNube = hid.motor === 'turso' ? 'Turso' : 'Firestore';
+                    registrarLog(`☁️ ${motorNube} hidratado: ${hid.restauradosJson} JSONs y ${hid.restauradosFilas} registros restaurados.`);
                 }
             })
             .catch(() => {})

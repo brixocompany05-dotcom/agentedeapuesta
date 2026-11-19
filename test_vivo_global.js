@@ -1628,6 +1628,92 @@ test('33. Coherencia FT vs marcador y respaldo por estudio previo en copas sin c
     assert.equal(estMelgar.muroDefensivoContraV, false, 'Con 0 despejes no sostiene muro defensivo');
 });
 
+test('34. turso_sync normaliza URL libsql->https, codifica/decodifica argumentos y se desactiva en node --test', () => {
+    const TURSO = require('./ia/turso_sync');
+    assert.equal(TURSO.syncDeshabilitado(), true);
+    assert.equal(TURSO.tursoConfigurado(), false);
+    assert.equal(
+        TURSO.normalizarUrlPipeline('libsql://agente-demo-user.turso.io'),
+        'https://agente-demo-user.turso.io/v2/pipeline'
+    );
+    assert.equal(
+        TURSO.normalizarUrlPipeline('https://agente-demo-user.turso.io/'),
+        'https://agente-demo-user.turso.io/v2/pipeline'
+    );
+    assert.deepEqual(TURSO.codificarArg(null), { type: 'null' });
+    assert.deepEqual(TURSO.codificarArg(42), { type: 'integer', value: '42' });
+    assert.deepEqual(TURSO.codificarArg(1.75), { type: 'float', value: 1.75 });
+    assert.deepEqual(TURSO.codificarArg('ok'), { type: 'text', value: 'ok' });
+    assert.equal(TURSO.decodificarValor({ type: 'integer', value: '1862' }), 1862);
+    assert.equal(TURSO.decodificarValor({ type: 'float', value: 0.50264 }), 0.50264);
+    assert.equal(TURSO.decodificarValor({ type: 'null' }), null);
+});
+
+test('35. Cero "ESPERAR SEÑAL CLARA": siempre entrega mejor lectura con Riesgo ALTO, bloquea Empate min 66 y OVER_2.5 en 2-0 cómodo', () => {
+    // 1. Min 73 0-0 cerrado (tipo Chelsea vs PSG): nunca "ESPERAR SEÑAL CLARA", siempre inclinación real
+    const est73 = VIVO.calcularEstadoEnVivo({
+        minuto: 73, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 2, totalShots: 7, wonCorners: 4, possessionPct: 51, redCards: 0 },
+        statsV: { shotsOnTarget: 2, totalShots: 6, wonCorners: 3, possessionPct: 49, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.25, lambdaBaseV: 1.15, rho: -0.04
+    });
+    const info73 = {
+        partidoId: 'CHE_PSG_73', ligaNombre: 'UEFA', minuto: 73, estado: "73'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+        local: { nombre: 'Chelsea', goles: 0, rojas: 0 },
+        visitante: { nombre: 'PSG', goles: 0, rojas: 0 },
+        cuotas: null
+    };
+    const sel73 = VIVO.seleccionarJugadaEnVivo({ info: info73, estado: est73 });
+    assert.equal(/ESPERAR SEÑAL CLARA/i.test(sel73.decision), false);
+    if (!sel73.operar) {
+        assert.ok(sel73.inclinacion && sel73.inclinacion.jugadaLimpia, 'Debe entregar mejor lectura concreta');
+        assert.ok(sel73.inclinacion.cuotaMinima >= 1.35);
+    }
+    const html73 = VIVO.formatearAnalisisEnVivo({ info: info73, estado: est73, seleccion: sel73 });
+    assert.equal(/ESPERAR SEÑAL CLARA/i.test(html73), false);
+    assert.equal(html73.includes('%'), false);
+    assert.equal(/@\d/.test(html73), false);
+
+    // 2. Min 66 0-0 (tipo Coritiba vs Santos) no debe recomendar Empate (1X2) todavía
+    const est66 = VIVO.calcularEstadoEnVivo({
+        minuto: 66, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 2, totalShots: 6, wonCorners: 3, possessionPct: 48, redCards: 0 },
+        statsV: { shotsOnTarget: 2, totalShots: 7, wonCorners: 4, possessionPct: 52, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.15, lambdaBaseV: 1.25, rho: -0.04
+    });
+    const sel66 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'COR_SAN_66', ligaNombre: 'BRA', minuto: 66, estado: "66'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Coritiba', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Santos', goles: 0, rojas: 0 },
+            cuotas: { live: { H: 3.1, D: 1.91, A: 2.9 } }
+        },
+        estado: est66
+    });
+    assert.notEqual(sel66.jugada?.clave, 'E', 'No debe recomendar Empate (1X2) en min 66');
+
+    // 3. Min 25 2-0 cómodo (tipo Remo vs Chapecoense) sin cuotas live y visita con <2 SOT no debe disparar OVER_2.5
+    const est25 = VIVO.calcularEstadoEnVivo({
+        minuto: 25, golesLocal: 2, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 6, wonCorners: 2, possessionPct: 58, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 42, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.5, lambdaBaseV: 1.0, rho: -0.04
+    });
+    const sel25 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'REM_CHA_25', ligaNombre: 'BRA', minuto: 25, estado: "25'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Remo', goles: 2, rojas: 0 },
+            visitante: { nombre: 'Chapecoense', goles: 0, rojas: 0 },
+            cuotas: null
+        },
+        estado: est25
+    });
+    assert.notEqual(sel25.jugada?.clave, 'OVER_2.5', 'No debe exigir 3er gol temprano en 2-0 cómodo sin respuesta rival');
+});
+
 
 
 

@@ -15,6 +15,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const TURSO = require('./turso_sync');
 
 const RAIZ = path.resolve(__dirname, '..');
 const RUTAS_JSON_SISTEMA = [
@@ -208,12 +209,14 @@ async function escribirLote(items) {
 }
 
 function syncObservacionVivoRow(fila) {
-    if (!fila || !fila.id) return;
+    if (!fila || !fila.id || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncObservacionVivoRow(fila); return; }
     encolarSync(() => escribirDoc('observaciones_vivo', fila.id, fila));
 }
 
 function syncCierrePartidoObservaciones(partidoId, dbSqlite) {
     if (!partidoId || !dbSqlite || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncCierrePartidoObservaciones(dbSqlite, partidoId); return; }
     try {
         const filas = dbSqlite.prepare(`SELECT * FROM observaciones_vivo WHERE partido_id = ?`).all(String(partidoId));
         if (!filas.length) return;
@@ -223,6 +226,7 @@ function syncCierrePartidoObservaciones(partidoId, dbSqlite) {
 
 function syncPrediccionPorId(predId, dbSqlite) {
     if (!predId || !dbSqlite || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncPrediccionPorId(dbSqlite, predId); return; }
     try {
         const fila = dbSqlite.prepare(`SELECT * FROM predicciones_ia WHERE id = ?`).get(String(predId));
         if (fila) encolarSync(() => escribirDoc('predicciones_ia', fila.id, fila));
@@ -231,6 +235,7 @@ function syncPrediccionPorId(predId, dbSqlite) {
 
 function syncPrediccionesPartido(partidoId, dbSqlite) {
     if (!partidoId || !dbSqlite || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncPrediccionesPartido(dbSqlite, partidoId); return; }
     try {
         const filas = dbSqlite.prepare(`SELECT * FROM predicciones_ia WHERE partido_id = ?`).all(String(partidoId));
         if (!filas.length) return;
@@ -240,6 +245,7 @@ function syncPrediccionesPartido(partidoId, dbSqlite) {
 
 function syncCalibracionLiga(ligaId, dbSqlite) {
     if (!ligaId || !dbSqlite || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncCalibracionLiga(dbSqlite, ligaId); return; }
     try {
         const fila = dbSqlite.prepare(`SELECT * FROM calibracion_algoritmo WHERE liga_id = ?`).get(String(ligaId));
         if (fila) encolarSync(() => escribirDoc('calibracion_algoritmo', fila.liga_id, fila));
@@ -248,21 +254,25 @@ function syncCalibracionLiga(ligaId, dbSqlite) {
 
 function syncEventoAprendizaje(id, fila) {
     if (!id || !fila || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncEventoAprendizaje({ id, ...fila }); return; }
     encolarSync(() => escribirDoc('eventos_aprendizaje', id, { id, ...fila }));
 }
 
 function syncConversacion(id, fila) {
     if (!id || !fila || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncConversacion({ id, ...fila }); return; }
     encolarSync(() => escribirDoc('conversaciones', id, { id, ...fila }));
 }
 
 function syncMemoriaUsuario(clave, valor, actualizadoEl) {
     if (!clave || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncMemoriaUsuario({ clave, valor, actualizado_el: actualizadoEl }); return; }
     encolarSync(() => escribirDoc('memoria_usuario', clave, { clave, valor, actualizado_el: actualizadoEl }));
 }
 
 function syncSistema(docId, data) {
     if (!docId || !data || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncSistema(docId, data).catch(() => {}); return; }
     encolarSync(() => escribirDoc('sistema', docId, data));
 }
 
@@ -354,6 +364,9 @@ async function subirTodoAFirebase({ onLog = null } = {}) {
  * (pensado para servidores efímeros como Render que arrancan con disco vacío).
  */
 async function hidratarDesdeFirebase() {
+    if (TURSO.tursoConfigurado()) {
+        return TURSO.hidratarDesdeTurso();
+    }
     const firestore = obtenerFirestore();
     if (!firestore) return { ok: false, motivo: estadoInit.motivo };
 
