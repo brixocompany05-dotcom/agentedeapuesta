@@ -476,12 +476,11 @@ test('Motor Real V2 aplica muro defensivo, respeta veto de Live Odds y no usa fr
     const infoClaro = { ...infoMuro, partidoId: 'CLARO_40', minuto: 40, estado: "40'", local: { nombre: 'Tottenham Hotspur', goles: 1, rojas: 0 } };
     const selClaro = VIVO.seleccionarJugadaEnVivo({ info: infoClaro, estado: estClaro });
     assert.equal(selClaro.operar, true);
-    const texto = VIVO.formatearAnalisisEnVivo({ info: infoClaro, seleccion: selClaro });
+    const texto = VIVO.formatearAnalisisEnVivo({ info: infoClaro, estado: estClaro, seleccion: selClaro });
     assert.equal(/%/.test(texto), false, 'No debe incluir %');
     assert.equal(/@\d/.test(texto), false, 'No debe incluir @cuota');
     assert.match(texto, /Femenino/);
-    assert.match(texto, /DraftKings - Live Odds/);
-    assert.match(texto, /Tabla:/);
+    assert.match(texto, /JUGADA PARA APOSTAR:/);
     assert.match(texto, /despejes/);
     const todasFrases = [
         ...CONOCIMIENTO.FRASES_ASEDIO,
@@ -1173,10 +1172,10 @@ test('23. Arranque temprano (min 9): evalúa estudio previo + cuotas reales + pr
     assert.ok(sel9.jugada.cuotaMercado >= 1.35);
 
     const html9 = VIVO.formatearAnalisisEnVivo({ info: info9, estado: est9, formaL, formaV, seleccion: sel9 });
-    assert.match(html9, /Estudio previo:/);
-    assert.match(html9, /Últimos PJ:/);
+    assert.match(html9, /Proyección:/);
     assert.match(html9, /Al descanso \(1T\):/);
     assert.match(html9, /Cuota /);
+    assert.match(html9, /Riesgo: (BAJO|MEDIO|ALTO)/);
     assert.equal(html9.includes('%'), false);
     assert.equal(/@\d/.test(html9), false);
 });
@@ -1350,8 +1349,8 @@ test('28. Medición real de riesgo (BAJO/MEDIO/ALTO) y sugerencia de si arriesga
     };
     const selNoOp = VIVO.seleccionarJugadaEnVivo({ info: infoNoOp, estado: estNoOp });
     const htmlNoOp = VIVO.formatearAnalisisEnVivo({ info: infoNoOp, estado: estNoOp, seleccion: selNoOp });
-    assert.match(htmlNoOp, /Riesgo \((BAJO|MEDIO|ALTO)\):/);
-    assert.match(htmlNoOp, /Sugerencia:/);
+    assert.match(htmlNoOp, /Riesgo: (BAJO|MEDIO|ALTO)/);
+    assert.match(htmlNoOp, /JUGADA:/);
     assert.equal(htmlNoOp.includes('%'), false);
     assert.equal(/@\d/.test(htmlNoOp), false);
 });
@@ -1452,7 +1451,7 @@ test('30. Coherencia 1T (1-1 con gol HT), bloqueo fallos reales (Niger/Congo/Cro
     });
     assert.equal(rSeg.tipo, 'seguimiento');
     assert.match(rSeg.texto, /Arsenal.*London City/);
-    assert.match(rSeg.texto, /SÍ entrar a .*Más de 2\.5 Goles/);
+    assert.match(rSeg.texto, /Jugada:.*Más de 2\.5 Goles/);
     assert.equal(rSeg.texto.includes('%'), false);
     assert.equal(/@\d/.test(rSeg.texto), false);
     VIVO.limpiarTesisActivas();
@@ -1507,7 +1506,7 @@ test('31. Filtro volumen falso de tiros, mercado BTTS_SI y cuota mínima rentabl
     );
 
     const htmlBtts = VIVO.formatearAnalisisEnVivo({ info: infoBtts, estado: estBtts, seleccion: selBtts });
-    assert.match(htmlBtts, /Entra en Apuesta Total si paga >= \d+\.\d{2}/);
+    assert.match(htmlBtts, /Cuota min\. \d+\.\d{2}/);
     assert.equal(htmlBtts.includes('%'), false);
     assert.equal(/@\d/.test(htmlBtts), false);
 

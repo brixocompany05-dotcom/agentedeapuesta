@@ -117,6 +117,7 @@ function parsearMinuto(estado) {
     if (!estado) return { minuto: 0, esTiempoAnadido: false };
     const s = String(estado).trim();
     if (/HT|Halftime|Descanso|Entretiempo/i.test(s)) return { minuto: 45, esTiempoAnadido: false };
+    if (/AET|Pens|Penalt|Shootout/i.test(s)) return { minuto: 120, esTiempoAnadido: true, esPenales: true };
     if (/FT|Final/i.test(s)) return { minuto: 90, esTiempoAnadido: false };
 
     const anadido = s.match(/(\d+)\s*['’]?\s*\+\s*(\d+)/);
@@ -140,9 +141,10 @@ function mapearEventoScoreboard(ev) {
     if (!loc || !vis) return null;
 
     const state = ev.status?.type?.state || comp.status?.type?.state || '';
-    const esFinal = !!(ev.status?.type?.completed || comp.status?.type?.completed || state === 'post');
-    const esEnVivo = state === 'in' && !esFinal;
     const estadoDetalle = ev.status?.type?.detail || comp.status?.type?.detail || '';
+    const esPenalesOFinal = /\b(AET-pens|FT-Pens|Pens|Penalties|Shootout|Final)\b/i.test(estadoDetalle);
+    const esFinal = !!(ev.status?.type?.completed || comp.status?.type?.completed || state === 'post' || esPenalesOFinal);
+    const esEnVivo = state === 'in' && !esFinal;
     const ligaId = ev.league?.slug || comp.league?.slug || ev.season?.slug || 'soccer';
     const ligaNombre = ev.league?.name || comp.league?.name || ev.season?.slug || 'Fútbol';
 
@@ -1973,7 +1975,7 @@ function etiquetaLigaVisible(ligaId, ligaNombre) {
     const base = ligaNombre || ligaId || 'Fútbol';
     if (/\bncaa\b/i.test(raw)) return /ncaa/i.test(base) ? base : `NCAA · ${base}`;
     if (/(?:^|\.)w(?:\.|$)|women|femenin|feminin|nwsl/i.test(raw)) {
-        return /femenin/i.test(base) ? base : `♀️ Femenino · ${base}`;
+        return /femenin/i.test(base) ? base : `Femenino · ${base}`;
     }
     if (/\bu21\b|\bu20\b|\bu19\b|sub-?2[01]/i.test(raw)) {
         return /u2[01]|sub/i.test(base) ? base : `Sub-21 · ${base}`;
@@ -2576,70 +2578,42 @@ function formatearAnalisisPrevia(analisis) {
     const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
     const r3 = resumenTresPreguntasPrevia(analisis);
 
-    let msg = `📅 <b>PRONÓSTICO PRE-PARTIDO (ANTES DEL PITAZO)</b>\n` +
-        `⚽ <b>${loc} vs ${vis}</b>\n` +
-        `🏆 ${ligaVis} · 🕒 ${info.estado || 'Programado'}\n\n`;
+    let msg = `<b>PRONÓSTICO PRE-PARTIDO</b>\n` +
+        `<b>${loc} vs ${vis}</b> (${ligaVis} | ${info.estado || 'Programado'})\n`;
 
-    const partesPrevio = [];
-    if (formaL?.pj || formaV?.pj) {
-        partesPrevio.push(`Últimos PJ ESPN: ${loc} (${formaL?.pj || 0} PJ: ${formaL?.victorias ?? 0}G-${formaL?.empates ?? 0}E-${formaL?.derrotas ?? 0}P, ${formaL?.gfMedio ?? '-'} GF/${formaL?.gcMedio ?? '-'} GC) vs ${vis} (${formaV?.pj || 0} PJ: ${formaV?.victorias ?? 0}G-${formaV?.empates ?? 0}E-${formaV?.derrotas ?? 0}P, ${formaV?.gfMedio ?? '-'} GF/${formaV?.gcMedio ?? '-'} GC)`);
-    }
-    if (info.tabla?.local?.rank && info.tabla?.visita?.rank) {
-        partesPrevio.push(`Tabla: #${info.tabla.local.rank} (${info.tabla.local.points ?? '-'} pts) vs #${info.tabla.visita.rank} (${info.tabla.visita.points ?? '-'} pts)`);
-    }
     if (info.cuotas?.H && info.cuotas?.A) {
-        const totL = info.cuotas.lineaTotales && info.cuotas.Over ? ` · O/U ${info.cuotas.lineaTotales}: ${info.cuotas.Over}/${info.cuotas.Under}` : '';
-        partesPrevio.push(`Cuotas previas (${info.cuotas.proveedor || 'casa'}): ${loc} ${info.cuotas.H} | Empate ${info.cuotas.D} | ${vis} ${info.cuotas.A}${totL}`);
-    }
-    if (partesPrevio.length) {
-        msg += `📊 <b>Estudio previo:</b>\n${partesPrevio.map(x => `• ${x}`).join('\n')}\n\n`;
+        const totL = info.cuotas.lineaTotales && info.cuotas.Over ? ` | O/U ${info.cuotas.lineaTotales}: ${info.cuotas.Over}/${info.cuotas.Under}` : '';
+        msg += `Cuotas: ${loc} ${info.cuotas.H} | Empate ${info.cuotas.D} | ${vis} ${info.cuotas.A}${totL}\n`;
     }
 
-    msg += `🏆 <b>1. ¿Quién gana? (Final FT):</b> ${r3.quienGana} · marcador final proyectado ${r3.marFT}.\n` +
-        `🥅 <b>2. ¿Ambos equipos marcan? (BTTS):</b> ${r3.bttsTexto}.\n` +
-        `⏱️ <b>3. ¿Cómo queda la 1.ª mitad? (1T):</b> ${r3.htTexto}.\n\n`;
+    msg += `<b>1. ¿Quién gana? (Final FT):</b> ${r3.quienGana} (${r3.marFT})\n` +
+        `<b>2. ¿Ambos equipos marcan? (BTTS):</b> ${r3.bttsTexto}\n` +
+        `<b>3. ¿Cómo queda la 1.ª mitad? (1T):</b> ${r3.htTexto}\n`;
 
     let riesgoNivel = 'MEDIO';
-    let riesgoDesc = 'Previa estadística antes de ver la cancha en vivo';
-    if (!seleccion?.operar) {
-        riesgoNivel = 'ALTO';
-        riesgoDesc = 'Sin ventaja clara previa';
-    } else if (seleccion.jugada?.cuotaMercado && !info.esPreviaDirecta && (formaL?.pj >= 6 && formaV?.pj >= 6)) {
-        riesgoNivel = 'BAJO';
-        riesgoDesc = 'Respaldo sólido entre forma reciente ESPN y cuotas reales';
-    } else if (!info.cuotas) {
-        riesgoNivel = 'MEDIO';
-        riesgoDesc = 'Basado en forma reciente ESPN sin cuotas de casa publicadas para el cruce';
-    }
-    msg += `⚖️ <b>Riesgo (${riesgoNivel}):</b> ${riesgoDesc}.\n\n`;
+    if (!seleccion?.operar) riesgoNivel = 'ALTO';
+    else if (seleccion.jugada?.cuotaMercado && !info.esPreviaDirecta && (formaL?.pj >= 6 && formaV?.pj >= 6)) riesgoNivel = 'BAJO';
 
     if (seleccion?.operar && seleccion?.jugada) {
         const j = seleccion.jugada;
         const cTxt = j.cuotaMercado
             ? `Cuota ${Number(j.cuotaMercado).toFixed(2)}`
-            : `Entra en Apuesta Total si paga >= ${Number(j.cuotaMinima || 1.40).toFixed(2)}`;
-        msg += `🎯 <b>JUGADA PRE-PARTIDO: ${j.jugadaLimpia} · ${cTxt}</b>\n`;
+            : `Cuota min. ${Number(j.cuotaMinima || 1.40).toFixed(2)}`;
+        msg += `<b>JUGADA PRE-PARTIDO:</b> ${j.jugadaLimpia} | ${cTxt} | Riesgo: ${riesgoNivel}\n`;
         if (seleccion.alternativa) {
             const altC = seleccion.alternativa.cuotaMercado
-                ? ` (Cuota ${Number(seleccion.alternativa.cuotaMercado).toFixed(2)})`
-                : ` (mín. >= ${Number(seleccion.alternativa.cuotaMinima || 1.40).toFixed(2)})`;
-            msg += `🔁 <b>Opción alternativa:</b> ${seleccion.alternativa.jugadaLimpia}${altC}\n`;
+                ? `Cuota ${Number(seleccion.alternativa.cuotaMercado).toFixed(2)}`
+                : `Cuota min. ${Number(seleccion.alternativa.cuotaMinima || 1.40).toFixed(2)}`;
+            msg += `<b>Alternativa:</b> ${seleccion.alternativa.jugadaLimpia} (${altC})\n`;
         }
-        msg += `💡 <b>Cómo se cobra:</b> ${j.explicacion}\n`;
+    } else if (seleccion?.inclinacion) {
+        const inc = seleccion.inclinacion;
+        msg += `<b>JUGADA PRE-PARTIDO:</b> ${inc.jugadaLimpia} | Cuota min. ${Number(inc.cuotaMinima).toFixed(2)} | Riesgo: ALTO\n`;
     } else {
-        const inc = seleccion?.inclinacion;
-        if (inc) {
-            msg += `🎯 <b>MEJOR LECTURA (RIESGO ALTO): ${inc.jugadaLimpia} · Solo si Apuesta Total paga >= ${Number(inc.cuotaMinima).toFixed(2)}</b>\n` +
-                `💡 <b>Cómo se cobra:</b> ${inc.explicacion}\n` +
-                `⚠️ <i>Partido parejo sin ventaja clara previa; si decides entrar, usa stake mínimo o pasa.</i>\n`;
-        } else {
-            msg += `⚠️ <b>${seleccion?.decision || 'PARTIDO CERRADO · RIESGO ALTO'}</b>\n` +
-                `${(seleccion?.motivos || []).map(m => `• ${m}`).join('\n')}\n`;
-        }
+        msg += `<b>Estado:</b> Sin datos suficientes para pronosticar.\n`;
     }
 
-    msg += `\n📡 <i>Cuando empiece el partido escribe /radar o vuelve a consultarlo para seguimiento EN VIVO con telemetría real.</i>`;
-    return msg.replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
+    return msg.trim().replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
 }
 
 async function escanearPreviaHoy(maxAnalizar = 8) {
@@ -2658,7 +2632,7 @@ async function escanearPreviaHoy(maxAnalizar = 8) {
             totalProgramados: 0,
             oportunidades: [],
             todos,
-            texto: `📅 <b>PREVIA DE HOY (ANTES DEL PITAZO)</b>\n\nNo hay partidos próximos programados pendientes de inicio ahora mismo en ESPN.\n👉 Usa <b>/radar</b> para ver si hay alguno <b>EN VIVO</b> o pregúntame directo por dos clubes (ej. <i>"Barcelona vs Madrid"</i>).`
+            texto: `<b>PREVIA DE HOY</b>\nSin partidos programados pendientes en ESPN.`
         };
     }
 
@@ -2668,7 +2642,7 @@ async function escanearPreviaHoy(maxAnalizar = 8) {
     )).filter(Boolean);
 
     const oportunidades = analizados.filter(a => a.seleccion?.operar && a.seleccion?.jugada);
-    let msg = `📅 <b>PRONÓSTICOS PRE-PARTIDO DE HOY</b> (${programados.length} programados en ESPN · ${analizados.length} estudiados)\n\n`;
+    let msg = `<b>PRONÓSTICOS PRE-PARTIDO DE HOY</b> (${analizados.length} de ${programados.length})\n\n`;
 
     analizados.forEach((a, i) => {
         const { info, seleccion } = a;
@@ -2676,26 +2650,24 @@ async function escanearPreviaHoy(maxAnalizar = 8) {
         const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
         const j = seleccion?.jugada;
         const inc = seleccion?.inclinacion;
-        const cTxt = j
-            ? (j.cuotaMercado ? `Cuota ${Number(j.cuotaMercado).toFixed(2)}` : `Apuesta Total >= ${Number(j.cuotaMinima || 1.40).toFixed(2)}`)
-            : (inc ? `Riesgo ALTO · Apuesta Total >= ${Number(inc.cuotaMinima || 1.40).toFixed(2)}` : 'Sin datos suficientes');
-        msg += `<b>${i + 1}. ${info.local.nombre} vs ${info.visitante.nombre}</b> (${ligaVis})\n` +
-            `🕒 ${info.estado}\n` +
-            `• 🏆 FT: ${r3.quienGana} (${r3.marFT}) · ⏱️ 1T: ${r3.htTexto}\n` +
-            `• 🥅 BTTS: ${r3.bttsTexto}\n` +
-            (j
-                ? `• 🎯 <b>Jugada:</b> ${j.jugadaLimpia} (${cTxt})\n\n`
-                : (inc
-                    ? `• ⚠️ <b>Mejor lectura (Riesgo ALTO):</b> ${inc.jugadaLimpia} (${cTxt})\n\n`
-                    : `• ⚠️ <b>Lectura:</b> Partido muy cerrado sin datos suficientes\n\n`));
+        const jugadaFinal = j || inc;
+        const riesgo = j ? (j.cuotaMercado ? 'BAJO' : 'MEDIO') : 'ALTO';
+        const cTxt = jugadaFinal
+            ? (jugadaFinal.cuotaMercado ? `Cuota ${Number(jugadaFinal.cuotaMercado).toFixed(2)}` : `Cuota min. ${Number(jugadaFinal.cuotaMinima || 1.40).toFixed(2)}`)
+            : '';
+        msg += `<b>${i + 1}. ${info.local.nombre} vs ${info.visitante.nombre}</b> (${ligaVis} | ${info.estado})\n` +
+            `FT: ${r3.quienGana} (${r3.marFT}) | 1T: ${r3.htTexto}\n` +
+            `BTTS: ${r3.bttsTexto}\n` +
+            (jugadaFinal
+                ? `<b>Jugada:</b> ${jugadaFinal.jugadaLimpia} | ${cTxt} | Riesgo: ${riesgo}\n\n`
+                : `<b>Jugada:</b> Sin datos suficientes\n\n`);
     });
 
-    msg += `👉 <i>Escribe el nombre de cualquier partido de la lista para ver su estudio previo completo, o usa <b>/radar</b> solo para partidos <b>EN VIVO</b>.</i>`;
     return {
         totalProgramados: programados.length,
         oportunidades,
         todos,
-        texto: msg.replace(/%/g, ' pct').replace(/@(\d)/g, '$1')
+        texto: msg.trim().replace(/%/g, ' pct').replace(/@(\d)/g, '$1')
     };
 }
 
@@ -2968,52 +2940,38 @@ function formatearAnalisisEnVivo(analisis) {
     const { info, estado, formaL, formaV, seleccion } = analisis;
     const marcador = `${info.local.goles} - ${info.visitante.goles}`;
     const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
-    const encabezado = `⚽ <b>${info.local.nombre} ${marcador} ${info.visitante.nombre}</b>\n` +
-        `🏆 ${ligaVis} · ⏱️ ${info.estado || info.minuto + "'"}`;
+    const encabezado = `<b>${info.local.nombre} ${marcador} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"} | ${ligaVis})`;
 
-    const partesPrevio = [];
-    if (formaL?.pj || formaV?.pj) {
-        partesPrevio.push(`Últimos PJ: ${info.local.nombre} (${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} GF/${formaL?.gcMedio ?? '-'} GC) vs ${info.visitante.nombre} (${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} GF/${formaV?.gcMedio ?? '-'} GC)`);
-    }
-    if (info.tabla?.local?.rank && info.tabla?.visita?.rank) {
-        partesPrevio.push(`Tabla: #${info.tabla.local.rank} (${info.tabla.local.points ?? '-'} pts) vs #${info.tabla.visita.rank} (${info.tabla.visita.points ?? '-'} pts)`);
-    }
-    const bloquePrevio = partesPrevio.length ? `\n📚 <b>Estudio previo:</b> ${partesPrevio.join(' · ')}` : '';
     const tendencia = describirTendenciaModelo(analisis);
-    const lineaTendencia = tendencia ? `\n🧭 <b>Proyección:</b> ${tendencia}` : '';
+    const lineaTendencia = tendencia ? `\n<b>Proyección:</b> ${tendencia}` : '';
     const riesgo = evaluarRiesgoYSugerencia(analisis);
-    const bloqueRiesgo = `\n⚖️ <b>Riesgo (${riesgo.nivel}):</b> ${riesgo.resumen}\n🎲 <b>Sugerencia:</b> ${riesgo.sugerencia}`;
+
+    const datosCancha = (info.telemetriaDisponible && estado)
+        ? `\n<b>Datos:</b> ${info.local.nombre} ${estado.sotL} al arco (${estado.shotsL} tiros, ${estado.corL} córners, ${estado.clrL} despejes) vs ${info.visitante.nombre} ${estado.sotV} al arco (${estado.shotsV} tiros, ${estado.corV} córners, ${estado.clrV} despejes).`
+        : ((formaL?.pj || formaV?.pj)
+            ? `\n<b>Previo:</b> ${info.local.nombre} (${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} GF/${formaL?.gcMedio ?? '-'} GC) vs ${info.visitante.nombre} (${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} GF/${formaV?.gcMedio ?? '-'} GC).`
+            : '');
 
     if (!seleccion.operar) {
-        const motivos = seleccion.motivos.map(m => `• ${m}`).join('\n');
         const inc = seleccion.inclinacion;
         const bloqueInc = inc
-            ? `🎯 <b>MEJOR LECTURA (RIESGO ALTO): ${inc.jugadaLimpia} · Solo si Apuesta Total paga >= ${Number(inc.cuotaMinima).toFixed(2)}</b>\n` +
-              `💡 <b>Cómo se cobra:</b> ${inc.explicacion}\n` +
-              `⚠️ <i>${seleccion.decision}: no hay ventaja táctica clara; entra solo con stake mínimo o pasa.</i>\n\n`
-            : `⚠️ <b>DECISIÓN: ${seleccion.decision}</b>\n\n`;
-        return `${encabezado}${bloquePrevio}${lineaTendencia}${bloqueRiesgo}\n\n` +
-            `${bloqueInc}` +
-            `🔎 <b>LECTURA EN VIVO:</b>\n${motivos}\n\n` +
-            `💡 <i>Escribe /radar si quieres ver las jugadas más fuertes activas ahora mismo.</i>`;
+            ? `\n<b>JUGADA:</b> ${inc.jugadaLimpia} | Cuota min. ${Number(inc.cuotaMinima).toFixed(2)} | Riesgo: ALTO`
+            : `\n<b>DECISIÓN:</b> ${seleccion.decision} | Riesgo: ALTO`;
+        return `${encabezado}${lineaTendencia}${bloqueInc}${datosCancha}`.replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
     }
 
     const j = seleccion.jugada;
     const probMin = obtenerProbTesis(j.clave, estado) || 0.62;
     const cMin = Number(j.cuotaMinima || Math.max(1.35, Math.min(3.50, 1.05 / Math.max(probMin, 0.30))));
     const cuotaTxt = Number.isFinite(Number(j.cuotaMercado))
-        ? ` · Cuota ${Number(j.cuotaMercado).toFixed(2)} (mín. rentable ${cMin.toFixed(2)})`
-        : ` · Entra en Apuesta Total si paga >= ${cMin.toFixed(2)}`;
+        ? ` | Cuota ${Number(j.cuotaMercado).toFixed(2)} (min. ${cMin.toFixed(2)})`
+        : ` | Cuota min. ${cMin.toFixed(2)}`;
     const alt = seleccion.alternativa
-        ? `\n🔁 <b>Opción alternativa:</b> ${seleccion.alternativa.jugadaLimpia}`
+        ? `\n<b>Alternativa:</b> ${seleccion.alternativa.jugadaLimpia}`
         : '';
-    const motivos = seleccion.motivos.map(m => `• ${m}`).join('\n');
 
-    return `${encabezado}${bloquePrevio}${lineaTendencia}${bloqueRiesgo}\n\n` +
-        `🎯 <b>JUGADA PARA APOSTAR: ${j.jugadaLimpia}${cuotaTxt}</b>` +
-        `${alt}\n` +
-        `💡 <b>Cómo se cobra:</b> ${j.explicacion}\n\n` +
-        `🔎 <b>POR QUÉ TIENE VENTAJA:</b>\n${motivos}`;
+    return `${encabezado}${lineaTendencia}\n<b>JUGADA PARA APOSTAR:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${alt}${datosCancha}`
+        .replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
 }
 
 /**
@@ -3025,7 +2983,7 @@ async function escanearRadarEnVivo(maxCandidatos = 16) {
         return {
             totalEnVivo: 0,
             oportunidades: [],
-            texto: '📡 <b>RADAR EN VIVO</b>\n\nNo hay partidos jugándose en este instante en ESPN.'
+            texto: '<b>RADAR EN VIVO</b>\nSin partidos en juego en ESPN.'
         };
     }
 
@@ -3052,51 +3010,52 @@ async function escanearRadarEnVivo(maxCandidatos = 16) {
         .filter(r => r.seleccion?.operar)
         .sort((a, b) => scoreOrden(b) - scoreOrden(a));
 
-    const lineaResumenCerrado = r => {
+    const lineaResumenCerrado = (r, idx) => {
         const inc = r.seleccion?.inclinacion;
         const det = inc
-            ? `${inc.jugadaLimpia} (Riesgo ALTO · mín. ${Number(inc.cuotaMinima).toFixed(2)})`
+            ? `Jugada: ${inc.jugadaLimpia} | Cuota min. ${Number(inc.cuotaMinima).toFixed(2)} | Riesgo: ALTO`
             : r.seleccion.decision;
-        return `• ${r.info.local.nombre} ${r.info.local.goles}-${r.info.visitante.goles} ${r.info.visitante.nombre} (${r.info.estado || r.info.minuto + "'"}) — ${det}`;
+        return `<b>${idx + 1}. ${r.info.local.nombre} ${r.info.local.goles}-${r.info.visitante.goles} ${r.info.visitante.nombre}</b> (${r.info.estado || r.info.minuto + "'"})\n${det}`;
     };
 
     if (!oportunidades.length) {
-        const resumenVivos = resultados.slice(0, 6).map(lineaResumenCerrado).join('\n');
+        const resumenVivos = resultados.slice(0, 6).map(lineaResumenCerrado).join('\n\n');
         return {
             totalEnVivo: vivos.length,
             oportunidades: [],
-            texto: `📡 <b>RADAR EN VIVO (${vivos.length} partidos en juego)</b>\n\n` +
-                `⚠️ <b>Sin jugadas de riesgo bajo/medio ahora mismo; estas son las mejores lecturas reales (Riesgo ALTO):</b>\n\n` +
-                `${resumenVivos}\n\n` +
-                `💡 <i>Escríbeme el nombre de cualquier partido en vivo (ej: "Barca vs Madrid") para ver el estudio completo.</i>`
+            texto: `<b>RADAR EN VIVO (${vivos.length} en juego)</b>\n\n${resumenVivos}`
         };
     }
 
     const top = oportunidades.slice(0, 5);
     const idsTop = new Set(top.map(op => op.info.partidoId));
-    const otros = resultados.filter(r => !idsTop.has(r.info.partidoId)).slice(0, 8);
+    const otros = resultados.filter(r => !idsTop.has(r.info.partidoId)).slice(0, 6);
 
-    let msg = `📡 <b>RADAR EN VIVO (${vivos.length} en juego · ${oportunidades.length} con ventaja clara)</b>\n\n`;
+    let msg = `<b>RADAR EN VIVO (${vivos.length} en juego | ${oportunidades.length} fuertes)</b>\n\n`;
     top.forEach((op, idx) => {
-        const { info, seleccion } = op;
+        const { info, estado, seleccion } = op;
         const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
-        const razones = seleccion.motivos.slice(0, 2).map(m => `🔎 ${m}`).join('\n');
         const jR = seleccion.jugada;
+        const riesgoR = evaluarRiesgoYSugerencia(op).nivel;
         const cuotaRadarTxt = Number.isFinite(Number(jR.cuotaMercado))
-            ? ` · Cuota ${Number(jR.cuotaMercado).toFixed(2)}`
-            : (jR.cuotaMinima ? ` · Cuota mín. rentable ${Number(jR.cuotaMinima).toFixed(2)} en Apuesta Total` : '');
-        msg += `<b>${idx + 1}. ${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"} · ${ligaVis})\n` +
-            `🎯 <b>Jugada:</b> ${jR.jugadaLimpia}${cuotaRadarTxt}\n` +
-            `${razones || `🔎 ${jR.explicacion}`}\n\n`;
+            ? `Cuota ${Number(jR.cuotaMercado).toFixed(2)}`
+            : `Cuota min. ${Number(jR.cuotaMinima || 1.35).toFixed(2)}`;
+        const statsLinea = info.telemetriaDisponible
+            ? `\nDatos: ${info.local.nombre} ${estado.sotL} al arco (${estado.shotsL} tiros) vs ${info.visitante.nombre} ${estado.sotV} al arco (${estado.shotsV} tiros)`
+            : '';
+        msg += `<b>${idx + 1}. ${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"} | ${ligaVis})\n` +
+            `<b>Jugada:</b> ${jR.jugadaLimpia} | ${cuotaRadarTxt} | Riesgo: ${riesgoR}${statsLinea}\n\n`;
     });
     if (otros.length) {
-        msg += `📋 <b>Otros en juego (Riesgo ALTO / cerrados · ${otros.length}):</b>\n` +
-            otros.map(lineaResumenCerrado).join('\n') +
-            '\n\n';
+        msg += `<b>Otros en juego (Riesgo ALTO):</b>\n` +
+            otros.map((r, i) => {
+                const inc = r.seleccion?.inclinacion;
+                const det = inc ? `${inc.jugadaLimpia} (min. ${Number(inc.cuotaMinima).toFixed(2)})` : r.seleccion.decision;
+                return `${i + 1}. ${r.info.local.nombre} ${r.info.local.goles}-${r.info.visitante.goles} ${r.info.visitante.nombre} (${r.info.estado || r.info.minuto + "'"}) — ${det}`;
+            }).join('\n');
     }
-    msg += `👉 <i>Escribe el nombre de cualquiera de estos partidos para ver la lectura táctica completa.</i>`;
 
-    return { totalEnVivo: vivos.length, oportunidades, texto: msg };
+    return { totalEnVivo: vivos.length, oportunidades, texto: msg.trim() };
 }
 
 function inferirProbMercadoUsuario(textoSeg, estado) {
@@ -3168,22 +3127,22 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null } = {
         }
         const aprobadas = patasEvaluadas.filter(p => p.ok);
         if (!aprobadas.length) {
-            const det = patasEvaluadas.map(p => `• ${p.partido || p.texto}: ❌ ${p.motivo}`).join('\n');
+            const det = patasEvaluadas.map(p => `- ${p.partido || p.texto}: ${p.motivo}`).join('\n');
             return {
                 tipo: 'ticket',
-                texto: `🎟️ <b>REVISIÓN DE TICKET (Apuesta Total)</b>\n\n⛔ Ninguna selección pasó el filtro de rentabilidad:\n${det || '• No pude identificar partidos en vivo con ese texto.'}\n\n💡 <i>Prueba con cuotas más altas o usa <b>/ticket</b> para armar uno automático con los partidos en vivo.</i>`,
+                texto: `<b>REVISIÓN DE TICKET</b>\nNinguna selección tiene valor positivo:\n${det || '- Partido no identificado en vivo.'}`,
                 analisis: null
             };
         }
         const cuotaTotal = aprobadas.reduce((acc, p) => acc * p.cuota, 1);
         const pago10 = (10 * cuotaTotal).toFixed(2);
-        const lineas = aprobadas.map((p, i) => `${i + 1}. ✅ <b>${p.partido}</b>\n   🎯 ${p.jugada} · Cuota ${p.cuota.toFixed(2)} · Riesgo ${p.riesgo}`);
-        const desc = patasEvaluadas.filter(p => !p.ok).map(p => `• ❌ ${p.partido || p.texto} (${p.motivo})`).join('\n');
+        const lineas = aprobadas.map((p, i) => `${i + 1}. <b>${p.partido}</b>\n   ${p.jugada} | Cuota ${p.cuota.toFixed(2)} | Riesgo ${p.riesgo}`);
+        const desc = patasEvaluadas.filter(p => !p.ok).map(p => `- ${p.partido || p.texto} (${p.motivo})`).join('\n');
         return {
             tipo: 'ticket',
-            texto: `🎟️ <b>TICKET ARMADO (${aprobadas.length} jugada${aprobadas.length > 1 ? 's' : ''})</b>\n\n${lineas.join('\n')}` +
-                (desc ? `\n\n🚫 <b>Descartadas:</b>\n${desc}` : '') +
-                `\n\n💰 <b>Cuota total:</b> ${cuotaTotal.toFixed(2)} (por cada S/ 10 cobras S/ ${pago10})`,
+            texto: `<b>TICKET ARMADO (${aprobadas.length})</b>\n\n${lineas.join('\n')}` +
+                (desc ? `\n\n<b>Descartadas:</b>\n${desc}` : '') +
+                `\n\n<b>Cuota total:</b> ${cuotaTotal.toFixed(2)} (S/ 10 -> S/ ${pago10})`,
             analisis: null
         };
     }
@@ -3193,7 +3152,7 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null } = {
     if (!ops.length) {
         return {
             tipo: 'ticket',
-            texto: `🎟️ <b>ARMADOR DE TICKET EN VIVO</b>\n\n⏸️ Ahora mismo no hay jugadas en vivo con ventaja clara para armar boleto rentable (${radar.totalEnVivo || 0} partidos en juego).\n💡 <i>Vuelve a probar en unos minutos o dime tus cuotas de Apuesta Total (ej: "ticket: Equipo A over 2.5 cuota 1.70").</i>`,
+            texto: `<b>TICKET EN VIVO</b>\nSin jugadas de riesgo bajo/medio ahora mismo (${radar.totalEnVivo || 0} en juego).`,
             analisis: null
         };
     }
@@ -3209,20 +3168,20 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null } = {
         const riesgo = evaluarRiesgoYSugerencia(op);
         if (Number.isFinite(c) && c > 1.01) {
             cuotaComb *= c;
-            return `${i + 1}. <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n   🎯 ${j.jugadaLimpia} · Cuota ${c.toFixed(2)} · Riesgo ${riesgo.nivel}`;
+            return `${i + 1}. <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n   ${j.jugadaLimpia} | Cuota ${c.toFixed(2)} | Riesgo ${riesgo.nivel}`;
         }
         todasConCuota = false;
-        const minTxt = j.cuotaMinima ? `Cuota mín. rentable ${Number(j.cuotaMinima).toFixed(2)} en Apuesta Total` : 'Sin cuota live en ESPN (revisa en Apuesta Total)';
-        return `${i + 1}. <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n   🎯 ${j.jugadaLimpia} · ${minTxt} · Riesgo ${riesgo.nivel}`;
+        const minTxt = j.cuotaMinima ? `Cuota min. ${Number(j.cuotaMinima).toFixed(2)}` : 'Sin cuota live';
+        return `${i + 1}. <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n   ${j.jugadaLimpia} | ${minTxt} | Riesgo ${riesgo.nivel}`;
     });
 
     const resumenPago = todasConCuota
-        ? `\n\n💰 <b>Cuota combinada:</b> ${cuotaComb.toFixed(2)} (por cada S/ 10 cobras S/ ${(10 * cuotaComb).toFixed(2)})`
-        : `\n\n💡 <i>Algunas ligas no publican su cuota exacta en ESPN: revisa cuánto paga cada una en Apuesta Total y mándame "ticket: partido a X.XX" para validar si es rentable antes de apostar.</i>`;
+        ? `\n\n<b>Cuota combinada:</b> ${cuotaComb.toFixed(2)} (S/ 10 -> S/ ${(10 * cuotaComb).toFixed(2)})`
+        : '';
 
     return {
         tipo: 'ticket',
-        texto: `🎟️ <b>TICKET SUGERIDO EN VIVO (${elegidas.length} jugada${elegidas.length > 1 ? 's' : ''})</b>\n\n${lineas.join('\n')}${resumenPago}`,
+        texto: `<b>TICKET SUGERIDO EN VIVO (${elegidas.length})</b>\n\n${lineas.join('\n')}${resumenPago}`,
         analisis: elegidas[0] || null
     };
 }
@@ -3378,6 +3337,27 @@ const ultimoContextoVivo = {
     actualizadoMs: 0
 };
 
+function hidratarContextoConversacionDesdeDB() {
+    if (ultimoContextoVivo.historialTurnos.length > 0) return;
+    if (process.env.NODE_TEST_CONTEXT) return;
+    try {
+        const db = require('../base_datos_quant').obtenerDB();
+        const rows = db.prepare(`SELECT pregunta, partido, respuesta FROM conversaciones ORDER BY id DESC LIMIT 10`).all();
+        if (!rows || !rows.length) return;
+        ultimoContextoVivo.historialTurnos = rows.reverse().map(r => ({
+            pregunta: String(r.pregunta || '').slice(0, 200),
+            respuesta: String(r.respuesta || '').replace(/<[^>]+>/g, '').slice(0, 320),
+            partido: r.partido || null,
+            ts: Date.now()
+        }));
+        const ultimoConPartido = [...ultimoContextoVivo.historialTurnos].reverse().find(h => h.partido);
+        if (ultimoConPartido && !ultimoContextoVivo.partidoNombre) {
+            ultimoContextoVivo.partidoNombre = ultimoConPartido.partido;
+            ultimoContextoVivo.actualizadoMs = Date.now();
+        }
+    } catch (e) {}
+}
+
 function registrarTurnoContexto(pregunta, respuesta, partido = null) {
     ultimoContextoVivo.historialTurnos.push({
         pregunta: String(pregunta || '').slice(0, 200),
@@ -3385,12 +3365,12 @@ function registrarTurnoContexto(pregunta, respuesta, partido = null) {
         partido: partido || ultimoContextoVivo.partidoNombre || null,
         ts: Date.now()
     });
-    if (ultimoContextoVivo.historialTurnos.length > 6) {
+    if (ultimoContextoVivo.historialTurnos.length > 10) {
         ultimoContextoVivo.historialTurnos.shift();
     }
 }
 
-function formatearSeguimientoPartido(pregunta, analisisActual, analisisPrevio = null, historialTurnos = []) {
+function formatearSeguimientoPartido(pregunta, analisisActual, analisisPrevio = null) {
     if (analisisActual?.esPrevia) {
         return formatearAnalisisPrevia(analisisActual);
     }
@@ -3407,28 +3387,27 @@ function formatearSeguimientoPartido(pregunta, analisisActual, analisisPrevio = 
     if (prevJ && String(analisisPrevio?.info?.partidoId) === String(info.partidoId)) {
         if (seleccion?.operar && seleccion?.jugada) {
             segTxt = prevJ === seleccion.jugada.jugadaLimpia
-                ? `\n🔁 <b>Seguimiento:</b> Misma línea que antes (${prevJ}), sigue activa ahora en el ${minVis}.`
-                : `\n🔁 <b>Seguimiento:</b> Antes veíamos ${prevJ} (min ${analisisPrevio.estado?.minuto || '-'}'); ahora el guion marca ${seleccion.jugada.jugadaLimpia}.`;
-        } else {
-            segTxt = `\n🔁 <b>Seguimiento:</b> Antes te marqué ${prevJ} (min ${analisisPrevio.estado?.minuto || '-'}'); ahora bajó la ventaja: si ya entraste mantén sin agregar más, si no entraste mejor esperar.`;
+                ? `\nSeguimiento: misma jugada (${prevJ}) activa en el ${minVis}.`
+                : `\nSeguimiento: antes ${prevJ} (min ${analisisPrevio.estado?.minuto || '-'}'), ahora ${seleccion.jugada.jugadaLimpia}.`;
+        } else if (seleccion?.inclinacion) {
+            segTxt = `\nSeguimiento: antes ${prevJ}, ahora lectura ${seleccion.inclinacion.jugadaLimpia} (Riesgo ALTO).`;
         }
-    } else if (historialTurnos.length) {
-        segTxt = `\n🔁 <b>Seguimiento:</b> Sobre lo último que revisamos de ${loc} vs ${vis}.`;
     }
 
     const statsLinea = info.telemetriaDisponible
-        ? `\n📊 <b>En cancha (${minVis}):</b> ${loc} ${estado.sotL} al arco (${estado.shotsL} tiros, ${estado.corL} córners, ${estado.clrL} despejes) vs ${vis} ${estado.sotV} al arco (${estado.shotsV} tiros, ${estado.corV} córners, ${estado.clrV} despejes).`
-        : `\n📊 <b>En cancha (${minVis}):</b> ESPN no entrega estadísticas en vivo para este encuentro.`;
+        ? `\nDatos (${minVis}): ${loc} ${estado.sotL} al arco (${estado.shotsL} tiros, ${estado.corL} córners) vs ${vis} ${estado.sotV} al arco (${estado.shotsV} tiros, ${estado.corV} córners).`
+        : '';
 
-    const cuotaTxt = seleccion?.jugada?.cuotaMercado ? ` · Cuota ${Number(seleccion.jugada.cuotaMercado).toFixed(2)}` : '';
-    const veredicto = seleccion?.operar && seleccion?.jugada
-        ? `✅ <b>Veredicto ahora:</b> SÍ entrar a <b>${seleccion.jugada.jugadaLimpia}${cuotaTxt}</b>.`
-        : `⏸️ <b>Veredicto ahora:</b> NO entrar / esperar (${seleccion?.decision || 'sin ventaja clara'}).`;
+    const jFinal = (seleccion?.operar && seleccion?.jugada) ? seleccion.jugada : seleccion?.inclinacion;
+    const cFinal = jFinal?.cuotaMercado
+        ? `Cuota ${Number(jFinal.cuotaMercado).toFixed(2)}`
+        : (jFinal?.cuotaMinima ? `Cuota min. ${Number(jFinal.cuotaMinima).toFixed(2)}` : '');
+    const veredicto = jFinal
+        ? `<b>Jugada:</b> ${jFinal.jugadaLimpia}${cFinal ? ` | ${cFinal}` : ''} | Riesgo: ${seleccion?.operar ? riesgo.nivel : 'ALTO'}`
+        : `<b>Estado:</b> ${seleccion?.decision || 'Partido cerrado'}`;
 
-    return `⚽ <b>${loc} ${marcador} ${vis}</b> · ⏱️ ${minVis}${segTxt}\n` +
-        `🧭 <b>Proyección:</b> ${tendencia}${statsLinea}\n` +
-        `⚖️ <b>Riesgo (${riesgo.nivel}):</b> ${riesgo.resumen}\n` +
-        `🎲 <b>Sugerencia:</b> ${riesgo.sugerencia}\n\n` +
+    return `<b>${loc} ${marcador} ${vis}</b> (${minVis})${segTxt}\n` +
+        `<b>Proyección:</b> ${tendencia}${statsLinea}\n` +
         `${veredicto}`;
 }
 
@@ -3436,6 +3415,7 @@ function formatearSeguimientoPartido(pregunta, analisisActual, analisisPrevio = 
  * Punto de entrada unificado para CLI y Telegram (solo partidos EN VIVO).
  */
 async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
+    hidratarContextoConversacionDesdeDB();
     const t = String(textoUsuario || '').trim();
     const n = norm(t);
 
@@ -3502,11 +3482,11 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
         ? { encontrado: false }
         : await buscarPartidoEnVivoGlobal(t);
     if (!busq.encontrado) {
-        const esSeguimientoDecision = !tieneCruceExplicito && /\b(apuesto|apostar|entro|entrar|meto|arriesg|riesgo|otro gol|gol|empate|gana|1t|primer\s*tiempo|primera\s*mitad|antes del descanso|seguro|segura|jugada|recomend|dices|dijiste|entonces|paso|hago)\b/.test(n);
+        const esSeguimientoDecision = !tieneCruceExplicito && /\b(apuesto|apostar|entro|entrar|meto|arriesg|riesgo|otro gol|gol|empate|gana|ambos|marcan|btts|cuota|1t|2t|primer\s*tiempo|primera\s*mitad|segundo\s*tiempo|antes del descanso|seguro|segura|jugada|recomend|dices|dijiste|entonces|paso|hago|ese|esa|otro|otra|porque|por que|pq|detalle|mas)\b/.test(n);
         const pideLectura1T = !tieneCruceExplicito && /\b(primer\s*tiempo|primera\s*mitad|1t\b|antes del descanso|otro gol|arriesgar|riesgo)\b/.test(n);
 
         const vivos = opts.vivosOverride || await obtenerPartidosGlobal({ soloEnVivo: true }).catch(() => []);
-        const tieneCtxReciente = ultimoContextoVivo.partidoId && (Date.now() - ultimoContextoVivo.actualizadoMs) < 30 * 60 * 1000;
+        const tieneCtxReciente = ultimoContextoVivo.partidoId && (Date.now() - ultimoContextoVivo.actualizadoMs) < 4 * 60 * 60 * 1000;
         let matchCtx = tieneCtxReciente ? vivos.find(p => String(p.partidoId) === String(ultimoContextoVivo.partidoId)) : null;
         if (!matchCtx && ultimoContextoVivo.historialTurnos.length) {
             const turnoConPartido = [...ultimoContextoVivo.historialTurnos].reverse().find(h => h.partido);
