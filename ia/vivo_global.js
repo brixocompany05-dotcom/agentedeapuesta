@@ -507,6 +507,47 @@ async function obtenerResumenEnVivoESPN(eventId) {
     const idVisita = awayComp?.id ? String(awayComp.id) : (awayComp?.team?.id ? String(awayComp.team.id) : null);
     const nombreLocal = homeComp?.team?.displayName || 'Local';
     const nombreVisita = awayComp?.team?.displayName || 'Visitante';
+    const ligaSlug = data.header?.league?.slug || 'soccer';
+
+    if ((!cuotas || !cuotas.H) && typeof ODDS.obtenerCuotasTheOddsAPI === 'function') {
+        try {
+            const cAlt = await ODDS.obtenerCuotasTheOddsAPI(ligaSlug, nombreLocal, nombreVisita);
+            if (cAlt) cuotas = cuotas ? { ...cAlt, ...cuotas, H: cuotas.H || cAlt.H, D: cuotas.D || cAlt.D, A: cuotas.A || cAlt.A, Over: cuotas.Over || cAlt.Over, Under: cuotas.Under || cAlt.Under, lineaTotales: cuotas.lineaTotales || cAlt.lineaTotales } : cAlt;
+        } catch (e) {}
+    }
+
+    // Alineaciones confirmadas y detección de rotación fuerte (>= 5 cambios vs último XI)
+    let alineaciones = null;
+    try {
+        const rosters = Array.isArray(data.rosters) ? data.rosters : [];
+        const rHome = rosters.find(r => r.homeAway === 'home');
+        const rAway = rosters.find(r => r.homeAway === 'away');
+        const extTit = r => Array.isArray(r?.roster)
+            ? r.roster.filter(p => p.starter).map(p => ({ nombre: p.athlete?.displayName || '', posicion: p.position?.abbreviation || '' })).filter(p => p.nombre)
+            : [];
+        const titL = extTit(rHome);
+        const titV = extTit(rAway);
+        if (titL.length >= 9 || titV.length >= 9) {
+            const LE = require('../lineups_engine');
+            const cL = titL.length >= 9 ? LE.calcularCambios(nombreLocal, titL) : { cambios: 0 };
+            const cV = titV.length >= 9 ? LE.calcularCambios(nombreVisita, titV) : { cambios: 0 };
+            if (!process.env.NODE_TEST_CONTEXT) {
+                if (titL.length >= 9) LE.guardarAlineacion(nombreLocal, titL);
+                if (titV.length >= 9) LE.guardarAlineacion(nombreVisita, titV);
+            }
+            alineaciones = {
+                disponible: true,
+                titularesL: titL.length,
+                titularesV: titV.length,
+                cambiosL: cL.cambios || 0,
+                cambiosV: cV.cambios || 0,
+                rotacionFuerteL: (cL.cambios || 0) >= 5,
+                rotacionFuerteV: (cV.cambios || 0) >= 5,
+                formacionL: rHome?.formation || '',
+                formacionV: rAway?.formation || ''
+            };
+        }
+    } catch (e) {}
 
     const buscarEnTabla = (teamId, teamName) => {
         const grupos = Array.isArray(data.standings?.groups) ? data.standings.groups : [];
@@ -586,6 +627,7 @@ async function obtenerResumenEnVivoESPN(eventId) {
         statsV,
         telemetriaDisponible,
         cuotas,
+        alineaciones,
         tabla: {
             local: buscarEnTabla(idLocal, nombreLocal),
             visita: buscarEnTabla(idVisita, nombreVisita)
@@ -2385,6 +2427,19 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
         }
     }
 
+    if (!process.env.NODE_TEST_CONTEXT) {
+        try {
+            const PREV_AP = require('./previa_aprendizaje');
+            const bonosPrev = PREV_AP.obtenerBonosMercadoPrevia();
+            for (const cand of candidatos) {
+                const b = PREV_AP.bucketMercadoPrevia(cand.clave);
+                if (b && Number.isFinite(bonosPrev[b])) {
+                    cand.score = +(cand.score + bonosPrev[b]).toFixed(4);
+                }
+            }
+        } catch (e) {}
+    }
+
     candidatos.sort((a, b) => b.score - a.score);
     if (!candidatos.length) {
         const inclinacion = calcularMejorInclinacion(info, estado);
@@ -2451,6 +2506,7 @@ async function analizarPartidoPrevia(partidoBase) {
         local: { id: partidoBase.local?.id, nombre: resumen?.local?.nombre || partidoBase.local?.nombre || 'Local', goles: 0, rojas: 0 },
         visitante: { id: partidoBase.visitante?.id, nombre: resumen?.visitante?.nombre || partidoBase.visitante?.nombre || 'Visitante', goles: 0, rojas: 0 },
         cuotas: resumen?.cuotas || null,
+        alineaciones: resumen?.alineaciones || null,
         tabla: resumen?.tabla || null,
         ultimos5: resumen?.ultimos5 || null
     };
@@ -2464,6 +2520,17 @@ async function analizarPartidoPrevia(partidoBase) {
         cuotas: info.cuotas
     });
     const base = calibrarLambdasPreviaConTotales(baseCruda, info.cuotas, { ligaId: info.ligaId, ligaNombre: info.ligaNombre });
+
+    // Ajuste real por rotación fuerte confirmada en alineaciones (>= 5 cambios vs último XI)
+    if (info.alineaciones?.disponible) {
+        if (info.alineaciones.rotacionFuerteL && !info.alineaciones.rotacionFuerteV) {
+            base.lambdaBaseL = +(base.lambdaBaseL * 0.88).toFixed(3);
+            base.lambdaBaseV = +(base.lambdaBaseV * 1.08).toFixed(3);
+        } else if (info.alineaciones.rotacionFuerteV && !info.alineaciones.rotacionFuerteL) {
+            base.lambdaBaseV = +(base.lambdaBaseV * 0.88).toFixed(3);
+            base.lambdaBaseL = +(base.lambdaBaseL * 1.08).toFixed(3);
+        }
+    }
 
     const estado = calcularEstadoEnVivo({
         minuto: 0,
@@ -2495,7 +2562,11 @@ async function analizarPartidoPrevia(partidoBase) {
     }
 
     const seleccion = seleccionarJugadaPrevia({ info, estado, formaL, formaV });
-    return { esPrevia: true, info, base, formaL, formaV, estado, seleccion };
+    const resultado = { esPrevia: true, info, base, formaL, formaV, estado, seleccion };
+    if (!process.env.NODE_TEST_CONTEXT && !info.esPreviaDirecta) {
+        try { require('./previa_aprendizaje').registrarPronosticoPrevia(resultado); } catch (e) {}
+    }
+    return resultado;
 }
 
 function resumenTresPreguntasPrevia(analisis) {
@@ -2535,12 +2606,12 @@ function resumenTresPreguntasPrevia(analisis) {
     }
 
     // 2. Ambos equipos marcan (BTTS)
-    let bttsTexto = 'Escenario dividido en Ambos Anotan (mejor validar al inicio en vivo)';
-    if (p.btts >= 0.57 && lamL >= 1.02 && lamV >= 0.92) {
-        bttsTexto = `SÍ anotan ambos (los dos llegan con promedio goleador positivo: ${loc} ${lamL.toFixed(2)} y ${vis} ${lamV.toFixed(2)} goles esperados)`;
+    let bttsTexto = `Dividido (${loc} ${lamL.toFixed(2)} vs ${vis} ${lamV.toFixed(2)} xG)`;
+    if (p.btts >= 0.60 && lamL >= 1.10 && lamV >= 1.00) {
+        bttsTexto = `SÍ (${loc} ${lamL.toFixed(2)} y ${vis} ${lamV.toFixed(2)} xG)`;
     } else if ((1 - p.btts) >= 0.62 && Math.min(lamL, lamV) <= 0.78) {
         const debil = lamL < lamV ? loc : vis;
-        bttsTexto = `NO anotan ambos (se espera que ${debil} tenga muy poca producción ofensiva: ${Math.min(lamL, lamV).toFixed(2)} goles esperados)`;
+        bttsTexto = `NO (${debil} con baja producción: ${Math.min(lamL, lamV).toFixed(2)} xG)`;
     }
 
     // 3. Primera mitad (1T) coherente con ladoFT y diferencia real HT
@@ -2584,6 +2655,12 @@ function formatearAnalisisPrevia(analisis) {
     if (info.cuotas?.H && info.cuotas?.A) {
         const totL = info.cuotas.lineaTotales && info.cuotas.Over ? ` | O/U ${info.cuotas.lineaTotales}: ${info.cuotas.Over}/${info.cuotas.Under}` : '';
         msg += `Cuotas: ${loc} ${info.cuotas.H} | Empate ${info.cuotas.D} | ${vis} ${info.cuotas.A}${totL}\n`;
+    }
+    if (info.alineaciones?.disponible && (info.alineaciones.rotacionFuerteL || info.alineaciones.rotacionFuerteV)) {
+        const rotPartes = [];
+        if (info.alineaciones.rotacionFuerteL) rotPartes.push(`${loc} ${info.alineaciones.cambiosL} cambios`);
+        if (info.alineaciones.rotacionFuerteV) rotPartes.push(`${vis} ${info.alineaciones.cambiosV} cambios`);
+        msg += `Alineación (rotación): ${rotPartes.join(' | ')}\n`;
     }
 
     msg += `<b>1. ¿Quién gana? (Final FT):</b> ${r3.quienGana} (${r3.marFT})\n` +

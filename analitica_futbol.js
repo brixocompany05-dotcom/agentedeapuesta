@@ -806,24 +806,18 @@ async function procesarConsulta(mensaje, partidos) {
     if (/^(\/clear|\/new|\/limpiar|\/reset|limpiar|reiniciar|nueva consulta|empezar de nuevo)$/i.test(texto)) {
         const { limpiarHistorial } = require('./historial');
         limpiarHistorial();
-        return `🧹 <b>CONVERSACIÓN REINICIADA</b>\n\n` +
-               `Memoria limpia. Escríbeme un partido <b>EN VIVO</b> o usa los 3 comandos disponibles:\n` +
-               `• <b>/radar</b> — Mejores jugadas EN VIVO ahora mismo\n` +
-               `• <b>/historial</b> — Historial de pronósticos (✅ acertados y ❌ fallados)\n` +
-               `• <b>/aprendizaje</b> — Qué ha aprendido el motor`;
+        return `<b>MEMORIA REINICIADA</b>\nComandos: /radar | /hoy | /ticket | /historial | /aprendizaje`;
     }
 
     // 3. Saludos y bienvenida (/start, /ayuda, "hola", "buenas", etc.)
     if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|que tal|como estas|que haces|saludos|\/start|\/ayuda|menu)$/i.test(texto)) {
-        return `👋 <b>Analista Deportivo EN VIVO + Previa + Aprendizaje Continuo</b>\n\n` +
-               `Analizo <b>partidos EN VIVO</b> con telemetría real en cancha y también <b>pronósticos pre-partido de hoy</b> antes del pitazo.\n\n` +
-               `⚡ <b>Comandos disponibles:</b>\n` +
-               `• <b>/radar</b> — Buscar las mejores jugadas EN VIVO ahora\n` +
-               `• <b>/hoy</b> — Pronósticos pre-partido de hoy (antes del pitazo)\n` +
-               `• <b>/ticket</b> — Armar ticket con cuotas y pagos\n` +
-               `• <b>/historial</b> — Historial de pronósticos (✅ aciertos y ❌ fallos)\n` +
-               `• <b>/aprendizaje</b> — Ver qué ha aprendido el motor\n\n` +
-               `También puedes escribirme cualquier partido (ej. <code>Barca vs Madrid</code> o <code>previa Real Madrid vs Inter</code>).`;
+        return `<b>COMANDOS DISPONIBLES</b>\n` +
+               `/radar — Mejores jugadas en vivo\n` +
+               `/hoy — Pronósticos pre-partido de hoy (FT, BTTS, 1T)\n` +
+               `/ticket — Armar ticket con cuotas\n` +
+               `/historial — Aciertos y fallos (en vivo y previa)\n` +
+               `/aprendizaje — Estado del modelo\n` +
+               `O escribe directo un partido (ej: Barca vs Madrid).`;
     }
 
     // 4. Conocimiento vivo y retroalimentación acumulada
@@ -835,7 +829,16 @@ async function procesarConsulta(mensaje, partidos) {
     // 4.5 Historial de pronósticos (/historial, /paper, /pronosticos)
     if (/^(historial|paper|pronosticos|aciertos|\/historial|\/paper|\/pronosticos|\/aciertos)$/i.test(texto)) {
         const BT = require('./ia/backtest_roi');
-        return BT.formatearHistorialTexto(BT.obtenerHistorialReciente(15));
+        let out = BT.formatearHistorialTexto(BT.obtenerHistorialReciente(15));
+        try {
+            const PREV_AP = require('./ia/previa_aprendizaje');
+            const rp = PREV_AP.resumenPreviaAuditoria(6);
+            if (rp.cerrados > 0) {
+                const det = rp.ultimos.map(u => `${u.acierto_jugada === 1 ? 'GANADA' : 'PERDIDA'} | ${u.local} ${u.goles_l}-${u.goles_v} ${u.visitante} (${u.mercado})`).join('\n');
+                out += `\n\n<b>PRE-PARTIDO (/hoy) AUDITADO</b>\nJugadas: ${rp.jugadaG}G / ${rp.jugadaP}P | BTTS: ${rp.bttsG}G / ${rp.bttsP}P` + (det ? `\n${det}` : '');
+            }
+        } catch (e) {}
+        return out;
     }
 
     // 6.5 Ratings online

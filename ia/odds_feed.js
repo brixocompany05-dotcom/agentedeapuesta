@@ -245,11 +245,128 @@ function derivarDe1X2(c) {
     return out;
 }
 
+const MAPA_LIGA_THE_ODDS = {
+    'eng.1': 'soccer_epl',
+    'eng.2': 'soccer_efl_champ',
+    'esp.1': 'soccer_spain_la_liga',
+    'esp.2': 'soccer_spain_segunda_division',
+    'ita.1': 'soccer_italy_serie_a',
+    'ger.1': 'soccer_germany_bundesliga',
+    'fra.1': 'soccer_france_ligue_one',
+    'por.1': 'soccer_portugal_primeira_liga',
+    'ned.1': 'soccer_netherlands_eredivisie',
+    'bra.1': 'soccer_brazil_campeonato',
+    'bra.2': 'soccer_brazil_serie_b',
+    'arg.1': 'soccer_argentina_primera_division',
+    'mex.1': 'soccer_mexico_ligamx',
+    'usa.1': 'soccer_usa_mls',
+    'uefa.champions': 'soccer_uefa_champs_league',
+    'uefa.europa': 'soccer_uefa_europa_league',
+    'conmebol.libertadores': 'soccer_conmebol_copa_libertadores',
+    'conmebol.sudamericana': 'soccer_conmebol_copa_sudamericana'
+};
+
+const cacheTheOdds = new Map();
+
+function normEquipoOdds(s) {
+    return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function coincideEquipoOdds(a, b) {
+    const na = normEquipoOdds(a), nb = normEquipoOdds(b);
+    if (!na || !nb) return false;
+    if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+    const ta = new Set(na.split(' ').filter(t => t.length >= 3));
+    const tb = new Set(nb.split(' ').filter(t => t.length >= 3));
+    let inter = 0;
+    for (const t of ta) if (tb.has(t)) inter++;
+    return inter >= 1 && inter >= Math.min(ta.size, tb.size) * 0.5;
+}
+
+/**
+ * Conector opcional gratuito a The Odds API (500 créditos/mes gratis).
+ * Solo se activa si existe `THE_ODDS_API_KEY`; cachea 10 min por liga.
+ */
+async function obtenerCuotasTheOddsAPI(ligaId, local, visita) {
+    const apiKey = String(process.env.THE_ODDS_API_KEY || '').trim();
+    if (!apiKey || process.env.NODE_TEST_CONTEXT) return null;
+    const sportKey = MAPA_LIGA_THE_ODDS[String(ligaId || '').toLowerCase()];
+    if (!sportKey) return null;
+
+    let eventos = null;
+    const cached = cacheTheOdds.get(sportKey);
+    if (cached && (Date.now() - cached.ts) < 10 * 60 * 1000) {
+        eventos = cached.data;
+    } else {
+        try {
+            const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${encodeURIComponent(apiKey)}&regions=eu,us&markets=h2h,totals&oddsFormat=decimal`;
+            const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+            if (!resp.ok) return null;
+            eventos = await resp.json();
+            if (Array.isArray(eventos)) cacheTheOdds.set(sportKey, { ts: Date.now(), data: eventos });
+        } catch (e) {
+            return null;
+        }
+    }
+    if (!Array.isArray(eventos) || !eventos.length) return null;
+
+    const ev = eventos.find(e => coincideEquipoOdds(e.home_team, local) && coincideEquipoOdds(e.away_team, visita));
+    if (!ev || !Array.isArray(ev.bookmakers) || !ev.bookmakers.length) return null;
+
+    const hs = [], ds = [], as = [], overs = [], unders = [];
+    let linea = null;
+    for (const bm of ev.bookmakers.slice(0, 6)) {
+        const mH2H = bm.markets?.find(m => m.key === 'h2h');
+        if (mH2H && Array.isArray(mH2H.outcomes)) {
+            const oH = mH2H.outcomes.find(o => coincideEquipoOdds(o.name, ev.home_team))?.price;
+            const oA = mH2H.outcomes.find(o => coincideEquipoOdds(o.name, ev.away_team))?.price;
+            const oD = mH2H.outcomes.find(o => /^draw$/i.test(o.name))?.price;
+            if (oH > 1.01) hs.push(Number(oH));
+            if (oD > 1.01) ds.push(Number(oD));
+            if (oA > 1.01) as.push(Number(oA));
+        }
+        const mTot = bm.markets?.find(m => m.key === 'totals');
+        if (mTot && Array.isArray(mTot.outcomes)) {
+            const oOver = mTot.outcomes.find(o => /^over$/i.test(o.name));
+            const oUnder = mTot.outcomes.find(o => /^under$/i.test(o.name));
+            if (oOver?.price > 1.01 && oUnder?.price > 1.01 && Number.isFinite(Number(oOver.point))) {
+                if (linea === null || Math.abs(Number(oOver.point) - 2.5) < Math.abs(linea - 2.5)) {
+                    linea = Number(oOver.point);
+                    overs.length = 0; unders.length = 0;
+                }
+                if (Number(oOver.point) === linea) {
+                    overs.push(Number(oOver.price));
+                    unders.push(Number(oUnder.price));
+                }
+            }
+        }
+    }
+
+    const avg = arr => arr.length ? +(arr.reduce((x, y) => x + y, 0) / arr.length).toFixed(3) : null;
+    const H = avg(hs), D = avg(ds), A = avg(as);
+    const Over = avg(overs), Under = avg(unders);
+    if (!H && !Over) return null;
+
+    return {
+        proveedor: 'TheOddsAPI (consenso)',
+        H, D, A,
+        lineaTotales: linea,
+        Over, Under,
+        Over25: linea === 2.5 ? Over : null,
+        Under25: linea === 2.5 ? Under : null,
+        completo1X2: !!(H && D && A),
+        completosTotales: !!(linea && Over && Under),
+        fuente: 'the_odds_api'
+    };
+}
+
 module.exports = {
     desdeAmericano,
     desdeDecimal,
     implicita,
     extraerCuotas,
     derivarDe1X2,
-    probImplicitaMercado
+    probImplicitaMercado,
+    obtenerCuotasTheOddsAPI,
+    MAPA_LIGA_THE_ODDS
 };

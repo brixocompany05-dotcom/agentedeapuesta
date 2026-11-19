@@ -1713,6 +1713,61 @@ test('35. Cero "ESPERAR SEÑAL CLARA": siempre entrega mejor lectura con Riesgo 
     assert.notEqual(sel25.jugada?.clave, 'OVER_2.5', 'No debe exigir 3er gol temprano en 2-0 cómodo sin respuesta rival');
 });
 
+test('36. Auditoría y auto-calibración pre-partido (/hoy), rotación en alineaciones y conector The Odds API', async () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const PREV = require('./ia/previa_aprendizaje');
+    const ODDS = require('./ia/odds_feed');
+
+    const dbMem = new DatabaseSync(':memory:');
+    PREV.asegurarTablaPrevia(dbMem);
+
+    // Registrar y cerrar 8 partidos BTTS_SI (6 ganados, 2 perdidos -> bono positivo)
+    for (let i = 1; i <= 8; i++) {
+        PREV.registrarPronosticoPrevia({
+            info: {
+                partidoId: `PREV_AUD_${i}`, ligaId: 'bra.1', ligaNombre: 'Serie A',
+                local: { nombre: `Local${i}` }, visitante: { nombre: `Visita${i}` },
+                fecha: new Date('2026-11-19T18:00:00Z')
+            },
+            estado: { probs: { L: 0.45, E: 0.25, V: 0.30, btts: 0.68 }, ht: { pL: 0.40, pE: 0.35, pV: 0.25 } },
+            seleccion: { operar: true, jugada: { clave: 'BTTS_SI', mercado: 'Ambos Equipos Anotan (Sí)', cuotaMercado: 1.80, prob: 0.68 } }
+        }, dbMem);
+        const gana = i <= 6;
+        const cerr = PREV.cerrarPronosticoPrevia(`PREV_AUD_${i}`, { gL: gana ? 2 : 1, gV: gana ? 1 : 0, gL_HT: 1, gV_HT: 0 }, dbMem);
+        assert.equal(cerr.cerrado, 1);
+        assert.equal(cerr.acierto_jugada, gana ? 1 : 0);
+        assert.equal(cerr.acierto_btts, gana ? 1 : 0);
+        assert.equal(cerr.acierto_ht, 1);
+    }
+
+    const bonos = PREV.obtenerBonosMercadoPrevia(dbMem);
+    assert.ok(bonos.BTTS_SI > 0, `Con 6/8 (75%) debe otorgar bono positivo, obtuvo ${bonos.BTTS_SI}`);
+    const res = PREV.resumenPreviaAuditoria(5, dbMem);
+    assert.equal(res.cerrados, 8);
+    assert.equal(res.jugadaG, 6);
+    assert.equal(res.jugadaP, 2);
+
+    // Conector The Odds API cubre ligas sudamericanas/europeas y se desactiva en node --test
+    assert.equal(ODDS.MAPA_LIGA_THE_ODDS['bra.1'], 'soccer_brazil_campeonato');
+    assert.equal(ODDS.MAPA_LIGA_THE_ODDS['conmebol.libertadores'], 'soccer_conmebol_copa_libertadores');
+    assert.equal(await ODDS.obtenerCuotasTheOddsAPI('bra.1', 'Flamengo', 'Palmeiras'), null);
+
+    // Rotación fuerte confirmada aparece limpia en formatearAnalisisPrevia
+    const htmlRot = VIVO.formatearAnalisisPrevia({
+        info: {
+            partidoId: 'ROT_1', ligaId: 'esp.copa', ligaNombre: 'Copa', estado: 'Programado',
+            local: { nombre: 'Club A' }, visitante: { nombre: 'Club B' },
+            cuotas: null,
+            alineaciones: { disponible: true, cambiosL: 6, cambiosV: 1, rotacionFuerteL: true, rotacionFuerteV: false }
+        },
+        estado: { probs: { L: 0.35, E: 0.30, V: 0.35, btts: 0.50 }, ht: { pL: 0.30, pE: 0.40, pV: 0.30, pGolAntesDescanso: 0.55, marcadorHT: '0-0' }, lambdaBaseL: 1.0, lambdaBaseV: 1.1 },
+        seleccion: { operar: false, decision: 'PREVIA CERRADA · RIESGO ALTO', inclinacion: { jugadaLimpia: 'Club B o Empate (X2)', cuotaMinima: 1.55 } }
+    });
+    assert.match(htmlRot, /Alineación \(rotación\): Club A 6 cambios/);
+    assert.equal(htmlRot.includes('%'), false);
+    assert.equal(/@\d/.test(htmlRot), false);
+});
+
 
 
 

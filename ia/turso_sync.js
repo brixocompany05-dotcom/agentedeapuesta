@@ -19,12 +19,14 @@ const RUTAS_JSON_SISTEMA = [
     { docId: 'modelo_vivo_aprendido', ruta: path.join(__dirname, 'modelo_vivo_aprendido.json') },
     { docId: 'parametros_candidato', ruta: path.join(__dirname, 'parametros_candidato.json') },
     { docId: 'analisis_calibracion', ruta: path.join(__dirname, 'analisis_calibracion.json') },
-    { docId: 'ratings', ruta: path.join(RAIZ, 'ratings.json') }
+    { docId: 'ratings', ruta: path.join(RAIZ, 'ratings.json') },
+    { docId: 'lineups_history', ruta: path.join(RAIZ, 'lineups_history.json') }
 ];
 
 const TABLAS_SQLITE = [
     { tabla: 'observaciones_vivo', idCol: 'id' },
     { tabla: 'predicciones_ia', idCol: 'id' },
+    { tabla: 'predicciones_previa', idCol: 'partido_id' },
     { tabla: 'calibracion_algoritmo', idCol: 'liga_id' },
     { tabla: 'eventos_aprendizaje', idCol: 'id' },
     { tabla: 'partidos_monitoreados', idCol: 'id' },
@@ -185,6 +187,7 @@ function obtenerSqliteLocal() {
     const dbSqlite = require('../base_datos_quant').obtenerDB();
     try { require('./auto_alimentacion').asegurarTablas(); } catch (e) {}
     try { require('./memoria_casos').asegurarTablaObservaciones(dbSqlite); } catch (e) {}
+    try { require('./previa_aprendizaje').asegurarTablaPrevia(dbSqlite); } catch (e) {}
     return dbSqlite;
 }
 

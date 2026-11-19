@@ -262,15 +262,15 @@ async function escucharMensajesTelegram() {
                 const esComandoEstado = COMANDOS_DE_ESTADO.test(texto) || COMANDOS_DE_ESTADO.test(textoOriginal);
 
                 if (esCortesia) {
-                    respuesta = '👍 Listo. Dime cualquier partido <b>EN VIVO</b> (ej: <i>"Barca vs Madrid"</i>) o usa <b>/radar</b>.';
+                    respuesta = 'Listo. Escribe un partido o usa /radar o /hoy.';
                 } else if (esComandoEstado) {
                     try {
                         respuesta = await procesarConsulta(texto, []);
                     } catch (e) {
-                        respuesta = `⛔ No se pudo resolver el comando: ${e.message}`;
+                        respuesta = `Error al resolver comando: ${e.message}`;
                     }
                 } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal)) {
-                    respuesta = `⚡ Comandos disponibles:\n• <b>/radar</b> — Mejores jugadas EN VIVO\n• <b>/hoy</b> — Pronósticos pre-partido de hoy (1T, FT y Ambos Anotan)\n• <b>/ticket</b> — Armar ticket con cuotas y pagos\n• <b>/historial</b> — Aciertos y fallos de pronósticos\n• <b>/aprendizaje</b> — Qué ha aprendido el motor`;
+                    respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Pronósticos pre-partido\n/ticket — Armar ticket con cuotas\n/historial — Aciertos y fallos\n/aprendizaje — Estado del modelo`;
                 } else {
                     try {
                         respuesta = await Promise.race([
@@ -279,11 +279,11 @@ async function escucharMensajesTelegram() {
                         ]);
                         registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
                     } catch (e) {
-                        respuesta = `⛔ No se pudo analizar en vivo: ${e.message}`;
+                        respuesta = `Error consultando partido: ${e.message}`;
                     }
                 }
 
-                const respLimpia = String(respuesta || '').replace(/={10,}/g, '').trim() || 'ℹ️ No encontré datos en vivo para responder esa consulta. Prueba /radar o escribe el nombre de un partido en juego.';
+                const respLimpia = String(respuesta || '').replace(/={10,}/g, '').trim() || 'Sin datos para esa consulta. Usa /radar o /hoy.';
                 try {
                     await enviarMensajeTelegram(conf, msg.chat.id, respLimpia);
                 } catch (errEnv) {
@@ -338,7 +338,27 @@ async function cicloCentinela() {
             );
         }
 
-        // 2) Verificar partidos finalizados (en scoreboard actual + pendientes en BD / observaciones_vivo)
+        // 1B) Capturar pronósticos pre-partido próximos (< 3h) para auditoría y auto-calibración de /hoy
+        try {
+            const PREV_AP = require('./ia/previa_aprendizaje');
+            PREV_AP.asegurarTablaPrevia(db);
+            const yaGuardados = new Set(
+                db.prepare(`SELECT partido_id FROM predicciones_previa WHERE cerrado = 0`).all().map(r => String(r.partido_id))
+            );
+            const ahoraMs = Date.now();
+            const proximos = globales
+                .filter(p => p && !p.esEnVivo && !p.esFinal && p.id && !yaGuardados.has(String(p.id)) && !VIVO.esLigaUniversitaria(p.ligaId, p.ligaNombre))
+                .filter(p => {
+                    const tMs = p.fecha instanceof Date ? p.fecha.getTime() : Date.parse(p.fecha);
+                    return Number.isFinite(tMs) && tMs > ahoraMs && (tMs - ahoraMs) <= 3 * 60 * 60 * 1000;
+                })
+                .slice(0, 4);
+            for (const pp of proximos) {
+                await VIVO.analizarPartidoPrevia(pp).catch(() => null);
+            }
+        } catch (e) {}
+
+        // 2) Verificar partidos finalizados (en scoreboard actual + pendientes en BD / observaciones_vivo / predicciones_previa)
         const finalizadosMap = new Map();
         for (const pf of globales) {
             if (pf && pf.esFinal && pf.id) finalizadosMap.set(String(pf.id), pf);
@@ -346,12 +366,15 @@ async function cicloCentinela() {
 
         try {
             MEMORIA_CASOS.asegurarTablaObservaciones(db);
+            try { require('./ia/previa_aprendizaje').asegurarTablaPrevia(db); } catch (_) {}
             const pendientes = db.prepare(`
                 SELECT partido_id FROM (
                     SELECT DISTINCT partido_id FROM predicciones_ia WHERE y_real IS NULL AND partido_id IS NOT NULL AND partido_id <> ''
                     UNION
                     SELECT DISTINCT partido_id FROM observaciones_vivo WHERE cerrado = 0
-                ) LIMIT 20
+                    UNION
+                    SELECT DISTINCT partido_id FROM predicciones_previa WHERE cerrado = 0
+                ) LIMIT 25
             `).all();
             for (const row of pendientes) {
                 const pid = String(row.partido_id);
@@ -436,6 +459,12 @@ async function cicloCentinela() {
                 gV: pf.visitante?.goles,
                 proximoGolScorer
             });
+            try {
+                require('./ia/previa_aprendizaje').cerrarPronosticoPrevia(pf.id, {
+                    gL: pf.local?.goles,
+                    gV: pf.visitante?.goles
+                }, db);
+            } catch (_) {}
             if (mcRes.cerradas > 0 && !(r && !r.yaProcesado && !r.sinPrediccion)) {
                 nuevosCerrados++;
             }
