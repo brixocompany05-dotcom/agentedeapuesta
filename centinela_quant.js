@@ -15,6 +15,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const crypto = require('crypto');
 
 const { obtenerPartidosEnVivo, procesarConsulta } = require('./analitica_futbol');
 const VIVO = require('./ia/vivo_global');
@@ -196,6 +197,103 @@ async function enviarMensajeTelegram(conf, chatId, texto) {
     }
 }
 
+const updatesProcesados = new Set();
+let promesaHidratacion = Promise.resolve();
+
+function obtenerSecretoWebhook(botToken) {
+    return crypto.createHash('sha256').update(`wh_${botToken}`).digest('hex').slice(0, 48);
+}
+
+async function esperarHidratacionInicial(maxMs = 9000) {
+    try {
+        await Promise.race([
+            promesaHidratacion,
+            new Promise(resolve => setTimeout(resolve, maxMs))
+        ]);
+    } catch (e) {}
+}
+
+async function procesarUpdateTelegram(item, conf) {
+    if (!item) return;
+    if (item.update_id !== undefined) {
+        if (updatesProcesados.has(item.update_id)) return;
+        updatesProcesados.add(item.update_id);
+        if (updatesProcesados.size > 300) {
+            const primero = updatesProcesados.values().next().value;
+            updatesProcesados.delete(primero);
+        }
+    }
+
+    if (item.callback_query) {
+        try {
+            await fetch(`https://api.telegram.org/bot${conf.botToken}/answerCallbackQuery`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ callback_query_id: item.callback_query.id })
+            });
+        } catch (e) {}
+        return;
+    }
+
+    const msg = item.message;
+    if (!msg || !msg.text) return;
+    if (conf.chatId && String(msg.chat.id) !== String(conf.chatId)) return;
+
+    await esperarHidratacionInicial(9000);
+
+    const textoOriginal = msg.text.trim();
+    let texto = textoOriginal;
+
+    if (texto === '/aprendizaje' || texto === '/conocimiento' || texto === '/lecciones') texto = 'aprendizaje';
+    if (texto === '/historial' || texto === '/paper' || texto === '/pronosticos' || texto === '/aciertos') texto = 'historial';
+    if (texto === '/start') texto = 'hola';
+
+    registrarLog(`📩 Consulta recibida por Telegram: "${textoOriginal}"`);
+
+    try {
+        await fetch(`https://api.telegram.org/bot${conf.botToken}/sendChatAction`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: msg.chat.id, action: 'typing' })
+        });
+    } catch (e) {}
+
+    let respuesta = "";
+    const esCortesia = /^(gracias|muchas gracias|ok|okay|vale|listo|perfecto|genial|chevere|excelente|dale)[!.]*$/i.test(textoOriginal);
+    const esComandoEstado = COMANDOS_DE_ESTADO.test(texto) || COMANDOS_DE_ESTADO.test(textoOriginal);
+
+    if (esCortesia) {
+        respuesta = 'Listo. Escribe un partido o usa /radar o /hoy.';
+    } else if (esComandoEstado) {
+        try {
+            respuesta = await procesarConsulta(texto, []);
+        } catch (e) {
+            respuesta = `Error al resolver comando: ${e.message}`;
+        }
+    } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal)) {
+        respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Pronósticos pre-partido\n/ticket — Armar ticket con cuotas\n/historial — Aciertos y fallos\n/aprendizaje — Estado del modelo`;
+    } else {
+        try {
+            respuesta = await Promise.race([
+                responderEnVivo(textoOriginal),
+                new Promise((_, rej) => setTimeout(() => rej(new Error('Tiempo de espera agotado consultando datos en vivo')), 25000))
+            ]);
+            registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
+        } catch (e) {
+            respuesta = `Error consultando partido: ${e.message}`;
+        }
+    }
+
+    const respLimpia = String(respuesta || '').replace(/={10,}/g, '').trim() || 'Sin datos para esa consulta. Usa /radar o /hoy.';
+    try {
+        await enviarMensajeTelegram(conf, msg.chat.id, respLimpia);
+    } catch (errEnv) {
+        registrarLog(`⚠️ Error al enviar respuesta Telegram: ${errEnv.message}`);
+    }
+
+    registrarLog(`📤 Respuesta enviada a Telegram para: "${textoOriginal}"`);
+}
+
 async function escucharMensajesTelegram() {
     if (procesandoTelegram) {
         if (ultimoInicioTelegramMs && (Date.now() - ultimoInicioTelegramMs) > 45000) {
@@ -223,82 +321,45 @@ async function escucharMensajesTelegram() {
         if (data.result && data.result.length > 0) {
             const updates = data.result;
             ultimoUpdateId = updates[updates.length - 1].update_id;
-
             for (const item of updates) {
-                if (item.callback_query) {
-                    try {
-                        await fetch(`https://api.telegram.org/bot${conf.botToken}/answerCallbackQuery`, {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ callback_query_id: item.callback_query.id })
-                        });
-                    } catch (e) {}
-                    continue;
-                }
-
-                const msg = item.message;
-                if (!msg || !msg.text) continue;
-                if (conf.chatId && String(msg.chat.id) !== String(conf.chatId)) continue;
-
-                const textoOriginal = msg.text.trim();
-                let texto = textoOriginal;
-
-                if (texto === '/aprendizaje' || texto === '/conocimiento' || texto === '/lecciones') texto = 'aprendizaje';
-                if (texto === '/historial' || texto === '/paper' || texto === '/pronosticos' || texto === '/aciertos') texto = 'historial';
-                if (texto === '/start') texto = 'hola';
-
-                registrarLog(`📩 Consulta recibida por Telegram: "${textoOriginal}"`);
-
-                try {
-                    await fetch(`https://api.telegram.org/bot${conf.botToken}/sendChatAction`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ chat_id: msg.chat.id, action: 'typing' })
-                    });
-                } catch (e) {}
-
-                let respuesta = "";
-                const esCortesia = /^(gracias|muchas gracias|ok|okay|vale|listo|perfecto|genial|chevere|excelente|dale)[!.]*$/i.test(textoOriginal);
-                const esComandoEstado = COMANDOS_DE_ESTADO.test(texto) || COMANDOS_DE_ESTADO.test(textoOriginal);
-
-                if (esCortesia) {
-                    respuesta = 'Listo. Escribe un partido o usa /radar o /hoy.';
-                } else if (esComandoEstado) {
-                    try {
-                        respuesta = await procesarConsulta(texto, []);
-                    } catch (e) {
-                        respuesta = `Error al resolver comando: ${e.message}`;
-                    }
-                } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal)) {
-                    respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Pronósticos pre-partido\n/ticket — Armar ticket con cuotas\n/historial — Aciertos y fallos\n/aprendizaje — Estado del modelo`;
-                } else {
-                    try {
-                        respuesta = await Promise.race([
-                            responderEnVivo(textoOriginal),
-                            new Promise((_, rej) => setTimeout(() => rej(new Error('Tiempo de espera agotado consultando datos en vivo')), 25000))
-                        ]);
-                        registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
-                    } catch (e) {
-                        respuesta = `Error consultando partido: ${e.message}`;
-                    }
-                }
-
-                const respLimpia = String(respuesta || '').replace(/={10,}/g, '').trim() || 'Sin datos para esa consulta. Usa /radar o /hoy.';
-                try {
-                    await enviarMensajeTelegram(conf, msg.chat.id, respLimpia);
-                } catch (errEnv) {
-                    registrarLog(`⚠️ Error al enviar respuesta Telegram: ${errEnv.message}`);
-                }
-
-                registrarLog(`📤 Respuesta enviada a Telegram para: "${textoOriginal}"`);
+                await procesarUpdateTelegram(item, conf);
             }
         }
     } catch (e) {
-        // ANTES era silencioso y cualquier fallo dejaba al usuario sin respuesta
-        // y sin rastro. Ahora se registra para poder diagnosticar.
         registrarLog(`⚠️ Error en escucharMensajesTelegram: ${e.message}`);
     } finally {
         procesandoTelegram = false;
+    }
+}
+
+async function configurarWebhookTelegram(urlPublica) {
+    try {
+        const conf = obtenerConfigTelegram();
+        if (!conf.activo || !conf.botToken || conf.botToken === 'TU_BOT_TOKEN_AQUI') return false;
+        const base = String(urlPublica || '').replace(/\/+$/, '');
+        if (!base.startsWith('https://')) return false;
+        const webhookUrl = `${base}/telegram-webhook`;
+        const secretToken = obtenerSecretoWebhook(conf.botToken);
+        const res = await fetch(`https://api.telegram.org/bot${conf.botToken}/setWebhook`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                url: webhookUrl,
+                secret_token: secretToken,
+                allowed_updates: ['message', 'callback_query']
+            }),
+            signal: AbortSignal.timeout(10000)
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data.ok) {
+            registrarLog(`🔗 Telegram Webhook activo: ${webhookUrl}`);
+            return true;
+        }
+        registrarLog(`⚠️ setWebhook falló: ${data.description || res.status}`);
+        return false;
+    } catch (e) {
+        registrarLog(`⚠️ Error configurando Webhook Telegram: ${e.message}`);
+        return false;
     }
 }
 
@@ -494,11 +555,11 @@ async function configurarComandosBot() {
 
         const url = `https://api.telegram.org/bot${conf.botToken}/setMyCommands`;
         const comandos = [
-            { command: "radar", description: "📡 Buscar mejores jugadas EN VIVO ahora mismo" },
-            { command: "hoy", description: "📅 Pronósticos pre-partido de hoy (1T, FT y Ambos Anotan)" },
-            { command: "ticket", description: "🎟️ Armar ticket con cuotas y pagos" },
-            { command: "historial", description: "📋 Aciertos y fallos de todos los pronósticos" },
-            { command: "aprendizaje", description: "🧠 Ver conocimiento y evolución del motor" }
+            { command: "radar", description: "Jugadas en vivo ahora" },
+            { command: "hoy", description: "Pronosticos pre-partido de hoy (FT, BTTS, 1T)" },
+            { command: "ticket", description: "Armar ticket con cuotas" },
+            { command: "historial", description: "Aciertos y fallos" },
+            { command: "aprendizaje", description: "Estado del modelo" }
         ];
 
         const res = await fetch(url, {
@@ -518,6 +579,31 @@ async function configurarComandosBot() {
 function iniciarServidorHTTP() {
     const PORT = process.env.PORT || 3000;
     const server = http.createServer((req, res) => {
+        if (req.method === 'POST' && req.url === '/telegram-webhook') {
+            const conf = obtenerConfigTelegram();
+            const esperado = conf.botToken ? obtenerSecretoWebhook(conf.botToken) : null;
+            const recibido = req.headers['x-telegram-bot-api-secret-token'];
+            if (!esperado || recibido !== esperado) {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ ok: false }));
+            }
+            let body = '';
+            req.on('data', chunk => {
+                body += chunk;
+                if (body.length > 512 * 1024) req.destroy();
+            });
+            req.on('end', () => {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true }));
+                try {
+                    const update = JSON.parse(body);
+                    procesarUpdateTelegram(update, conf).catch(err => {
+                        registrarLog(`⚠️ Error procesando webhook Telegram: ${err.message}`);
+                    });
+                } catch (e) {}
+            });
+            return;
+        }
         if (req.url === '/health' || req.url === '/ping') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'OK', hora: new Date().toISOString() }));
@@ -621,13 +707,11 @@ async function iniciarCentinela() {
 
     iniciarServidorHTTP();
     configurarComandosBot();
-    escucharMensajesTelegram();
-    setInterval(escucharMensajesTelegram, 2500);
     setInterval(cicloCentinela, INTERVALO_MS);
 
     try {
         const FB = require('./ia/firebase_sync');
-        FB.hidratarDesdeFirebase()
+        promesaHidratacion = FB.hidratarDesdeFirebase()
             .then((hid) => {
                 if (hid && hid.ok) {
                     const motorNube = hid.motor === 'turso' ? 'Turso' : 'Firestore';
@@ -639,7 +723,20 @@ async function iniciarCentinela() {
                 cicloCentinela();
             });
     } catch (e) {
+        promesaHidratacion = Promise.resolve();
         cicloCentinela();
+    }
+
+    const urlPublica = process.env.RENDER_EXTERNAL_URL || process.env.APP_URL;
+    if (urlPublica && urlPublica.startsWith('https://')) {
+        const whOk = await configurarWebhookTelegram(urlPublica);
+        if (!whOk) {
+            escucharMensajesTelegram();
+            setInterval(escucharMensajesTelegram, 2500);
+        }
+    } else {
+        escucharMensajesTelegram();
+        setInterval(escucharMensajesTelegram, 2500);
     }
 }
 
