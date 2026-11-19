@@ -425,7 +425,7 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
  * Extrae estadísticas en vivo, marcador real, liga real y cuotas reales (si existen)
  * desde `soccer/all/summary?event=...`.
  */
-async function obtenerResumenEnVivoESPN(eventId) {
+async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     const url = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(eventId)}`;
     const res = await fetchConTimeout(url, {}, 10000);
     if (!res.ok) throw new Error(`ESPN summary HTTP ${res.status}`);
@@ -511,7 +511,9 @@ async function obtenerResumenEnVivoESPN(eventId) {
 
     if ((!cuotas || !cuotas.H) && typeof ODDS.obtenerCuotasTheOddsAPI === 'function') {
         try {
-            const cAlt = await ODDS.obtenerCuotasTheOddsAPI(ligaSlug, nombreLocal, nombreVisita);
+            // Modo ahorro: en consultas automáticas/vivo solo lee caché gratis; solo gasta créditos en previa bajo demanda
+            const soloCache = !opts?.usarTheOdds;
+            const cAlt = await ODDS.obtenerCuotasTheOddsAPI(ligaSlug, nombreLocal, nombreVisita, { soloCache });
             if (cAlt) cuotas = cuotas ? { ...cAlt, ...cuotas, H: cuotas.H || cAlt.H, D: cuotas.D || cAlt.D, A: cuotas.A || cAlt.A, Over: cuotas.Over || cAlt.Over, Under: cuotas.Under || cAlt.Under, lineaTotales: cuotas.lineaTotales || cAlt.lineaTotales } : cAlt;
         } catch (e) {}
     }
@@ -2482,12 +2484,12 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
  * Análisis pre-partido real con forma reciente ESPN, tabla y cuotas previas.
  * Nunca escribe en predicciones_ia ni observaciones_vivo (separado del live).
  */
-async function analizarPartidoPrevia(partidoBase) {
+async function analizarPartidoPrevia(partidoBase, opts = {}) {
     const [formaL, formaV, resumen] = await Promise.all([
         obtenerFormaEquipoESPN(partidoBase.local?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
         obtenerFormaEquipoESPN(partidoBase.visitante?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
         (!partidoBase.esPreviaDirecta && partidoBase.id)
-            ? obtenerResumenEnVivoESPN(partidoBase.id, partidoBase.local?.id, partidoBase.visitante?.id).catch(() => null)
+            ? obtenerResumenEnVivoESPN(partidoBase.id, { usarTheOdds: !opts.silencioso }).catch(() => null)
             : Promise.resolve(null)
     ]);
 

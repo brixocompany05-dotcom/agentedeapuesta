@@ -354,7 +354,7 @@ async function cicloCentinela() {
                 })
                 .slice(0, 4);
             for (const pp of proximos) {
-                await VIVO.analizarPartidoPrevia(pp).catch(() => null);
+                await VIVO.analizarPartidoPrevia(pp, { silencioso: true }).catch(() => null);
             }
         } catch (e) {}
 

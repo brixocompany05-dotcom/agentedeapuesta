@@ -267,6 +267,9 @@ const MAPA_LIGA_THE_ODDS = {
 };
 
 const cacheTheOdds = new Map();
+const CACHE_THE_ODDS_MS = 4 * 60 * 60 * 1000; // 4 horas por liga (ahorro máximo de créditos)
+const MAX_CREDITOS_DIA = 14; // ~420 créditos/mes para no agotar los 500 gratuitos
+let presupuestoOdds = { dia: '', usadosHoy: 0, restantesApi: null };
 
 function normEquipoOdds(s) {
     return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -284,10 +287,12 @@ function coincideEquipoOdds(a, b) {
 }
 
 /**
- * Conector opcional gratuito a The Odds API (500 créditos/mes gratis).
- * Solo se activa si existe `THE_ODDS_API_KEY`; cachea 10 min por liga.
+ * Conector gratuito a The Odds API con modo ahorro estricto:
+ * - Solo región `eu` (Pinnacle/Bet365/Betfair) -> 2 créditos por liga (en vez de 4).
+ * - Caché de 4 horas por liga (1 sola consulta cubre todos los partidos de esa liga).
+ * - Tope diario de 14 créditos y freno automático si quedan <= 20 créditos en el mes.
  */
-async function obtenerCuotasTheOddsAPI(ligaId, local, visita) {
+async function obtenerCuotasTheOddsAPI(ligaId, local, visita, { soloCache = false } = {}) {
     const apiKey = String(process.env.THE_ODDS_API_KEY || '').trim();
     if (!apiKey || process.env.NODE_TEST_CONTEXT) return null;
     const sportKey = MAPA_LIGA_THE_ODDS[String(ligaId || '').toLowerCase()];
@@ -295,12 +300,25 @@ async function obtenerCuotasTheOddsAPI(ligaId, local, visita) {
 
     let eventos = null;
     const cached = cacheTheOdds.get(sportKey);
-    if (cached && (Date.now() - cached.ts) < 10 * 60 * 1000) {
+    if (cached && (Date.now() - cached.ts) < CACHE_THE_ODDS_MS) {
         eventos = cached.data;
     } else {
+        if (soloCache) return null;
+        const hoy = new Date().toISOString().slice(0, 10);
+        if (presupuestoOdds.dia !== hoy) {
+            presupuestoOdds.dia = hoy;
+            presupuestoOdds.usadosHoy = 0;
+        }
+        if (presupuestoOdds.usadosHoy >= MAX_CREDITOS_DIA) return null;
+        if (presupuestoOdds.restantesApi !== null && presupuestoOdds.restantesApi <= 20) return null;
+
         try {
-            const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${encodeURIComponent(apiKey)}&regions=eu,us&markets=h2h,totals&oddsFormat=decimal`;
+            const url = `https://api.the-odds-api.com/v4/sports/${sportKey}/odds/?apiKey=${encodeURIComponent(apiKey)}&regions=eu&markets=h2h,totals&oddsFormat=decimal`;
             const resp = await fetch(url, { signal: AbortSignal.timeout(8000) });
+            const rem = Number(resp.headers.get('x-requests-remaining'));
+            const last = Number(resp.headers.get('x-requests-last'));
+            if (Number.isFinite(rem)) presupuestoOdds.restantesApi = rem;
+            presupuestoOdds.usadosHoy += Number.isFinite(last) && last > 0 ? last : 2;
             if (!resp.ok) return null;
             eventos = await resp.json();
             if (Array.isArray(eventos)) cacheTheOdds.set(sportKey, { ts: Date.now(), data: eventos });
