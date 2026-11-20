@@ -1572,18 +1572,51 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                         tipo: 'PRIMER_TIEMPO',
                         mercado: 'Más de 0.5 Goles (1.er Tiempo)',
                         jugadaLimpia: 'Más de 0.5 Goles en 1.er Tiempo (1T)',
-                        score: +(estado.ht.pGolAntesDescanso + 0.02).toFixed(4),
+                        score: +(estado.ht.pGolAntesDescanso + 0.05).toFixed(4),
                         explicacion: 'Aciertas si cae al menos un gol antes del descanso (1T > 0.5).'
                     });
                 }
-                if (Number.isFinite(p.over15) && p.over15 >= 0.58) {
+                if (Number.isFinite(p.over25) && p.over25 >= 0.54) {
+                    candidatos.push({
+                        clave: 'OVER_2.5',
+                        tipo: 'TOTALES',
+                        mercado: 'Más de 2.5 Goles',
+                        jugadaLimpia: 'Más de 2.5 Goles',
+                        score: +(p.over25 + 0.07).toFixed(4),
+                        explicacion: 'Aciertas si en el partido se anotan 3 o más goles en total (total > 2.5).'
+                    });
+                }
+                if (min >= 35 && Number.isFinite(p.over15) && p.over15 >= 0.58) {
                     candidatos.push({
                         clave: 'OVER_1.5',
                         tipo: 'TOTALES',
                         mercado: 'Más de 1.5 Goles',
                         jugadaLimpia: 'Más de 1.5 Goles',
-                        score: +(p.over15 + 0.03).toFixed(4),
+                        score: +(p.over15 - 0.02).toFixed(4),
                         explicacion: 'Aciertas si en el partido se anotan 2 o más goles en total (total > 1.5).'
+                    });
+                }
+            } else if (lineaInmediata === 1.5 && min < 55 && !overLiveExactoOk) {
+                // Con 1-0 / 0-1 antes del min 55, Más de 1.5 paga ~1.15-1.28 (obvio y no rentable):
+                // promocionar a mercados que sí pagan cuota real >= 1.55 (Más de 2.5 o Gol en 1T).
+                if (min <= 36 && estado.ht?.pGolAntesDescanso >= 0.60) {
+                    candidatos.push({
+                        clave: 'HT_OVER_1.5',
+                        tipo: 'PRIMER_TIEMPO',
+                        mercado: 'Más de 1.5 Goles (1.er Tiempo)',
+                        jugadaLimpia: 'Más de 1.5 Goles en 1.er Tiempo (otro gol antes del descanso)',
+                        score: +(estado.ht.pGolAntesDescanso + 0.05).toFixed(4),
+                        explicacion: 'Aciertas si cae al menos 1 gol más antes del descanso (1T > 1.5).'
+                    });
+                }
+                if (Number.isFinite(p.over25) && p.over25 >= 0.56) {
+                    candidatos.push({
+                        clave: 'OVER_2.5',
+                        tipo: 'TOTALES',
+                        mercado: 'Más de 2.5 Goles',
+                        jugadaLimpia: 'Más de 2.5 Goles',
+                        score: +(p.over25 + 0.06).toFixed(4),
+                        explicacion: 'Aciertas si se anotan 3 o más goles en total en el partido (total > 2.5).'
                     });
                 }
             } else {
@@ -1650,40 +1683,40 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
     }
 
-    // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (solo sin ventaja previa en el marcador; cuota mínima >= 1.35)
+    // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (solo si paga cuota real >= 1.50; bloquea 1X/X2 obvios)
     const ventajaCanchaL = dominaL || (estado.sotL >= 2 && estado.sotL >= estado.sotV + 2);
     const ventajaCanchaV = dominaV || (estado.sotV >= 2 && estado.sotV >= estado.sotL + 2);
     const refCuotas1X2 = (cLive?.H > 1 && cLive?.D > 1 && cLive?.A > 1) ? cLive : info.cuotas;
     const derCuotas = refCuotas1X2 ? (() => { try { return ODDS.derivarDe1X2(refCuotas1X2); } catch { return null; } })() : null;
-    const cuota1XOk = !(derCuotas?.m1X && derCuotas.m1X < 1.35) && !(cLive?.H && cLive.H < 1.40);
-    const cuotaX2Ok = !(derCuotas?.mX2 && derCuotas.mX2 < 1.35) && !(cLive?.A && cLive.A < 1.40);
+    const cuota1XOk = !(derCuotas?.m1X && derCuotas.m1X < 1.50) && !(cLive?.H && cLive.H < 1.85);
+    const cuotaX2Ok = !(derCuotas?.mX2 && derCuotas.mX2 < 1.50) && !(cLive?.A && cLive.A < 1.85);
     const freezeL = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotL === 0 && delta.deltaSotV >= 2 && (estado.sotV >= estado.sotL || (cLive?.H && cLive?.A && Number(cLive.H) > Number(cLive.A)));
     const freezeV = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotV === 0 && delta.deltaSotL >= 2 && (estado.sotL >= estado.sotV || (cLive?.H && cLive?.A && Number(cLive.A) > Number(cLive.H)));
 
     const tardio1X2Ok = min < 72 || (Boolean(cLive?.H && cLive?.D && cLive?.A) && estado.golesActuales <= 3);
 
-    if (min <= 82 && !falsoDominioL && tardio1X2Ok && !vetadoL && !freezeL && cuota1XOk && gL <= gV && min >= 25 && ventajaCanchaL && p['1X'] >= 0.80 && diferenciaGoles <= 1) {
+    if (min <= 82 && !falsoDominioL && tardio1X2Ok && !vetadoL && !freezeL && cuota1XOk && gL <= gV && min >= 25 && dominaL && estado.sotL >= 3 && p['1X'] >= 0.80 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: '1X',
             tipo: 'DOBLE_OPORTUNIDAD',
             mercado: `${local} o Empate (Doble Oportunidad 1X)`,
             jugadaLimpia: `${local} o Empate (1X)`,
-            score: p['1X'] - 0.08,
+            score: p['1X'] - 0.12,
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioV && tardio1X2Ok && !vetadoV && !freezeV && cuotaX2Ok && gV <= gL && min >= 25 && ventajaCanchaV && p.X2 >= 0.80 && diferenciaGoles <= 1) {
+    if (min <= 82 && !falsoDominioV && tardio1X2Ok && !vetadoV && !freezeV && cuotaX2Ok && gV <= gL && min >= 25 && dominaV && estado.sotV >= 3 && p.X2 >= 0.80 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: 'X2',
             tipo: 'DOBLE_OPORTUNIDAD',
             mercado: `${visita} o Empate (Doble Oportunidad X2)`,
             jugadaLimpia: `${visita} o Empate (X2)`,
-            score: p.X2 - 0.08,
+            score: p.X2 - 0.12,
             explicacion: `Ganas si ${visita} gana o si el partido termina empatado.`
         });
     }
-    const cuotaDnbLOk = !(derCuotas?.dnbL && derCuotas.dnbL < 1.32);
-    const cuotaDnbVOk = !(derCuotas?.dnbV && derCuotas.dnbV < 1.32);
+    const cuotaDnbLOk = !(derCuotas?.dnbL && derCuotas.dnbL < 1.50);
+    const cuotaDnbVOk = !(derCuotas?.dnbV && derCuotas.dnbV < 1.50);
     if (min <= 82 && !falsoDominioL && !vetadoL && !estado.muroDefensivoContraL && cuotaDnbLOk && dominaL && p.dnbL >= 0.69 && gL <= gV) {
         candidatos.push({
             clave: 'DNB_L',
@@ -1786,7 +1819,14 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
     }
 
-    // Filtro y priorización por Expected Value real (EV = P_modelo * Cuota_Live - 1) y cuota mínima 1.25
+    // Prioridad a mercados de cuota real jugable (1.55 - 2.60+) sobre mercados obvios mal pagados
+    for (const cand of candidatos) {
+        if (cand.tipo === '1X2' || cand.tipo === 'BTTS' || cand.tipo === 'PROXIMO_GOL' || cand.tipo === 'DNB' || cand.tipo === 'PRIMER_TIEMPO' || cand.clave === 'OVER_2.5' || cand.clave === 'OVER_3.5') {
+            cand.score = +(cand.score + 0.06).toFixed(4);
+        }
+    }
+
+    // Filtro y priorización por Expected Value real (EV = P_modelo * Cuota_Live - 1) y cuota mínima 1.50
     let filtradosPorEV = false;
     let filtradosPorCuotaBaja = false;
     const candidatosConEV = [];
@@ -1801,9 +1841,9 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                     filtradosPorEV = true;
                     continue;
                 }
-                cand.score = +(cand.score + U.clamp(evInfo.ev, -0.02, 0.25) * 0.55).toFixed(4);
+                cand.score = +(cand.score + U.clamp(evInfo.ev, -0.02, 0.25) * 0.65).toFixed(4);
             }
-            if (evInfo.cuota < 1.35) {
+            if (evInfo.cuota < 1.50) {
                 filtradosPorCuotaBaja = true;
                 continue;
             }
@@ -1846,8 +1886,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     }
 
     const principal = candidatosConEV[0];
-    const probRef = obtenerProbTesis(principal.clave, estado) || 0.62;
-    principal.cuotaMinima = +Math.max(1.35, Math.min(3.50, 1.05 / Math.max(probRef, 0.30))).toFixed(2);
+    const probRef = obtenerProbTesis(principal.clave, estado) || 0.60;
+    principal.cuotaMinima = +Math.max(1.55, Math.min(3.50, 1.05 / Math.max(probRef, 0.30))).toFixed(2);
     const alternativa = candidatosConEV.find(c =>
         c.clave !== principal.clave &&
         (c.tipo === 'DOBLE_OPORTUNIDAD' || c.tipo === 'DNB' || c.tipo !== principal.tipo)
@@ -1884,19 +1924,29 @@ function calcularMejorInclinacion(info, estado) {
 
     const pushOpt = (clave, jugadaLimpia, prob, explicacion) => {
         if (!Number.isFinite(prob) || prob < 0.42) return;
-        const cuotaMinima = +Math.max(1.35, Math.min(3.50, 1.05 / Math.max(prob, 0.30))).toFixed(2);
+        const cuotaMinima = +Math.max(1.55, Math.min(3.50, 1.05 / Math.max(prob, 0.30))).toFixed(2);
         opciones.push({ clave, jugadaLimpia, prob: +prob.toFixed(4), cuotaMinima, explicacion });
     };
 
-    // Totales realistas para Apuesta Total (nunca OVER_0.5 FT antes del min 50')
+    // Totales realistas para Apuesta Total (cuota jugable >= 1.55: nunca OVER_0.5 <50' ni OVER_1.5 en 1-0 <55')
     if (lineaInm === 0.5 && min < 50) {
-        if (Number.isFinite(p.over15) && p.over15 >= 0.52) {
+        if (min <= 35 && estado.ht && estado.ht.pGolAntesDescanso >= 0.55) {
+            pushOpt('HT_OVER_0.5', 'Más de 0.5 Goles en 1.er Tiempo (1T)', estado.ht.pGolAntesDescanso + 0.03, 'Aciertas si cae al menos 1 gol antes del descanso.');
+        }
+        if (Number.isFinite(p.over25) && p.over25 >= 0.50) {
+            pushOpt('OVER_2.5', 'Más de 2.5 Goles', p.over25 + 0.04, 'Aciertas si se anotan 3 o más goles en el partido.');
+        }
+        if (min >= 35 && Number.isFinite(p.over15) && p.over15 >= 0.52) {
             pushOpt('OVER_1.5', 'Más de 1.5 Goles', p.over15, 'Aciertas si en el partido se anotan 2 o más goles en total.');
         }
-        if (min <= 35 && estado.ht && estado.ht.pGolAntesDescanso >= 0.55) {
-            pushOpt('HT_OVER_0.5', 'Más de 0.5 Goles en 1.er Tiempo (1T)', estado.ht.pGolAntesDescanso, 'Aciertas si cae al menos 1 gol antes del descanso.');
+    } else if (lineaInm === 1.5 && min < 55) {
+        if (Number.isFinite(p.over25) && p.over25 >= 0.52) {
+            pushOpt('OVER_2.5', 'Más de 2.5 Goles', p.over25 + 0.05, 'Aciertas si se anotan 3 o más goles en total.');
         }
-    } else if (min >= 50 || gAct >= 1) {
+        if (Number.isFinite(p.btts) && p.btts >= 0.55) {
+            pushOpt('BTTS_SI', 'Ambos Equipos Anotan (Sí)', p.btts + 0.04, 'Aciertas si ambos equipos terminan con al menos 1 gol.');
+        }
+    } else if (min >= 50 || gAct >= 2) {
         if (p.alMenosUnGolMas >= 0.52) {
             pushOpt(`OVER_${lineaInm}`, `Más de ${lineaInm} Goles`, p.alMenosUnGolMas, `Aciertas si cae al menos 1 gol más (total > ${lineaInm}).`);
         }

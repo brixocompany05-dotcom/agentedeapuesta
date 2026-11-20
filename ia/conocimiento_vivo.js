@@ -219,7 +219,7 @@ function extraerProximoGolScorerDeSummary(summaryJson, localId, visitaId, golesA
 }
 
 function recalibrarPesosYLecciones(c) {
-    // 1. Ajuste bayesiano suave de bono por mercado según tasa real
+    // 1. Ajuste bayesiano por GANANCIA REAL (ROI) por mercado (no solo tasa de aciertos fáciles)
     const mercados = Object.keys(c.estadisticasPorMercado);
     for (const k of mercados) {
         const st = c.estadisticasPorMercado[k];
@@ -228,10 +228,15 @@ function recalibrarPesosYLecciones(c) {
             c.pesosAprendidos.bonoMercado[k] = 0;
             continue;
         }
-        const tasa = st.aciertos / decisivos;
         const fuerza = Math.min(decisivos / 25, 1.0);
-        // Referencia neutra 0.56: si rinde mejor sube hasta +0.10, si peor baja hasta -0.10
-        c.pesosAprendidos.bonoMercado[k] = +U.clamp((tasa - 0.56) * 0.25 * fuerza, -0.10, 0.10).toFixed(4);
+        if (Number.isFinite(st.plAcumulado) && (st.nConPl || 0) >= 5) {
+            const roiMedio = st.plAcumulado / st.nConPl;
+            // ROI positivo (+10% -> bono positivo); ROI negativo -> penalización
+            c.pesosAprendidos.bonoMercado[k] = +U.clamp(roiMedio * 0.35 * fuerza, -0.10, 0.10).toFixed(4);
+        } else {
+            const tasa = st.aciertos / decisivos;
+            c.pesosAprendidos.bonoMercado[k] = +U.clamp((tasa - 0.56) * 0.25 * fuerza, -0.10, 0.10).toFixed(4);
+        }
     }
 
     // 2. Ajuste de peso de tiros al arco vs córners desde señales ganadoras
@@ -296,7 +301,7 @@ function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoG
     try {
         const db = require('../base_datos_quant').obtenerDB();
         filas = db.prepare(`
-            SELECT id, mercado, aprobado, minuto, metadata_json
+            SELECT id, mercado, cuota, aprobado, minuto, metadata_json
             FROM predicciones_ia
             WHERE partido_id = ? AND aprobado = 1 AND mercado IS NOT NULL
             ORDER BY minuto ASC
@@ -352,9 +357,20 @@ function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoG
 
     const bucket = bucketMercado(clave, f.mercado);
     if (bucket && c.estadisticasPorMercado[bucket]) {
-        c.estadisticasPorMercado[bucket].total += 1;
-        if (res === 'GANADA') c.estadisticasPorMercado[bucket].aciertos += 1;
-        if (res === 'PUSH') c.estadisticasPorMercado[bucket].push += 1;
+        const stM = c.estadisticasPorMercado[bucket];
+        stM.total += 1;
+        if (res === 'GANADA') stM.aciertos += 1;
+        if (res === 'PUSH') stM.push += 1;
+        if (res === 'GANADA' || res === 'PERDIDA') {
+            const cReal = Number(f.cuota);
+            const cMin = Number(meta.cuotaMinima);
+            const cuotaRef = (Number.isFinite(cReal) && cReal >= 1.15 && cReal <= 15)
+                ? cReal
+                : ((Number.isFinite(cMin) && cMin >= 1.50 && cMin <= 5) ? cMin : 1.65);
+            const deltaPl = res === 'GANADA' ? (cuotaRef - 1) : -1;
+            stM.plAcumulado = +((stM.plAcumulado || 0) + deltaPl).toFixed(3);
+            stM.nConPl = (stM.nConPl || 0) + 1;
+        }
     }
 
     if (res === 'GANADA' || res === 'PERDIDA') {
