@@ -109,10 +109,42 @@ function bootstrapRatings() {
     } catch (e) { return { sembrado: false, motivo: e.message }; }
 }
 
+/**
+ * Devuelve la PRIMERA jugada oficial (aprobado = 1 y mercado no nulo) registrada
+ * para un partido, garantizando la regla inmutable: 1 partido = 1 sola jugada oficial.
+ */
+function obtenerJugadaOficialPartido(partidoId, dbOverride = null) {
+    if (!partidoId) return null;
+    try {
+        const db = dbOverride || bd();
+        if (!dbOverride) asegurarTablas();
+        return db.prepare(`
+            SELECT id, partido_id, liga, local, visitante, mercado, cuota, aprobado, motivo, minuto, metadata_json, fecha_analisis
+            FROM predicciones_ia
+            WHERE partido_id = ? AND aprobado = 1 AND mercado IS NOT NULL AND mercado <> ''
+            ORDER BY COALESCE(fecha_analisis, fecha) ASC, COALESCE(minuto, 0) ASC
+            LIMIT 1
+        `).get(String(partidoId)) || null;
+    } catch (e) {
+        return null;
+    }
+}
+
 /** Guarda la predicción ANTES de conocer el resultado (combustible del aprendizaje). */
 function guardarPrediccion(reg) {
     asegurarTablas();
     const db = bd();
+    const pidStr = String(reg.partidoId || '');
+
+    // Regla estricta: si este partido ya tiene una jugada oficial (aprobado=1),
+    // jamás se registra ni se sobrescribe con una segunda apuesta distinta.
+    if (reg.aprobado && reg.mercado && pidStr) {
+        const oficialExistente = obtenerJugadaOficialPartido(pidStr, db);
+        if (oficialExistente) {
+            return oficialExistente.id;
+        }
+    }
+
     // La clave incluye el MINUTO: queremos MUCHOS snapshots por partido
     // (minuto 20, 45, 70...) para poder entrenar un modelo EN VIVO con el
     // marcador final como etiqueta. Un solo registro por partido no sirve.
@@ -468,6 +500,7 @@ function resumen() {
 
 module.exports = {
     MAPA, divDe, ligaDe, asegurarTablas, bootstrapRatings,
+    obtenerJugadaOficialPartido,
     guardarPrediccion, registrarResultadoReal, reestimarLiga,
     descubrirLecciones, obtenerCalibracionDinamica, registrarEvento, resumen
 };

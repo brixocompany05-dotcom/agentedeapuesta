@@ -1768,6 +1768,46 @@ test('36. Auditoría y auto-calibración pre-partido (/hoy), rotación en alinea
     assert.equal(/@\d/.test(htmlRot), false);
 });
 
+test('37. Regla inmutable 1 partido = 1 jugada oficial: jamás guarda una 2.ª apuesta distinta ni oculta un fallo inicial', () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const AA = require('./ia/auto_alimentacion');
+    const BT = require('./ia/backtest_roi');
+
+    const dbMem = new DatabaseSync(':memory:');
+    dbMem.exec(`
+        CREATE TABLE predicciones_ia (
+            id TEXT PRIMARY KEY, partido_id TEXT, liga TEXT, div TEXT, fecha TEXT,
+            local TEXT, visitante TEXT,
+            prob_local REAL, prob_empate REAL, prob_visita REAL,
+            mercado TEXT, cuota REAL, aprobado INTEGER, motivo TEXT,
+            marcador_final TEXT, y_real INTEGER, acierto INTEGER,
+            minuto INTEGER, metadata_json TEXT, fecha_analisis TEXT
+        );
+    `);
+
+    // 1. Primera jugada oficial en min 20 (FALLA porque el partido termina 1-0)
+    dbMem.prepare(`
+        INSERT INTO predicciones_ia (id, partido_id, liga, fecha, local, visitante, mercado, cuota, aprobado, marcador_final, y_real, acierto, minuto, metadata_json, fecha_analisis)
+        VALUES ('PRED_IMM_20', 'IMM_1', 'bra.1', '2026-11-20', 'Local A', 'Visita B', 'Más de 2.5 Goles', 1.80, 1, '1 - 0', 0, 0, 20, '{"claveJugada":"OVER_2.5"}', '2026-11-20T14:20:00Z')
+    `).run();
+
+    // 2. Segunda jugada posterior en min 65 (GANARÍA, pero jamás debe reemplazar a la primera)
+    dbMem.prepare(`
+        INSERT INTO predicciones_ia (id, partido_id, liga, fecha, local, visitante, mercado, cuota, aprobado, marcador_final, y_real, acierto, minuto, metadata_json, fecha_analisis)
+        VALUES ('PRED_IMM_65', 'IMM_1', 'bra.1', '2026-11-20', 'Local A', 'Visita B', 'Menos de 2.5 Goles', 1.50, 1, '1 - 0', 0, 1, 65, '{"claveJugada":"UNDER_2.5"}', '2026-11-20T15:05:00Z')
+    `).run();
+
+    const oficial = AA.obtenerJugadaOficialPartido('IMM_1', dbMem);
+    assert.equal(oficial.id, 'PRED_IMM_20', 'Debe devolver estrictamente la PRIMERA jugada oficial emitida');
+    assert.equal(oficial.mercado, 'Más de 2.5 Goles');
+
+    const hist = BT.obtenerHistorialReciente(10, dbMem);
+    assert.equal(hist.totalUnicos, 1);
+    assert.equal(hist.fallados, 1, 'Si la primera jugada falló, /historial debe marcarla FALLADA, nunca taparla con la segunda');
+    assert.equal(hist.acertados, 0);
+    assert.equal(hist.picks[0].mercado, 'Más de 2.5 Goles');
+});
+
 
 
 

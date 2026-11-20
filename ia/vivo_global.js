@@ -2098,6 +2098,71 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
 
     const seleccion = seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta, casosSimilares });
 
+    // REGLA INMUTABLE: 1 PARTIDO = 1 SOLA JUGADA OFICIAL (la primera emitida).
+    // Si este partido ya tiene una jugada oficial guardada en BD, se mantiene esa misma jugada
+    // y jamás se sugiere ni se guarda una segunda apuesta distinta para el mismo partido.
+    if (AA && info.esEnVivo && info.partidoId && !process.env.NODE_TEST_CONTEXT) {
+        try {
+            const oficial = typeof AA.obtenerJugadaOficialPartido === 'function'
+                ? AA.obtenerJugadaOficialPartido(info.partidoId)
+                : null;
+            if (oficial && oficial.mercado) {
+                let metaOf = {};
+                try { metaOf = JSON.parse(oficial.metadata_json || '{}') || {}; } catch (_) {}
+                const claveOf = metaOf.claveJugada || seleccion.jugada?.clave || null;
+                const marcOf = metaOf.marcador
+                    ? `${metaOf.marcador.local}-${metaOf.marcador.visita}`
+                    : null;
+                seleccion.operar = true;
+                seleccion.decision = 'JUGADA OFICIAL EN CURSO';
+                seleccion.jugada = {
+                    clave: claveOf,
+                    tipo: seleccion.jugada?.tipo || 'OFICIAL',
+                    mercado: oficial.mercado,
+                    jugadaLimpia: oficial.mercado,
+                    cuotaMercado: Number.isFinite(Number(oficial.cuota)) ? Number(oficial.cuota) : null,
+                    cuotaMinima: Number.isFinite(Number(metaOf.cuotaMinima)) ? Number(metaOf.cuotaMinima) : 1.35,
+                    esJugadaBloqueada: true,
+                    minutoOriginal: oficial.minuto,
+                    marcadorOriginal: marcOf,
+                    explicacion: `Jugada oficial única fijada en el min ${oficial.minuto ?? '-'}'.`
+                };
+                seleccion.alternativa = null;
+            } else if (seleccion.operar && seleccion.jugada && (info.telemetriaDisponible || guardarSnapshot || seleccion.jugada.clave)) {
+                // Guarda INMEDIATAMENTE la primera jugada oficial que se le muestra al usuario (aunque guardarSnapshot=false)
+                // para que /historial audite exactamente lo que dijo primero y no una jugada posterior.
+                const p = [estado.probs.L, estado.probs.E, estado.probs.V];
+                const c = info.cuotas || null;
+                AA.guardarPrediccion({
+                    partidoId: info.partidoId,
+                    ligaId: info.ligaId,
+                    local: info.local.nombre,
+                    visita: info.visitante.nombre,
+                    p, pDC: p, pML: p, pQ: p,
+                    cuotas: c ? { H: c.H, D: c.D, A: c.A, Over: c.Over, Under: c.Under } : null,
+                    mercado: seleccion.jugada.mercado || seleccion.jugada.jugadaLimpia,
+                    cuota: seleccion.jugada.cuotaMercado ?? resolverCuotaRealParaMercado(seleccion.jugada, info.cuotas, { minuto: info.minuto, golesActuales: estado.golesActuales }),
+                    aprobado: 1,
+                    motivo: seleccion.decision,
+                    minuto: info.minuto,
+                    metadata: {
+                        tipo: 'ANALISIS_VIVO_GLOBAL',
+                        origenFuerza: base.origenFuerza,
+                        telemetriaDisponible: info.telemetriaDisponible,
+                        claveJugada: seleccion.jugada.clave || null,
+                        cuotaMinima: seleccion.jugada.cuotaMinima ?? null,
+                        evEstimado: seleccion.jugada.ev ?? null,
+                        cuotaEsLive: Boolean(seleccion.jugada.cuotaEsLive),
+                        marcador: { local: info.local.goles, visitante: info.visitante.goles },
+                        golesAlMomento: { local: info.local.goles, visita: info.visitante.goles },
+                        statsL: info.statsL,
+                        statsV: info.statsV
+                    }
+                });
+            }
+        } catch (e) {}
+    }
+
     if (guardarSnapshot && AA && info.esEnVivo && (info.telemetriaDisponible || !seleccion.operar)) {
         try {
             let omitirPredDuplicada = false;
@@ -3048,8 +3113,11 @@ function formatearAnalisisEnVivo(analisis) {
     const alt = seleccion.alternativa
         ? `\n<b>Alternativa:</b> ${seleccion.alternativa.jugadaLimpia}`
         : '';
+    const etiquetaJugada = j.esJugadaBloqueada
+        ? `JUGADA OFICIAL (fijada min ${j.minutoOriginal ?? '-'}'${j.marcadorOriginal ? `, ${j.marcadorOriginal}` : ''})`
+        : 'JUGADA PARA APOSTAR';
 
-    return `${encabezado}${lineaTendencia}\n<b>JUGADA PARA APOSTAR:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${alt}${datosCancha}`
+    return `${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${alt}${datosCancha}`
         .replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
 }
 
