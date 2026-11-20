@@ -1842,6 +1842,131 @@ test('38. Jugadas bloqueadas ya cumplidas (3-0 Over 1.5 o HT 2-0 Over 0.5 1T) no
     assert.match(htmlSinCero, /Cuota min\. 1\.55/);
 });
 
+test('39. Auditoría limpia: descarta cuotas pre-partido/congeladas tras gol, califica 1T y Próximo Gol por snapshots y prohíbe cuota ficticia 1.65', () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const CON = require('./ia/conocimiento_vivo');
+    const BT = require('./ia/backtest_roi');
+
+    // 1. Cuota live idéntica a pre-partido cuando ya hubo un gol -> bloqueada por congelada
+    const cuotasCongeladas = {
+        H: 3.45, D: 2.95, A: 2.20, lineaTotales: 1.5, Over: 1.53, Under: 2.30,
+        live: { H: 3.45, D: 2.95, A: 2.20, lineaTotales: 1.5, Over: 1.53, Under: 2.30 }
+    };
+    assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'V' }, cuotasCongeladas, { minuto: 18, golesActuales: 1 }), null);
+    assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_1.5' }, cuotasCongeladas, { minuto: 10, golesActuales: 1 }), null);
+
+    // 2. esJugadaYaResueltaAlEmitir detecta Over 1.5 emitido en 1-1
+    assert.equal(CON.esJugadaYaResueltaAlEmitir('OVER_1.5', 'Más de 1.5 Goles', { local: 1, visita: 1 }), true);
+    assert.equal(CON.esJugadaYaResueltaAlEmitir('OVER_1.5', 'Más de 1.5 Goles', { local: 1, visita: 0 }), false);
+
+    // 3. Inferencia de marcador HT (1T) y Próximo Gol desde secuencia de snapshots en BD
+    const dbMem = new DatabaseSync(':memory:');
+    MC.asegurarTablaObservaciones(dbMem);
+    dbMem.exec(`
+        CREATE TABLE predicciones_ia (
+            id TEXT PRIMARY KEY, partido_id TEXT, liga TEXT, div TEXT, fecha TEXT,
+            local TEXT, visitante TEXT, prob_local REAL, prob_empate REAL, prob_visita REAL,
+            mercado TEXT, cuota REAL, cuotas_json TEXT, aprobado INTEGER, marcador_final TEXT,
+            y_real INTEGER, acierto INTEGER, minuto INTEGER, metadata_json TEXT, fecha_analisis TEXT
+        );
+    `);
+
+    for (const [m, gl, gv] of [[20, 0, 0], [44, 0, 1], [48, 0, 1], [70, 1, 1]]) {
+        MC.guardarObservacionVivo({
+            partidoId: 'M_HT_PROX', ligaId: 'esp.1', ligaNombre: 'LaLiga', local: 'Loc', visita: 'Vis',
+            minuto: m, golesL: gl, golesV: gv,
+            statsL: { shotsOnTarget: 2, totalShots: 5 }, statsV: { shotsOnTarget: 2, totalShots: 5 },
+            cuotas: { H: 2.10, D: 3.30, A: 3.50 }
+        }, dbMem);
+    }
+    const htInf = CON.inferirMarcadorHTDeSnapshots(dbMem, 'M_HT_PROX', 1, 1);
+    assert.deepEqual(htInf, { gL_HT: 0, gV_HT: 1 });
+    const proxInf = CON.inferirProximoGolDeSnapshots(dbMem, 'M_HT_PROX', { local: 0, visita: 0 });
+    assert.equal(proxInf, 'visitante');
+
+    // 4. auditarPaperTrading respeta el 1er pick oficial aunque no tenga cuota (no salta al min 70) y descarta cuotas pre-partido obsoletas
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P_A_20', 'M_A', 'esp.1', 'SP1', '2026-11-16', 'TeamA', 'TeamB', 0.5, 0.3, 0.2,
+        'Más de 1.5 Goles', null, '{"H":2.0,"D":3.2,"A":3.8}', 1, '2-1', 0, 1, 20, '{"claveJugada":"OVER_1.5","golesAlMomento":{"local":0,"visita":0}}', '2026-11-16T12:20:00Z'
+    );
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P_A_70', 'M_A', 'esp.1', 'SP1', '2026-11-16', 'TeamA', 'TeamB', 0.7, 0.2, 0.1,
+        'TeamA (1X2)', 2.10, '{"H":2.0,"D":3.2,"A":3.8}', 1, '2-1', 0, 1, 70, '{"claveJugada":"L","cuotaEsLive":true,"golesAlMomento":{"local":1,"visita":1}}', '2026-11-16T13:10:00Z'
+    );
+    // Partido M_B con cuota pre-partido obsoleta (4.90 cuando ya iban 3-1 al min 65)
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'P_B_65', 'M_B', 'esp.1', 'SP1', '2026-11-16', 'Saudi', 'Korea', 0.8, 0.1, 0.1,
+        'Saudi (1X2)', 4.90, '{"H":4.9,"D":3.5,"A":1.74}', 1, '3-1', 0, 1, 65, '{"claveJugada":"L","golesAlMomento":{"local":3,"visita":1}}', '2026-11-16T14:00:00Z'
+    );
+
+    const pt = BT.auditarPaperTrading(dbMem);
+    assert.equal(pt.aprobados.n, 0, 'No debe saltar al 2do snapshot de M_A ni contar la cuota pre-partido 4.90 de M_B');
+    assert.equal(pt.descartadasPorCuotaPrePartido, 1);
+});
+
+test('40. /historial muestra pendientes en curso, separa [Radar]/[Auto], corrige recorte de Últimos 15 y promueve origen sin romper 1 pick/partido', () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const AA = require('./ia/auto_alimentacion');
+    const BT = require('./ia/backtest_roi');
+
+    const dbMem = new DatabaseSync(':memory:');
+    dbMem.exec(`
+        CREATE TABLE predicciones_ia (
+            id TEXT PRIMARY KEY, partido_id TEXT, liga TEXT, div TEXT, fecha TEXT,
+            local TEXT, visitante TEXT, prob_local REAL, prob_empate REAL, prob_visita REAL,
+            mercado TEXT, cuota REAL, cuotas_json TEXT, aprobado INTEGER, motivo TEXT,
+            marcador_final TEXT, y_real INTEGER, acierto INTEGER, minuto INTEGER,
+            metadata_json TEXT, fecha_analisis TEXT
+        );
+    `);
+
+    // 1. Insertar 15 jugadas operadas cerradas + 6 proyecciones sin apuesta más recientes (antes el bug mostraba solo 9)
+    for (let i = 1; i <= 15; i++) {
+        const esRadar = i <= 3;
+        dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+            `OP_${i}`, `P_OP_${i}`, 'fra.2', 'F2', '2026-11-20', `Loc${i}`, `Vis${i}`, 0.5, 0.3, 0.2,
+            'Más de 1.5 Goles', null, null, 1, 'JUGADA', '2 - 1', 0, 1, 30,
+            JSON.stringify({ claveJugada: 'OVER_1.5', origen: esRadar ? 'RADAR' : 'CENTINELA', mostradoAlUsuario: esRadar, origenUsuario: esRadar ? 'RADAR' : null }),
+            `2026-11-20T10:${String(i).padStart(2, '0')}:00Z`
+        );
+    }
+    for (let j = 1; j <= 6; j++) {
+        dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+            `PR_${j}`, `P_PR_${j}`, 'fra.2', 'F2', '2026-11-20', `SoloL${j}`, `SoloV${j}`, 0.5, 0.3, 0.2,
+            null, null, null, 0, 'SOLO PROY', '1 - 0', 0, 1, 40, '{}',
+            `2026-11-20T11:${String(j).padStart(2, '0')}:00Z`
+        );
+    }
+
+    // 2. Insertar 2 partidos EN CURSO / pendientes de cierre (y_real IS NULL): uno de CENTINELA que luego se muestra en /radar
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        'PEND_METZ_35', 'METZ_1', 'fra.2', 'F2', '2026-11-20', 'Metz', 'Boulogne', 0.45, 0.30, 0.25,
+        'Más de 2.5 Goles', null, null, 1, 'JUGADA', null, null, null, 35,
+        JSON.stringify({ claveJugada: 'OVER_2.5', origen: 'CENTINELA', mostradoAlUsuario: false }),
+        '2026-11-20T14:35:00Z'
+    );
+    const promovido = AA.marcarJugadaMostradaAlUsuario('METZ_1', 'RADAR', dbMem);
+    assert.equal(promovido, true);
+
+    const hist = BT.obtenerHistorialReciente(15, dbMem);
+    assert.equal(hist.picksOperadas.length, 15, 'Debe devolver las 15 jugadas recomendadas completas, no 9');
+    assert.equal(hist.usuario.total, 3);
+    assert.equal(hist.centinelaBg.total, 12);
+    assert.equal(hist.pendientes.length, 1);
+    assert.equal(hist.pendientes[0].local, 'Metz');
+    assert.equal(hist.pendientes[0].mostradoAlUsuario, true);
+    assert.equal(hist.pendientes[0].origen, 'RADAR');
+
+    const html = BT.formatearHistorialTexto(hist);
+    assert.match(html, /Últimos 15 pronósticos cerrados:/);
+    assert.match(html, /En curso \/ pendientes de cierre \(1\):/);
+    assert.match(html, /Metz vs Boulogne<\/b> \[Radar\]/);
+    assert.match(html, /Mostradas en \/radar o chat:/);
+    assert.equal(html.includes('%'), false);
+    assert.equal(html.includes('@'), false);
+});
+
+
 
 
 

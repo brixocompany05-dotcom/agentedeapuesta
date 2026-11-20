@@ -130,6 +130,32 @@ function obtenerJugadaOficialPartido(partidoId, dbOverride = null) {
     }
 }
 
+/**
+ * Marca en `metadata_json` que la jugada oficial existente de un partido fue
+ * mostrada al usuario (en /radar, /ticket o consulta directa), sin modificar
+ * el mercado, minuto ni cuota originales (regla inmutable).
+ */
+function marcarJugadaMostradaAlUsuario(partidoId, origenUsuario = 'RADAR', dbOverride = null) {
+    if (!partidoId) return false;
+    try {
+        const db = dbOverride || bd();
+        const oficial = obtenerJugadaOficialPartido(partidoId, db);
+        if (!oficial) return false;
+        let meta = {};
+        try { meta = JSON.parse(oficial.metadata_json || '{}') || {}; } catch (e) { meta = {}; }
+        if (meta.mostradoAlUsuario === true && meta.origenUsuario) return true;
+        meta.mostradoAlUsuario = true;
+        meta.origenUsuario = meta.origenUsuario || origenUsuario;
+        meta.mostradoAlUsuarioEn = meta.mostradoAlUsuarioEn || new Date().toISOString();
+        db.prepare(`UPDATE predicciones_ia SET metadata_json = ? WHERE id = ?`)
+            .run(JSON.stringify(meta), oficial.id);
+        if (!dbOverride) fbSync()?.syncPrediccionPorId(oficial.id, db);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
 /** Guarda la predicción ANTES de conocer el resultado (combustible del aprendizaje). */
 function guardarPrediccion(reg) {
     asegurarTablas();
@@ -141,6 +167,9 @@ function guardarPrediccion(reg) {
     if (reg.aprobado && reg.mercado && pidStr) {
         const oficialExistente = obtenerJugadaOficialPartido(pidStr, db);
         if (oficialExistente) {
+            if (reg.metadata?.mostradoAlUsuario) {
+                marcarJugadaMostradaAlUsuario(pidStr, reg.metadata.origen || 'USUARIO', db);
+            }
             return oficialExistente.id;
         }
     }
@@ -351,7 +380,7 @@ function descubrirLecciones() {
 }
 
 /** Registra el resultado REAL de un partido y dispara todo el bucle. */
-function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marcadorFinal, proximoGolScorer = null }) {
+function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, gL_HT = null, gV_HT = null, marcadorFinal, proximoGolScorer = null }) {
     asegurarTablas();
     const db = bd();
     const golesL = U.num(gL), golesV = U.num(gV);
@@ -379,6 +408,12 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marc
     let CV = null;
     try { CV = require('./conocimiento_vivo'); } catch (e) {}
 
+    let htL = U.num(gL_HT), htV = U.num(gV_HT);
+    if ((htL === null || htV === null) && CV?.inferirMarcadorHTDeSnapshots) {
+        const htInf = CV.inferirMarcadorHTDeSnapshots(db, String(partidoId), golesL, golesV);
+        if (htInf) { htL = htInf.gL_HT; htV = htInf.gV_HT; }
+    }
+
     const ahora = new Date().toISOString();
     const upd = db.prepare(`UPDATE predicciones_ia
         SET marcador_final=?, y_real=?, acierto=?, log_loss=?,
@@ -393,19 +428,27 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, marc
         let meta = {};
         try { meta = JSON.parse(f.metadata_json || '{}'); } catch (e) {}
         if (Number(f.aprobado) === 1 && (meta.claveJugada || f.mercado) && CV?.evaluarJugadaReal) {
-            const ev = CV.evaluarJugadaReal({
-                clave: meta.claveJugada || null,
-                mercado: f.mercado,
-                local,
-                visita,
-                gL: golesL,
-                gV: golesV,
-                golesAlMomento: meta.golesAlMomento || meta.marcador || null,
-                proximoGolScorer
-            });
-            if (ev === 'GANADA') ac = 1;
-            else if (ev === 'PERDIDA') ac = 0;
-            else if (ev === 'PUSH') ac = null;
+            const golesMom = meta.golesAlMomento || meta.marcador || null;
+            if (CV.esJugadaYaResueltaAlEmitir && CV.esJugadaYaResueltaAlEmitir(meta.claveJugada, f.mercado, golesMom)) {
+                ac = null;
+            } else {
+                const scorerSnap = proximoGolScorer || (CV.inferirProximoGolDeSnapshots ? CV.inferirProximoGolDeSnapshots(db, String(partidoId), golesMom) : null);
+                const ev = CV.evaluarJugadaReal({
+                    clave: meta.claveJugada || null,
+                    mercado: f.mercado,
+                    local,
+                    visita,
+                    gL: golesL,
+                    gV: golesV,
+                    gL_HT: htL,
+                    gV_HT: htV,
+                    golesAlMomento: golesMom,
+                    proximoGolScorer: scorerSnap
+                });
+                if (ev === 'GANADA') ac = 1;
+                else if (ev === 'PERDIDA') ac = 0;
+                else if (ev === 'PUSH') ac = null;
+            }
         }
         loglosses.push(ll); if (ac === 1) aciertos += 1;
 
@@ -501,6 +544,7 @@ function resumen() {
 module.exports = {
     MAPA, divDe, ligaDe, asegurarTablas, bootstrapRatings,
     obtenerJugadaOficialPartido,
+    marcarJugadaMostradaAlUsuario,
     guardarPrediccion, registrarResultadoReal, reestimarLiga,
     descubrirLecciones, obtenerCalibracionDinamica, registrarEvento, resumen
 };

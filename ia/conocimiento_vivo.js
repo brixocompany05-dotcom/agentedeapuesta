@@ -197,7 +197,9 @@ function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, gL_HT = null
 function extraerProximoGolScorerDeSummary(summaryJson, localId, visitaId, golesAlMomento) {
     try {
         if (!summaryJson || !golesAlMomento) return null;
-        const objetivoIdx = Number(golesAlMomento.local || 0) + Number(golesAlMomento.visita || 0);
+        const glMom = Number(golesAlMomento.local || 0);
+        const gvMom = Number(golesAlMomento.visita ?? golesAlMomento.visitante ?? 0);
+        const objetivoIdx = glMom + gvMom;
         const comp = summaryJson?.header?.competitions?.[0];
         const details = Array.isArray(comp?.details) ? comp.details : (Array.isArray(summaryJson?.keyEvents) ? summaryJson.keyEvents : []);
         const golesEventos = details
@@ -218,25 +220,242 @@ function extraerProximoGolScorerDeSummary(summaryJson, localId, visitaId, golesA
     }
 }
 
+/**
+ * Extrae del summary de ESPN el marcador al descanso (1T) si está disponible
+ * en `linescores` o contando los goles del 1er período en `details` / `keyEvents`.
+ */
+function extraerMarcadorHTDeSummary(summaryJson, localId = null, visitaId = null) {
+    try {
+        if (!summaryJson) return null;
+        const comp = summaryJson?.header?.competitions?.[0];
+        const comps = Array.isArray(comp?.competitors) ? comp.competitors : [];
+        const home = comps.find(c => c.homeAway === 'home') || comps[0];
+        const away = comps.find(c => c.homeAway === 'away') || comps[1];
+        const lsL = home?.linescores?.[0]?.value ?? home?.linescores?.[0]?.displayValue;
+        const lsV = away?.linescores?.[0]?.value ?? away?.linescores?.[0]?.displayValue;
+        if (lsL !== undefined && lsV !== undefined && Number.isFinite(Number(lsL)) && Number.isFinite(Number(lsV))) {
+            return { gL_HT: Number(lsL), gV_HT: Number(lsV) };
+        }
+        const details = Array.isArray(comp?.details) ? comp.details : (Array.isArray(summaryJson?.keyEvents) ? summaryJson.keyEvents : []);
+        if (!details.length) return null;
+        const idL = String(localId || home?.team?.id || home?.id || '');
+        const idV = String(visitaId || away?.team?.id || away?.id || '');
+        if (!idL || !idV) return null;
+        let gL = 0, gV = 0;
+        for (const d of details) {
+            const txt = String(d?.type?.text || d?.text || '').toLowerCase();
+            if (!(d?.scoringPlay === true || txt.includes('goal'))) continue;
+            const per = Number(d?.period?.number);
+            const clk = Number(d?.clock?.value);
+            const es1T = Number.isFinite(per) ? per === 1 : (Number.isFinite(clk) && clk <= 2760);
+            if (!es1T) continue;
+            const tid = String(d?.team?.id || '');
+            if (tid === idL) gL++;
+            else if (tid === idV) gV++;
+        }
+        return { gL_HT: gL, gV_HT: gV };
+    } catch (e) {
+        return null;
+    }
+}
+
+function obtenerSnapshotsPartidoDB(db, partidoId) {
+    const pts = [];
+    if (!db || !partidoId) return pts;
+    const pid = String(partidoId);
+    try {
+        const obs = db.prepare(`SELECT minuto, goles_l, goles_v FROM observaciones_vivo WHERE partido_id = ? ORDER BY minuto ASC`).all(pid);
+        for (const o of obs) {
+            const m = Number(o.minuto), gl = Number(o.goles_l), gv = Number(o.goles_v);
+            if (Number.isFinite(m) && Number.isFinite(gl) && Number.isFinite(gv)) {
+                pts.push({ minuto: m, gL: gl, gV: gv });
+            }
+        }
+    } catch (e) {}
+    try {
+        const preds = db.prepare(`SELECT minuto, metadata_json FROM predicciones_ia WHERE partido_id = ? ORDER BY minuto ASC`).all(pid);
+        for (const p of preds) {
+            let meta = {};
+            try { meta = JSON.parse(p.metadata_json || '{}'); } catch (e) {}
+            const g = meta.golesAlMomento || meta.marcador || {};
+            const m = Number(p.minuto), gl = Number(g.local), gv = Number(g.visita ?? g.visitante);
+            if (Number.isFinite(m) && Number.isFinite(gl) && Number.isFinite(gv)) {
+                pts.push({ minuto: m, gL: gl, gV: gv });
+            }
+        }
+    } catch (e) {}
+    pts.sort((a, b) => a.minuto - b.minuto);
+    return pts;
+}
+
+/**
+ * Infiere el marcador al descanso (1T) desde los snapshots guardados en BD
+ * o del marcador final 0-0 cuando ESPN no provee `linescores`.
+ */
+function inferirMarcadorHTDeSnapshots(db, partidoId, gL_FT = null, gV_FT = null) {
+    if (Number(gL_FT) === 0 && Number(gV_FT) === 0) return { gL_HT: 0, gV_HT: 0 };
+    const pts = obtenerSnapshotsPartidoDB(db, partidoId);
+    if (!pts.length) return null;
+    const exact45 = pts.find(p => p.minuto === 45);
+    if (exact45) return { gL_HT: exact45.gL, gV_HT: exact45.gV };
+    const pre = [...pts].reverse().find(p => p.minuto >= 40 && p.minuto <= 45);
+    const post = pts.find(p => p.minuto >= 46 && p.minuto <= 52);
+    if (pre && post && pre.gL === post.gL && pre.gV === post.gV) {
+        return { gL_HT: pre.gL, gV_HT: pre.gV };
+    }
+    const ventana = pts.filter(p => p.minuto >= 43 && p.minuto <= 49)
+        .sort((a, b) => Math.abs(a.minuto - 45) - Math.abs(b.minuto - 45));
+    if (ventana.length) return { gL_HT: ventana[0].gL, gV_HT: ventana[0].gV };
+    return null;
+}
+
+/**
+ * Infiere qué equipo anotó el próximo gol después de `golesAlMomento`
+ * recorriendo la secuencia temporal de snapshots en BD.
+ */
+function inferirProximoGolDeSnapshots(db, partidoId, golesAlMomento) {
+    if (!db || !partidoId || !golesAlMomento) return null;
+    const baseL = Number(golesAlMomento.local);
+    const baseV = Number(golesAlMomento.visita ?? golesAlMomento.visitante);
+    if (!Number.isFinite(baseL) || !Number.isFinite(baseV)) return null;
+    const pts = obtenerSnapshotsPartidoDB(db, partidoId);
+    for (const p of pts) {
+        const dL = p.gL - baseL;
+        const dV = p.gV - baseV;
+        if (dL > 0 && dV <= 0) return 'local';
+        if (dV > 0 && dL <= 0) return 'visitante';
+        if (dL > 0 && dV > 0) return null;
+    }
+    return null;
+}
+
+/**
+ * Detecta si una jugada ya estaba resuelta (ganada o perdida) en el marcador
+ * al momento mismo de emitirse (p. ej. OVER_1.5 cuando ya iban 1-1).
+ */
+function esJugadaYaResueltaAlEmitir(clave, mercado, golesAlMomento) {
+    if (!golesAlMomento) return false;
+    const gl = Number(golesAlMomento.local);
+    const gv = Number(golesAlMomento.visita ?? golesAlMomento.visitante);
+    if (!Number.isFinite(gl) || !Number.isFinite(gv)) return false;
+    const c = String(clave || '').toUpperCase();
+    const m = String(mercado || '').toLowerCase();
+    const mOver = c.match(/^(?:HT_)?OVER_([\d.]+)$/) || m.match(/(?:más de|mas de|over)\s+(\d+(?:\.\d+)?)/i);
+    if (mOver && (gl + gv) > parseFloat(mOver[1])) return true;
+    const mUnder = c.match(/^(?:HT_)?UNDER_([\d.]+)$/) || m.match(/(?:menos de|under)\s+(\d+(?:\.\d+)?)/i);
+    if (mUnder && (gl + gv) > parseFloat(mUnder[1])) return true;
+    if ((c === 'BTTS_SI' || m.includes('ambos equipos anotan') || m.includes('ambos anotan')) && gl >= 1 && gv >= 1) return true;
+    return false;
+}
+
+/**
+ * Verifica si una cuota guardada en `predicciones_ia` corresponde en realidad a una
+ * cuota pre-partido obsoleta (o congelada tras un gol) cuando el partido ya estaba
+ * en minuto >= 10 o con goles en el marcador.
+ */
+function esCuotaPrePartidoObsoleta(fila, meta = null, dbOverride = null) {
+    if (!fila) return false;
+    const c = Number(fila.cuota);
+    if (!(Number.isFinite(c) && c > 1.01 && c <= 15)) return false;
+    let m = meta;
+    if (!m) {
+        try { m = JSON.parse(fila.metadata_json || '{}') || {}; } catch (e) { m = {}; }
+    }
+    const min = Number(fila.minuto) || 0;
+    const gMom = m.golesAlMomento || m.marcador || {};
+    const gl = Number(gMom.local) || 0;
+    const gv = Number(gMom.visita ?? gMom.visitante) || 0;
+    const golesTot = gl + gv;
+
+    if (min < 10 && golesTot === 0) return false;
+
+    const dc = (a, b) => (a > 1.01 && b > 1.01) ? (1 / (1 / a + 1 / b)) : null;
+    const near = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) < 0.015;
+    const preCands = [];
+    let cj = {};
+
+    if (fila.cuotas_json) {
+        try {
+            cj = JSON.parse(fila.cuotas_json) || {};
+            for (const k of ['H', 'D', 'A', 'Over', 'Under', '1X', 'X2']) {
+                if (Number(cj[k]) > 1.01) preCands.push(Number(cj[k]));
+            }
+            const d1 = dc(Number(cj.H), Number(cj.D));
+            const d2 = dc(Number(cj.A), Number(cj.D));
+            if (d1) preCands.push(d1);
+            if (d2) preCands.push(d2);
+        } catch (e) {}
+    }
+
+    const db = dbOverride;
+    let liveCands = [];
+    let preDB = null;
+    if (db && fila.partido_id) {
+        try {
+            preDB = db.prepare(`SELECT pre_h, pre_d, pre_a FROM observaciones_vivo WHERE partido_id = ? AND pre_h > 1.01 LIMIT 1`).get(String(fila.partido_id));
+            if (preDB) {
+                const ph = Number(preDB.pre_h), pd = Number(preDB.pre_d), pa = Number(preDB.pre_a);
+                preCands.push(ph, pd, pa);
+                const d1 = dc(ph, pd), d2 = dc(pa, pd);
+                if (d1) preCands.push(d1);
+                if (d2) preCands.push(d2);
+            }
+            const refH = Number(preDB?.pre_h || cj.H || 0);
+            const refD = Number(preDB?.pre_d || cj.D || 0);
+            const refA = Number(preDB?.pre_a || cj.A || 0);
+            const refO = Number(cj.Over || 0);
+            const refU = Number(cj.Under || 0);
+            const lives = db.prepare(`
+                SELECT live_h, live_d, live_a, live_over, live_under
+                FROM observaciones_vivo
+                WHERE partido_id = ? AND ABS(minuto - ?) <= 6
+            `).all(String(fila.partido_id), min);
+            for (const l of lives) {
+                const lh = Number(l.live_h), ld = Number(l.live_d), la = Number(l.live_a);
+                const lo = Number(l.live_over), lu = Number(l.live_under);
+                // Solo cuenta como feed live activo si al menos un precio cambió respecto a la apertura pre-partido
+                const movio1X2 = (refH > 1 && lh > 1 && Math.abs(lh - refH) >= 0.01) ||
+                                 (refD > 1 && ld > 1 && Math.abs(ld - refD) >= 0.01) ||
+                                 (refA > 1 && la > 1 && Math.abs(la - refA) >= 0.01);
+                const movioTot = (refO > 1 && lo > 1 && Math.abs(lo - refO) >= 0.01) ||
+                                 (refU > 1 && lu > 1 && Math.abs(lu - refU) >= 0.01);
+                if (movio1X2 || movioTot || (!refH && !refO)) {
+                    for (const v of [lh, ld, la, lo, lu, dc(lh, ld), dc(la, ld)]) {
+                        if (Number.isFinite(v) && v > 1.01) liveCands.push(v);
+                    }
+                }
+            }
+        } catch (e) {}
+    }
+
+    if (!preCands.length) {
+        return m.cuotaEsLive === false;
+    }
+    const coincidePre = preCands.some(p => near(p, c));
+    if (!coincidePre) {
+        return m.cuotaEsLive === false;
+    }
+
+    // Si ya había goles marcados, una cuota idéntica a la pre-partido es obsoleta o congelada
+    if (golesTot > 0) return true;
+    // En 0-0 con min >= 10, es obsoleta salvo que el feed live se haya movido y respalde ese precio
+    const coincideLive = liveCands.some(l => near(l, c));
+    return !coincideLive;
+}
+
 function recalibrarPesosYLecciones(c) {
-    // 1. Ajuste bayesiano por GANANCIA REAL (ROI) por mercado (no solo tasa de aciertos fáciles)
+    // 1. Ajuste bayesiano SOLO por GANANCIA REAL (ROI con cuotas live verificadas, nunca por tasa sin precio ni cuota 1.65 ficticia)
     const mercados = Object.keys(c.estadisticasPorMercado);
     for (const k of mercados) {
         const st = c.estadisticasPorMercado[k];
         const decisivos = (st.total || 0) - (st.push || 0);
-        if (decisivos < 5) {
+        if (decisivos < 5 || !Number.isFinite(st.plAcumulado) || (st.nConPl || 0) < 5) {
             c.pesosAprendidos.bonoMercado[k] = 0;
             continue;
         }
-        const fuerza = Math.min(decisivos / 25, 1.0);
-        if (Number.isFinite(st.plAcumulado) && (st.nConPl || 0) >= 5) {
-            const roiMedio = st.plAcumulado / st.nConPl;
-            // ROI positivo (+10% -> bono positivo); ROI negativo -> penalización
-            c.pesosAprendidos.bonoMercado[k] = +U.clamp(roiMedio * 0.35 * fuerza, -0.10, 0.10).toFixed(4);
-        } else {
-            const tasa = st.aciertos / decisivos;
-            c.pesosAprendidos.bonoMercado[k] = +U.clamp((tasa - 0.56) * 0.25 * fuerza, -0.10, 0.10).toFixed(4);
-        }
+        const fuerza = Math.min(st.nConPl / 25, 1.0);
+        const roiMedio = st.plAcumulado / st.nConPl;
+        c.pesosAprendidos.bonoMercado[k] = +U.clamp(roiMedio * 0.35 * fuerza, -0.10, 0.10).toFixed(4);
     }
 
     // 2. Ajuste de peso de tiros al arco vs córners desde señales ganadoras
@@ -260,10 +479,12 @@ function recalibrarPesosYLecciones(c) {
         const decisivos = (st.total || 0) - (st.push || 0);
         if (decisivos >= 6) {
             const ratio = st.aciertos / decisivos;
+            const nLive = st.nConPl || 0;
+            const plTxt = nLive > 0 ? `, ${nLive} con cuota live (${st.plAcumulado >= 0 ? '+' : ''}${Number(st.plAcumulado || 0).toFixed(2)}u)` : ', sin muestra de cuota live';
             if (ratio >= 0.62) {
-                lecciones.push(`Alta fiabilidad reciente en ${k} (${st.aciertos} aciertos de ${decisivos}).`);
+                lecciones.push(`Tasa de acierto en ${k}: ${st.aciertos} de ${decisivos}${plTxt}.`);
             } else if (ratio <= 0.44) {
-                lecciones.push(`Mayor exigencia necesaria al seleccionar ${k} (${st.aciertos} aciertos de ${decisivos}).`);
+                lecciones.push(`Baja efectividad reciente en ${k}: ${st.aciertos} aciertos de ${decisivos}${plTxt}.`);
             }
         }
     }
@@ -271,7 +492,7 @@ function recalibrarPesosYLecciones(c) {
         if (st.total >= 8) {
             const ratio = st.aciertos / st.total;
             if (ratio >= 0.62) {
-                lecciones.push(`La señal ${senal} muestra fuerte correlación positiva (${st.aciertos}/${st.total}).`);
+                lecciones.push(`La señal ${senal} muestra correlación positiva (${st.aciertos}/${st.total}).`);
             }
         }
     }
@@ -288,7 +509,7 @@ function registrarSnapshotVivo() {
  * Cierra los snapshots guardados de un partido finalizado y alimenta
  * conocimiento_vivo.json con el desempeño real de la jugada y señales.
  */
-function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoGolScorer = null }) {
+function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, gL_HT = null, gV_HT = null, proximoGolScorer = null, dbOverride = null }) {
     const pid = String(partidoId || '');
     if (!pid) return { ok: false, motivo: 'Sin partidoId' };
 
@@ -297,11 +518,12 @@ function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoG
         return { ok: true, yaProcesado: true };
     }
 
+    let db = dbOverride;
     let filas = [];
     try {
-        const db = require('../base_datos_quant').obtenerDB();
+        db = db || require('../base_datos_quant').obtenerDB();
         filas = db.prepare(`
-            SELECT id, mercado, cuota, aprobado, minuto, metadata_json
+            SELECT id, partido_id, mercado, cuota, cuotas_json, aprobado, minuto, metadata_json
             FROM predicciones_ia
             WHERE partido_id = ? AND aprobado = 1 AND mercado IS NOT NULL
             ORDER BY minuto ASC
@@ -314,19 +536,29 @@ function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoG
         return { ok: true, sinJugadaOperable: true };
     }
 
-    // Seleccionar la PRIMERA señal competitiva real (no el flip tardío después de un gol,
-    // ni goleadas >=2-0 donde es trivial acertar): así evitamos el sesgo de retrospectiva.
+    // Seleccionar la PRIMERA señal competitiva real que NO estuviera ya resuelta al emitirse
     const parseMeta = fila => {
         try { return JSON.parse(fila.metadata_json || '{}'); } catch (e) { return {}; }
     };
-    const conMargen = filas.map(fila => {
-        const m = parseMeta(fila);
-        const mg = m.golesAlMomento || m.marcador || {};
-        const diff = (Number.isFinite(Number(mg.local)) && Number.isFinite(Number(mg.visitante)))
-            ? Math.abs(Number(mg.local) - Number(mg.visitante))
-            : 0;
-        return { fila, meta: m, diff };
-    });
+    const conMargen = filas
+        .map(fila => {
+            const m = parseMeta(fila);
+            const mg = m.golesAlMomento || m.marcador || {};
+            const diff = (Number.isFinite(Number(mg.local)) && Number.isFinite(Number(mg.visitante ?? mg.visita)))
+                ? Math.abs(Number(mg.local) - Number(mg.visitante ?? mg.visita))
+                : 0;
+            const yaResuelta = esJugadaYaResueltaAlEmitir(m.claveJugada, fila.mercado, mg);
+            return { fila, meta: m, diff, yaResuelta };
+        })
+        .filter(x => !x.yaResuelta);
+
+    if (!conMargen.length) {
+        c.partidosCerrados = (c.partidosCerrados || 0) + 1;
+        c.partidosCerradosIds.push(pid);
+        guardarConocimiento(c);
+        return { ok: true, omitidoPorJugadaYaResuelta: true, partidosCerrados: c.partidosCerrados };
+    }
+
     const competitiva = conMargen.find(x => x.diff <= 1) || conMargen[0];
     const f = competitiva.fila;
     const meta = competitiva.meta;
@@ -342,6 +574,16 @@ function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoG
 
     const clave = meta.claveJugada || null;
     const golesAlMomento = meta.golesAlMomento || meta.marcador || null;
+    let htL = gL_HT, htV = gV_HT;
+    if ((htL === null || htL === undefined || htV === null || htV === undefined) && db) {
+        const htInf = inferirMarcadorHTDeSnapshots(db, pid, gL, gV);
+        if (htInf) { htL = htInf.gL_HT; htV = htInf.gV_HT; }
+    }
+    let scorer = proximoGolScorer;
+    if (!scorer && db && golesAlMomento) {
+        scorer = inferirProximoGolDeSnapshots(db, pid, golesAlMomento);
+    }
+
     const res = evaluarJugadaReal({
         clave,
         mercado: f.mercado,
@@ -349,8 +591,10 @@ function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoG
         visita,
         gL,
         gV,
+        gL_HT: htL,
+        gV_HT: htV,
         golesAlMomento,
-        proximoGolScorer
+        proximoGolScorer: scorer
     });
 
     if (!res) return { ok: true, evaluacion: null };
@@ -363,13 +607,13 @@ function registrarCierrePartidoVivo({ partidoId, local, visita, gL, gV, proximoG
         if (res === 'PUSH') stM.push += 1;
         if (res === 'GANADA' || res === 'PERDIDA') {
             const cReal = Number(f.cuota);
-            const cMin = Number(meta.cuotaMinima);
-            const cuotaRef = (Number.isFinite(cReal) && cReal >= 1.15 && cReal <= 15)
-                ? cReal
-                : ((Number.isFinite(cMin) && cMin >= 1.50 && cMin <= 5) ? cMin : 1.65);
-            const deltaPl = res === 'GANADA' ? (cuotaRef - 1) : -1;
-            stM.plAcumulado = +((stM.plAcumulado || 0) + deltaPl).toFixed(3);
-            stM.nConPl = (stM.nConPl || 0) + 1;
+            // Prohibido inventar cuota 1.65 o usar cuota pre-partido obsoleta:
+            // solo se acumula P/L cuando existe cuota live verificada.
+            if (Number.isFinite(cReal) && cReal >= 1.15 && cReal <= 15 && !esCuotaPrePartidoObsoleta(f, meta, db)) {
+                const deltaPl = res === 'GANADA' ? (cReal - 1) : -1;
+                stM.plAcumulado = +((stM.plAcumulado || 0) + deltaPl).toFixed(3);
+                stM.nConPl = (stM.nConPl || 0) + 1;
+            }
         }
     }
 
@@ -823,7 +1067,11 @@ function formatearResumenAprendizaje() {
 
     const lineasMercados = Object.entries(c.estadisticasPorMercado)
         .filter(([, s]) => s.total > 0)
-        .map(([k, s]) => `• <b>${k}:</b> ${s.aciertos} aciertos / ${s.total - s.push} resueltas${s.push ? ` (${s.push} nulas)` : ''}`);
+        .map(([k, s]) => {
+            const nLive = s.nConPl || 0;
+            const plTxt = nLive > 0 ? ` · ${nLive} con cuota live (${s.plAcumulado >= 0 ? '+' : ''}${Number(s.plAcumulado || 0).toFixed(2)}u)` : '';
+            return `• <b>${k}:</b> ${s.aciertos} aciertos / ${s.total - s.push} resueltas${s.push ? ` (${s.push} nulas)` : ''}${plTxt}`;
+        });
 
     const textoMercados = lineasMercados.length
         ? lineasMercados.join('\n')
@@ -840,9 +1088,12 @@ function formatearResumenAprendizaje() {
     } catch (e) {}
 
     const mw = mc?.modeloWalkForward;
+    const rep = mc?.reporteWalkForward;
     const estadoML = mw
-        ? `Activo y validado [${mw.tipoGolGanador || 'LOGREG'}] (log-loss ${mw.logLossOutOfSample} vs base ${mw.logLossBaseline}${mw.validado1X2 ? ` | 1X2: ${mw.logLoss1X2OutOfSample} vs ${mw.logLoss1X2Baseline}` : ''}, n=${mw.partidosDistintos} partidos)`
-        : `Recopilando muestra (${mc?.cerradas || 0}/60 observaciones cerradas y ${mc?.partidosCerrados || 0}/25 partidos para validar walk-forward)`;
+        ? `Activo y validado [${mw.tipoGolGanador || 'LOGREG'}] (log-loss ${mw.logLossOutOfSample} vs Poisson ${mw.logLossBaseline}${mw.validado1X2 ? ` | 1X2: ${mw.logLoss1X2OutOfSample} vs ${mw.logLoss1X2Baseline}` : ''}, n=${mw.partidosDistintos} partidos)`
+        : (rep && (mc?.cerradas || 0) >= 60 && (mc?.partidosCerrados || 0) >= 25
+            ? `En espera de superar baseline justo de Poisson (gol: ${rep.logLossOutOfSample} vs ${rep.logLossBaseline} | 1X2: ${rep.logLoss1X2OutOfSample} vs ${rep.logLoss1X2Baseline}, n=${rep.partidosDistintos} partidos)`
+            : `Recopilando muestra (${mc?.cerradas || 0}/60 observaciones cerradas y ${mc?.partidosCerrados || 0}/25 partidos para validar walk-forward)`);
 
     return `🧠 <b>ESTADO DE APRENDIZAJE Y RETROALIMENTACIÓN</b>\n\n` +
         `📡 <b>Observaciones minuto a minuto:</b> ${mc?.totalObservaciones ?? c.totalSnapshots ?? 0} (${mc?.partidosUnicos ?? 0} partidos distintos)\n` +
@@ -861,6 +1112,11 @@ module.exports = {
     bucketMercado,
     evaluarJugadaReal,
     extraerProximoGolScorerDeSummary,
+    extraerMarcadorHTDeSummary,
+    inferirMarcadorHTDeSnapshots,
+    inferirProximoGolDeSnapshots,
+    esJugadaYaResueltaAlEmitir,
+    esCuotaPrePartidoObsoleta,
     registrarSnapshotVivo,
     registrarCierrePartidoVivo,
     elegirFraseSinRepetir,

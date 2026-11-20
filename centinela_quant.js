@@ -395,7 +395,7 @@ async function cicloCentinela() {
 
         for (let i = 0; i < enVivo.length; i += 5) {
             await Promise.all(
-                enVivo.slice(i, i + 5).map(p => VIVO.analizarPartidoEnVivo(p, { guardarSnapshot: true }).catch(() => null))
+                enVivo.slice(i, i + 5).map(p => VIVO.analizarPartidoEnVivo(p, { guardarSnapshot: true, origen: 'CENTINELA' }).catch(() => null))
             );
         }
 
@@ -430,12 +430,20 @@ async function cicloCentinela() {
             try { require('./ia/previa_aprendizaje').asegurarTablaPrevia(db); } catch (_) {}
             const pendientes = db.prepare(`
                 SELECT partido_id FROM (
-                    SELECT DISTINCT partido_id FROM predicciones_ia WHERE y_real IS NULL AND partido_id IS NOT NULL AND partido_id <> ''
-                    UNION
-                    SELECT DISTINCT partido_id FROM observaciones_vivo WHERE cerrado = 0
-                    UNION
-                    SELECT DISTINCT partido_id FROM predicciones_previa WHERE cerrado = 0
-                ) LIMIT 25
+                    SELECT partido_id,
+                           MAX(CASE WHEN metadata_json LIKE '%"mostradoAlUsuario":true%' THEN 2 WHEN aprobado = 1 THEN 1 ELSE 0 END) AS prio,
+                           MAX(COALESCE(fecha_analisis, fecha)) AS ult
+                    FROM predicciones_ia
+                    WHERE y_real IS NULL AND partido_id IS NOT NULL AND partido_id <> ''
+                    GROUP BY partido_id
+                    UNION ALL
+                    SELECT partido_id, 0 AS prio, MAX(fecha) AS ult FROM observaciones_vivo WHERE cerrado = 0 GROUP BY partido_id
+                    UNION ALL
+                    SELECT partido_id, 1 AS prio, MAX(creado_el) AS ult FROM predicciones_previa WHERE cerrado = 0 GROUP BY partido_id
+                )
+                GROUP BY partido_id
+                ORDER BY MAX(prio) DESC, MAX(ult) DESC
+                LIMIT 25
             `).all();
             for (const row of pendientes) {
                 const pid = String(row.partido_id);
@@ -455,37 +463,63 @@ async function cicloCentinela() {
 
         let nuevosCerrados = 0;
         for (const pf of finalizadosMap.values()) {
-            // Resolver quién anotó primero después del snapshot si hace falta (Próximo Gol)
+            // Resolver quién anotó primero después del snapshot (Próximo Gol) y marcador al descanso (1T)
             let proximoGolScorer = null;
+            let gL_HT = pf.local?.golesHT ?? null;
+            let gV_HT = pf.visitante?.golesHT ?? null;
             let golesRef = null;
             try {
                 const snapProx = db.prepare(`
                     SELECT metadata_json FROM predicciones_ia
-                    WHERE partido_id = ? AND mercado LIKE '%Próximo Gol%' LIMIT 1
+                    WHERE partido_id = ? AND (mercado LIKE '%Próximo Gol%' OR metadata_json LIKE '%PROX_GOL%') LIMIT 1
                 `).get(String(pf.id));
                 if (snapProx) {
                     const meta = JSON.parse(snapProx.metadata_json || '{}');
-                    golesRef = meta.golesAlMomento;
+                    golesRef = meta.golesAlMomento || meta.marcador;
                 } else {
                     const obsProx = db.prepare(`
                         SELECT goles_l, goles_v FROM observaciones_vivo
-                        WHERE partido_id = ? AND cerrado = 0 AND jugada_mercado LIKE '%Próximo Gol%' LIMIT 1
+                        WHERE partido_id = ? AND cerrado = 0 AND (jugada_mercado LIKE '%Próximo Gol%' OR jugada_clave LIKE 'PROX_GOL%') LIMIT 1
                     `).get(String(pf.id));
                     if (obsProx) golesRef = { local: obsProx.goles_l, visita: obsProx.goles_v };
                 }
-                if (golesRef) {
+                const necesitaHT = (gL_HT === null || gV_HT === null) && Boolean(
+                    db.prepare(`
+                        SELECT 1 FROM predicciones_ia WHERE partido_id = ? AND (mercado LIKE '%Tiempo%' OR mercado LIKE '%(1T)%' OR metadata_json LIKE '%HT_%')
+                        UNION
+                        SELECT 1 FROM predicciones_previa WHERE partido_id = ? AND cerrado = 0
+                        LIMIT 1
+                    `).get(String(pf.id), String(pf.id))
+                );
+                if (golesRef && CONOCIMIENTO.inferirProximoGolDeSnapshots) {
+                    proximoGolScorer = CONOCIMIENTO.inferirProximoGolDeSnapshots(db, String(pf.id), golesRef);
+                }
+                if ((gL_HT === null || gV_HT === null) && CONOCIMIENTO.inferirMarcadorHTDeSnapshots) {
+                    const htSnap = CONOCIMIENTO.inferirMarcadorHTDeSnapshots(db, String(pf.id), pf.local?.goles, pf.visitante?.goles);
+                    if (htSnap) { gL_HT = htSnap.gL_HT; gV_HT = htSnap.gV_HT; }
+                }
+                if ((golesRef && !proximoGolScorer) || (necesitaHT && (gL_HT === null || gV_HT === null))) {
                     const { fetchConTimeout } = require('./utilidades_red');
-                    const sumJson = await fetchConTimeout(
+                    const sumRes = await fetchConTimeout(
                         `https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/summary?event=${encodeURIComponent(pf.id)}`,
                         {},
                         8000
                     ).catch(() => null);
-                    proximoGolScorer = CONOCIMIENTO.extraerProximoGolScorerDeSummary(
-                        sumJson,
-                        pf.local?.id,
-                        pf.visitante?.id,
-                        golesRef
-                    );
+                    const sumJson = sumRes?.ok ? await sumRes.json().catch(() => null) : null;
+                    if (sumJson) {
+                        if (golesRef && !proximoGolScorer) {
+                            proximoGolScorer = CONOCIMIENTO.extraerProximoGolScorerDeSummary(
+                                sumJson,
+                                pf.local?.id,
+                                pf.visitante?.id,
+                                golesRef
+                            );
+                        }
+                        if ((gL_HT === null || gV_HT === null) && CONOCIMIENTO.extraerMarcadorHTDeSummary) {
+                            const htSum = CONOCIMIENTO.extraerMarcadorHTDeSummary(sumJson, pf.local?.id, pf.visitante?.id);
+                            if (htSum) { gL_HT = htSum.gL_HT; gV_HT = htSum.gV_HT; }
+                        }
+                    }
                 }
             } catch (e) {}
 
@@ -496,6 +530,8 @@ async function cicloCentinela() {
                 visita: pf.visitante?.nombre,
                 gL: pf.local?.goles,
                 gV: pf.visitante?.goles,
+                gL_HT,
+                gV_HT,
                 marcadorFinal: `${pf.local?.goles} - ${pf.visitante?.goles}`,
                 proximoGolScorer
             });
@@ -508,6 +544,8 @@ async function cicloCentinela() {
                     visita: pf.visitante?.nombre,
                     gL: pf.local?.goles,
                     gV: pf.visitante?.goles,
+                    gL_HT,
+                    gV_HT,
                     proximoGolScorer
                 });
             }
@@ -518,12 +556,16 @@ async function cicloCentinela() {
                 visita: pf.visitante?.nombre,
                 gL: pf.local?.goles,
                 gV: pf.visitante?.goles,
+                gL_HT,
+                gV_HT,
                 proximoGolScorer
             });
             try {
                 require('./ia/previa_aprendizaje').cerrarPronosticoPrevia(pf.id, {
                     gL: pf.local?.goles,
-                    gV: pf.visitante?.goles
+                    gV: pf.visitante?.goles,
+                    gL_HT,
+                    gV_HT
                 }, db);
             } catch (_) {}
             if (mcRes.cerradas > 0 && !(r && !r.yaProcesado && !r.sinPrediccion)) {
@@ -740,9 +782,84 @@ async function iniciarCentinela() {
     }
 }
 
+/**
+ * Cierre rápido bajo demanda (usado antes de responder /historial) para que
+ * cualquier partido de /radar o chat que ya terminó en ESPN se califique al instante
+ * incluso si el servidor estuvo dormido en Render Free.
+ */
+async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
+    if (process.env.NODE_TEST_CONTEXT) return 0;
+    try {
+        const db = require('./base_datos_quant').obtenerDB();
+        const pendientes = db.prepare(`
+            SELECT partido_id
+            FROM predicciones_ia
+            WHERE y_real IS NULL AND aprobado = 1 AND mercado IS NOT NULL AND partido_id IS NOT NULL AND partido_id <> ''
+            GROUP BY partido_id
+            ORDER BY MAX(CASE WHEN metadata_json LIKE '%"mostradoAlUsuario":true%' THEN 1 ELSE 0 END) DESC,
+                     MAX(COALESCE(fecha_analisis, fecha)) DESC
+            LIMIT ?
+        `).all(maxRevisar);
+        if (!pendientes.length) return 0;
+
+        let cerrados = 0;
+        const revisados = await Promise.all(
+            pendientes.map(row => VIVO.obtenerResumenEnVivoESPN(String(row.partido_id)).catch(() => null))
+        );
+        for (const info of revisados) {
+            if (!info || !info.esFinal) continue;
+            const gL = info.local?.goles;
+            const gV = info.visitante?.goles;
+            if (!Number.isFinite(Number(gL)) || !Number.isFinite(Number(gV))) continue;
+            let gL_HT = info.local?.golesHT ?? null;
+            let gV_HT = info.visitante?.golesHT ?? null;
+            if ((gL_HT === null || gV_HT === null) && CONOCIMIENTO.inferirMarcadorHTDeSnapshots) {
+                const htSnap = CONOCIMIENTO.inferirMarcadorHTDeSnapshots(db, String(info.partidoId), gL, gV);
+                if (htSnap) { gL_HT = htSnap.gL_HT; gV_HT = htSnap.gV_HT; }
+            }
+            const r = AA.registrarResultadoReal({
+                partidoId: info.partidoId,
+                ligaId: info.ligaId,
+                local: info.local?.nombre,
+                visita: info.visitante?.nombre,
+                gL,
+                gV,
+                gL_HT,
+                gV_HT,
+                marcadorFinal: `${gL} - ${gV}`
+            });
+            if (r && r.ok && !r.yaProcesado && !r.sinPrediccion) {
+                cerrados++;
+                CONOCIMIENTO.registrarCierrePartidoVivo({
+                    partidoId: info.partidoId,
+                    local: info.local?.nombre,
+                    visita: info.visitante?.nombre,
+                    gL,
+                    gV,
+                    gL_HT,
+                    gV_HT
+                });
+            }
+            MEMORIA_CASOS.cerrarObservacionesPartido({
+                partidoId: info.partidoId,
+                local: info.local?.nombre,
+                visita: info.visitante?.nombre,
+                gL,
+                gV,
+                gL_HT,
+                gV_HT
+            });
+        }
+        return cerrados;
+    } catch (e) {
+        return 0;
+    }
+}
+
 module.exports = {
     iniciarCentinela,
     cicloCentinela,
+    cerrarPartidosPendientesRapido,
     responderEnVivo,
     COMANDOS_DE_ESTADO
 };

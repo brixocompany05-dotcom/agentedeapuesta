@@ -828,6 +828,17 @@ async function procesarConsulta(mensaje, partidos) {
 
     // 4.5 Historial de pronósticos (/historial, /paper, /pronosticos)
     if (/^(historial|paper|pronosticos|aciertos|\/historial|\/paper|\/pronosticos|\/aciertos)$/i.test(texto)) {
+        if (!process.env.NODE_TEST_CONTEXT) {
+            try {
+                const { cerrarPartidosPendientesRapido } = require('./centinela_quant');
+                if (typeof cerrarPartidosPendientesRapido === 'function') {
+                    await Promise.race([
+                        cerrarPartidosPendientesRapido(12),
+                        new Promise(resolve => setTimeout(resolve, 5500))
+                    ]);
+                }
+            } catch (e) {}
+        }
         const BT = require('./ia/backtest_roi');
         let out = BT.formatearHistorialTexto(BT.obtenerHistorialReciente(15));
         try {

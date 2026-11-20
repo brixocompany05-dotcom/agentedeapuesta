@@ -148,6 +148,10 @@ function mapearEventoScoreboard(ev) {
     const ligaId = ev.league?.slug || comp.league?.slug || ev.season?.slug || 'soccer';
     const ligaNombre = ev.league?.name || comp.league?.name || ev.season?.slug || 'Fútbol';
 
+    const lsL = loc.linescores?.[0]?.value ?? loc.linescores?.[0]?.displayValue;
+    const lsV = vis.linescores?.[0]?.value ?? vis.linescores?.[0]?.displayValue;
+    const tieneHT = esFinal && lsL !== undefined && lsV !== undefined && Number.isFinite(Number(lsL)) && Number.isFinite(Number(lsV));
+
     return {
         id: String(ev.id),
         ligaId,
@@ -161,12 +165,14 @@ function mapearEventoScoreboard(ev) {
             id: loc.team?.id ? String(loc.team.id) : null,
             nombre: loc.team?.displayName || 'Local',
             goles: Number(loc.score?.value ?? loc.score ?? 0) || 0,
+            golesHT: tieneHT ? Number(lsL) : null,
             rojas: Number(loc.redCards || 0) || 0
         },
         visitante: {
             id: vis.team?.id ? String(vis.team.id) : null,
             nombre: vis.team?.displayName || 'Visitante',
             goles: Number(vis.score?.value ?? vis.score ?? 0) || 0,
+            golesHT: tieneHT ? Number(lsV) : null,
             rojas: Number(vis.redCards || 0) || 0
         }
     };
@@ -879,10 +885,11 @@ function calcularEstadoEnVivo(ctx) {
     const lambdaVivoL = U.clamp(ctx.lambdaBaseL * multL, 0.20, 4.2);
     const lambdaVivoV = U.clamp(ctx.lambdaBaseV * multV, 0.20, 4.2);
 
-    // Fracción restante: si está en tiempo añadido, ventana corta residual (~3.5 min)
+    // Fracción restante: incluye el descuento esperado (~4 min en tramo final >=75') o ventana residual en tiempo añadido
+    const minEfectivoFin = min >= 75 ? 94 : 90;
     const rem = ctx.esTiempoAnadido
         ? 0.04
-        : U.clamp((90 - min) / 90, 0.03, 1.0);
+        : U.clamp((minEfectivoFin - min) / 90, 0.04, 1.0);
 
     const lambdaRemL = U.clamp(lambdaVivoL * rem, 0.02, 4.0);
     const lambdaRemV = U.clamp(lambdaVivoV * rem, 0.02, 4.0);
@@ -1233,7 +1240,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const lineaTemprana = estado.golesActuales + 0.5;
     const actividadTemprana = (sotTotalTemprano >= 4 && Math.abs(estado.sotL - estado.sotV) >= 2) || estado.rojasL !== estado.rojasV;
     if (min < 22 && Math.abs(gL - gV) === 1 && !actividadTemprana) {
-        const refCTemp = info.cuotas?.live || info.cuotas || null;
+        // Ya hay goles en el marcador: jamás usar cuotas pre-partido obsoletas como precio en vivo
+        const refCTemp = info.cuotas?.live || null;
         const cOverExacto = (refCTemp && Number(refCTemp.lineaTotales) === lineaTemprana && Number(refCTemp.Over) >= 1.35) ? Number(refCTemp.Over) : null;
         if (p.alMenosUnGolMas >= 0.78 && ((cOverExacto && (p.alMenosUnGolMas * cOverExacto - 1) >= 0.03) || sotTotalTemprano >= 4)) {
             const jugadaGol = {
@@ -1271,15 +1279,22 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         };
     }
 
-    // Arranque temprano (min 1'–21' en empate): evalúa estudio previo + cuotas + mercado de gol en vivo (Otro gol / Próximo gol / 1X2 / DNB / Empate)
-    if (min < 22 && gL === gV && !actividadTemprana) {
+    // Arranque temprano (min 1'–21' en 0-0): evalúa estudio previo + cuotas + mercado de gol en vivo (Otro gol / Próximo gol / 1X2 / DNB / Empate)
+    if (min < 22 && gL === 0 && gV === 0 && !actividadTemprana) {
         const refC = info.cuotas?.live || info.cuotas || null;
+        const esCuotaVigente = Boolean(info.cuotas?.live) || min < 10;
         const candsTempranos = [];
         const agregarTemprano = (cand, prob, cuota) => {
             if (!(Number.isFinite(prob) && Number.isFinite(cuota) && cuota >= 1.35 && cuota <= 12)) return;
             const ev = +(prob * cuota - 1).toFixed(4);
             if (ev < 0.06) return;
-            candsTempranos.push({ ...cand, cuotaMercado: +cuota.toFixed(2), ev, cuotaEsLive: Boolean(info.cuotas?.live), score: +(prob + ev * 0.6).toFixed(4) });
+            candsTempranos.push({
+                ...cand,
+                cuotaMercado: esCuotaVigente ? +cuota.toFixed(2) : undefined,
+                ev: esCuotaVigente ? ev : undefined,
+                cuotaEsLive: Boolean(info.cuotas?.live),
+                score: +(prob + ev * 0.6).toFixed(4)
+            });
         };
 
         if (refC) {
@@ -2116,7 +2131,61 @@ function estadoJugadaBloqueadaEnVivo(clave, mercado, info, estado) {
     return 'ACTIVA';
 }
 
-async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {}) {
+function registrarJugadaOficialAnalisis(analisis, { origen = 'USUARIO' } = {}) {
+    if (!AA || process.env.NODE_TEST_CONTEXT || !analisis?.info?.partidoId || !analisis?.info?.esEnVivo) return false;
+    const { info, base, estado, seleccion } = analisis;
+    if (!seleccion?.operar || !seleccion?.jugada) return false;
+    try {
+        const oficial = typeof AA.obtenerJugadaOficialPartido === 'function'
+            ? AA.obtenerJugadaOficialPartido(info.partidoId)
+            : null;
+        if (oficial && oficial.mercado) {
+            if (origen !== 'CENTINELA' && typeof AA.marcarJugadaMostradaAlUsuario === 'function') {
+                AA.marcarJugadaMostradaAlUsuario(info.partidoId, origen);
+            }
+            return true;
+        }
+        const p = [estado.probs.L, estado.probs.E, estado.probs.V];
+        const c = info.cuotas || null;
+        const esUsuario = origen !== 'CENTINELA';
+        AA.guardarPrediccion({
+            partidoId: info.partidoId,
+            ligaId: info.ligaId,
+            local: info.local.nombre,
+            visita: info.visitante.nombre,
+            p, pDC: p, pML: p, pQ: p,
+            cuotas: c ? { H: c.H, D: c.D, A: c.A, Over: c.Over, Under: c.Under } : null,
+            mercado: seleccion.jugada.mercado || seleccion.jugada.jugadaLimpia,
+            cuota: seleccion.jugada.cuotaMercado ?? resolverCuotaRealParaMercado(seleccion.jugada, info.cuotas, { minuto: info.minuto, golesActuales: estado.golesActuales }),
+            aprobado: 1,
+            motivo: seleccion.decision,
+            minuto: info.minuto,
+            metadata: {
+                tipo: 'ANALISIS_VIVO_GLOBAL',
+                origen,
+                mostradoAlUsuario: esUsuario,
+                origenUsuario: esUsuario ? origen : null,
+                mostradoAlUsuarioEn: esUsuario ? new Date().toISOString() : null,
+                origenFuerza: base?.origenFuerza || null,
+                telemetriaDisponible: info.telemetriaDisponible,
+                claveJugada: seleccion.jugada.clave || null,
+                cuotaMinima: seleccion.jugada.cuotaMinima ?? null,
+                evEstimado: seleccion.jugada.ev ?? null,
+                cuotaEsLive: Boolean(seleccion.jugada.cuotaEsLive),
+                timestampCuota: seleccion.jugada.cuotaEsLive ? new Date().toISOString() : null,
+                marcador: { local: info.local.goles, visitante: info.visitante.goles },
+                golesAlMomento: { local: info.local.goles, visita: info.visitante.goles },
+                statsL: info.statsL,
+                statsV: info.statsV
+            }
+        });
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, origen = 'USUARIO', registrarOficial = true } = {}) {
     const pid = partidoSeed?.id || partidoSeed?.partidoId;
     const info = await obtenerResumenEnVivoESPN(pid);
     if (!info.ligaId || info.ligaId === 'soccer') {
@@ -2223,6 +2292,9 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                         explicacion: `Jugada oficial única fijada en el min ${oficial.minuto ?? '-'}'.`
                     };
                     seleccion.alternativa = null;
+                    if (registrarOficial && origen !== 'CENTINELA' && typeof AA.marcarJugadaMostradaAlUsuario === 'function') {
+                        AA.marcarJugadaMostradaAlUsuario(info.partidoId, origen);
+                    }
                 } else {
                     // La jugada oficial fijada ya se resolvió (ej: Más de 1.5 cuando ya van 3-0, o 1T ya terminó):
                     // NO volver a ofrecerla como apuesta activa en /radar ni inventar una 2.ª apuesta.
@@ -2234,37 +2306,8 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                     seleccion.alternativa = null;
                     seleccion.estadoOficial = estOf;
                 }
-            } else if (seleccion.operar && seleccion.jugada && (info.telemetriaDisponible || guardarSnapshot || seleccion.jugada.clave)) {
-                // Guarda INMEDIATAMENTE la primera jugada oficial que se le muestra al usuario (aunque guardarSnapshot=false)
-                // para que /historial audite exactamente lo que dijo primero y no una jugada posterior.
-                const p = [estado.probs.L, estado.probs.E, estado.probs.V];
-                const c = info.cuotas || null;
-                AA.guardarPrediccion({
-                    partidoId: info.partidoId,
-                    ligaId: info.ligaId,
-                    local: info.local.nombre,
-                    visita: info.visitante.nombre,
-                    p, pDC: p, pML: p, pQ: p,
-                    cuotas: c ? { H: c.H, D: c.D, A: c.A, Over: c.Over, Under: c.Under } : null,
-                    mercado: seleccion.jugada.mercado || seleccion.jugada.jugadaLimpia,
-                    cuota: seleccion.jugada.cuotaMercado ?? resolverCuotaRealParaMercado(seleccion.jugada, info.cuotas, { minuto: info.minuto, golesActuales: estado.golesActuales }),
-                    aprobado: 1,
-                    motivo: seleccion.decision,
-                    minuto: info.minuto,
-                    metadata: {
-                        tipo: 'ANALISIS_VIVO_GLOBAL',
-                        origenFuerza: base.origenFuerza,
-                        telemetriaDisponible: info.telemetriaDisponible,
-                        claveJugada: seleccion.jugada.clave || null,
-                        cuotaMinima: seleccion.jugada.cuotaMinima ?? null,
-                        evEstimado: seleccion.jugada.ev ?? null,
-                        cuotaEsLive: Boolean(seleccion.jugada.cuotaEsLive),
-                        marcador: { local: info.local.goles, visitante: info.visitante.goles },
-                        golesAlMomento: { local: info.local.goles, visita: info.visitante.goles },
-                        statsL: info.statsL,
-                        statsV: info.statsV
-                    }
-                });
+            } else if (registrarOficial && seleccion.operar && seleccion.jugada && (info.telemetriaDisponible || guardarSnapshot || seleccion.jugada.clave)) {
+                registrarJugadaOficialAnalisis({ info, base, estado, seleccion }, { origen });
             }
         } catch (e) {}
     }
@@ -2286,6 +2329,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
             if (!omitirPredDuplicada) {
                 const p = [estado.probs.L, estado.probs.E, estado.probs.V];
                 const c = info.cuotas || null;
+                const esUsuarioSnap = origen !== 'CENTINELA';
                 AA.guardarPrediccion({
                     partidoId: info.partidoId,
                     ligaId: info.ligaId,
@@ -2300,11 +2344,15 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
                     minuto: info.minuto,
                     metadata: {
                         tipo: 'ANALISIS_VIVO_GLOBAL',
+                        origen,
+                        mostradoAlUsuario: esUsuarioSnap,
+                        origenUsuario: esUsuarioSnap ? origen : null,
                         origenFuerza: base.origenFuerza,
                         telemetriaDisponible: info.telemetriaDisponible,
                         claveJugada: seleccion.jugada?.clave || null,
                         evEstimado: seleccion.jugada?.ev ?? null,
                         cuotaEsLive: Boolean(seleccion.jugada?.cuotaEsLive),
+                        timestampCuota: seleccion.jugada?.cuotaEsLive ? new Date().toISOString() : null,
                         marcador: { local: info.local.goles, visitante: info.visitante.goles },
                         golesAlMomento: { local: info.local.goles, visita: info.visitante.goles },
                         statsL: info.statsL,
@@ -2925,8 +2973,33 @@ function resolverCuotaDetalleParaMercado(jugada, cuotas, ctx = {}) {
     if (!jugada || !cuotas) return null;
     const live = cuotas.live || null;
     const hayLive = !!(live && (live.H > 1.01 || live.D > 1.01 || live.A > 1.01 || live.Over > 1.01 || live.Under > 1.01));
+    const golesAct = Number(ctx.golesActuales) || 0;
+    const minAct = Number(ctx.minuto) || 0;
+
+    // Detectar si el feed live repite exactamente la misma línea 1X2 o Totales pre-partido cuando ya hubo goles (cuota congelada)
+    const live1X2Congelada = Boolean(
+        golesAct > 0 && live &&
+        Number(cuotas.H) > 1.01 && Number(cuotas.D) > 1.01 && Number(cuotas.A) > 1.01 &&
+        Number(live.H) > 1.01 && Number(live.D) > 1.01 && Number(live.A) > 1.01 &&
+        Math.abs(Number(live.H) - Number(cuotas.H)) < 1e-3 &&
+        Math.abs(Number(live.D) - Number(cuotas.D)) < 1e-3 &&
+        Math.abs(Number(live.A) - Number(cuotas.A)) < 1e-3
+    );
+    const liveTotCongelada = Boolean(
+        golesAct > 0 && live &&
+        Number.isFinite(Number(cuotas.lineaTotales)) && Number.isFinite(Number(live.lineaTotales)) &&
+        Math.abs(Number(live.lineaTotales) - Number(cuotas.lineaTotales)) < 0.05 &&
+        Number(cuotas.Over) > 1.01 && Number(cuotas.Under) > 1.01 &&
+        Number(live.Over) > 1.01 && Number(live.Under) > 1.01 &&
+        Math.abs(Number(live.Over) - Number(cuotas.Over)) < 1e-3 &&
+        Math.abs(Number(live.Under) - Number(cuotas.Under)) < 1e-3
+    );
+
     const probarFuente = (src, esLive) => {
         if (!src) return null;
+        if (esLive && live1X2Congelada && ['L', 'E', 'V', '1X', 'X2', 'DNB_L', 'DNB_V'].includes(jugada.clave)) {
+            return null;
+        }
         if (jugada.clave === 'L' && src.H > 1.01) return { cuota: src.H, esLive };
         if (jugada.clave === 'E' && src.D > 1.01) return { cuota: src.D, esLive };
         if (jugada.clave === 'V' && src.A > 1.01) return { cuota: src.A, esLive };
@@ -2941,7 +3014,8 @@ function resolverCuotaDetalleParaMercado(jugada, cuotas, ctx = {}) {
         }
         const mTot = String(jugada.clave || '').match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
         if (mTot && Number.isFinite(src.lineaTotales)) {
-            if (!esLive && ((Number(ctx.minuto) || 0) >= 10 || (Number(ctx.golesActuales) || 0) > 0)) return null;
+            if (!esLive && (minAct >= 10 || golesAct > 0)) return null;
+            if (esLive && liveTotCongelada) return null;
             const linea = Number(mTot[2]);
             if (Math.abs(src.lineaTotales - linea) < 0.05) {
                 const c = mTot[1] === 'OVER' ? src.Over : src.Under;
@@ -2952,9 +3026,8 @@ function resolverCuotaDetalleParaMercado(jugada, cuotas, ctx = {}) {
     };
     const resLive = probarFuente(live, true);
     if (resLive) return resLive;
-    // Si ya existe feed Live Odds para el partido, nunca usar cuotas pre-partido obsoletas como precio actual
-    if (hayLive) return null;
-    if ((Number(ctx.minuto) || 0) >= 10) return null;
+    // Si ya existe feed Live Odds, o ya pasó el min 10, o ya hubo goles, jamás usar cuotas pre-partido obsoletas
+    if (hayLive || minAct >= 10 || golesAct > 0) return null;
     return probarFuente(cuotas, false);
 }
 
@@ -3252,7 +3325,7 @@ async function escanearRadarEnVivo(maxCandidatos = 16) {
     }).slice(0, maxCandidatos);
 
     const resultados = (await Promise.all(
-        ordenados.map(p => analizarPartidoEnVivo(p, { guardarSnapshot: false }).catch(() => null))
+        ordenados.map(p => analizarPartidoEnVivo(p, { guardarSnapshot: false, origen: 'RADAR', registrarOficial: false }).catch(() => null))
     )).filter(Boolean);
 
     const scoreOrden = r => {
@@ -3281,6 +3354,10 @@ async function escanearRadarEnVivo(maxCandidatos = 16) {
     }
 
     const top = oportunidades.slice(0, 5);
+    // Registrar / marcar como "mostrada al usuario" SOLO las jugadas que efectivamente se muestran en /radar
+    for (const op of top) {
+        registrarJugadaOficialAnalisis(op, { origen: 'RADAR' });
+    }
     const idsTop = new Set(top.map(op => op.info.partidoId));
     const otros = resultados.filter(r => !idsTop.has(r.info.partidoId)).slice(0, 6);
 

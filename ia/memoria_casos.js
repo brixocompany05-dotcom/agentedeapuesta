@@ -247,7 +247,7 @@ function guardarObservacionVivo(obs, dbOverride = null) {
     }
 }
 
-function cerrarObservacionesPartido({ partidoId, local, visita, gL, gV, proximoGolScorer = null, dbOverride = null }) {
+function cerrarObservacionesPartido({ partidoId, local, visita, gL, gV, gL_HT = null, gV_HT = null, proximoGolScorer = null, dbOverride = null }) {
     try {
         const db = dbOverride || obtenerDBPorDefecto();
         asegurarTablaObservaciones(db);
@@ -265,6 +265,12 @@ function cerrarObservacionesPartido({ partidoId, local, visita, gL, gV, proximoG
         let CON = null;
         try { CON = require('./conocimiento_vivo'); } catch (e) {}
 
+        let htL = U.num(gL_HT), htV = U.num(gV_HT);
+        if ((htL === null || htV === null) && CON?.inferirMarcadorHTDeSnapshots) {
+            const htInf = CON.inferirMarcadorHTDeSnapshots(db, pid, finalL, finalV);
+            if (htInf) { htL = htInf.gL_HT; htV = htInf.gV_HT; }
+        }
+
         const upd = db.prepare(`
             UPDATE observaciones_vivo
             SET cerrado = 1, final_l = ?, final_v = ?,
@@ -276,10 +282,14 @@ function cerrarObservacionesPartido({ partidoId, local, visita, gL, gV, proximoG
         for (const r of abiertas) {
             const remL = Math.max(0, finalL - (Number(r.goles_l) || 0));
             const remV = Math.max(0, finalV - (Number(r.goles_v) || 0));
+            const golesMom = { local: r.goles_l, visita: r.goles_v };
             let primer = 'ninguno';
             if (remL > 0 && remV === 0) primer = 'local';
             else if (remV > 0 && remL === 0) primer = 'visitante';
-            else if (remL > 0 && remV > 0 && proximoGolScorer) primer = proximoGolScorer;
+            else if (remL > 0 && remV > 0) {
+                const infScorer = proximoGolScorer || (CON?.inferirProximoGolDeSnapshots ? CON.inferirProximoGolDeSnapshots(db, pid, golesMom) : null);
+                if (infScorer === 'local' || infScorer === 'visitante') primer = infScorer;
+            }
 
             let acierto = null;
             if (CON && r.jugada_mercado) {
@@ -290,7 +300,9 @@ function cerrarObservacionesPartido({ partidoId, local, visita, gL, gV, proximoG
                     visita,
                     gL: finalL,
                     gV: finalV,
-                    golesAlMomento: { local: r.goles_l, visita: r.goles_v },
+                    gL_HT: htL,
+                    gV_HT: htV,
+                    golesAlMomento: golesMom,
                     proximoGolScorer: primer === 'local' || primer === 'visitante' ? primer : null
                 });
                 if (ev === 'GANADA') acierto = 1;
@@ -450,13 +462,77 @@ function backfillPreCuotasDesdePredicciones(db) {
 
 const sigmoid = z => 1 / (1 + Math.exp(-U.clamp(z, -20, 20)));
 const dot = (w, x) => w.reduce((s, wi, i) => s + wi * x[i], 0);
+const fact = k => { let f = 1; for (let i = 2; i <= k; i++) f *= i; return f; };
+const pois = (k, m) => Math.exp(-m) * (m ** k) / fact(k);
+const fracRestante = r => Math.max(1, 95 - (Number(r.minuto) || 0)) / 90;
+
+function ajustarLogRegL2(X, y, lr = 0.08, l2 = 0.02, epocas = 180) {
+    const w = new Array(X[0].length).fill(0);
+    for (let ep = 0; ep < epocas; ep++) {
+        const grad = new Array(w.length).fill(0);
+        for (let i = 0; i < X.length; i++) {
+            const p = sigmoid(dot(w, X[i]));
+            const err = p - y[i];
+            for (let j = 0; j < w.length; j++) grad[j] += err * X[i][j];
+        }
+        for (let j = 0; j < w.length; j++) {
+            w[j] -= lr * (grad[j] / X.length + (j === 0 ? 0 : l2 * w[j]));
+        }
+    }
+    return w;
+}
+
+/**
+ * Construye los baselines justos de Poisson en vivo estimados únicamente sobre `train`:
+ * - `pBaseGol(r)`: probabilidad de >=1 gol restante según minuto (Poisson temporal).
+ * - `pBase1X2(r)`: distribución 1X2 según marcador actual, tiempo restante y cuota pre-partido (si existe).
+ */
+function calcularBaselinesJustos(train) {
+    const sumLeft = train.reduce((s, r) => s + fracRestante(r), 0);
+    const sumRemL = train.reduce((s, r) => s + (Number(r.goles_restantes_l) || 0), 0);
+    const sumRemV = train.reduce((s, r) => s + (Number(r.goles_restantes_v) || 0), 0);
+    const lamTot90 = U.clamp((sumRemL + sumRemV) / Math.max(sumLeft, 1e-6), 0.3, 6.0);
+    const lamL90 = U.clamp(sumRemL / Math.max(sumLeft, 1e-6), 0.15, 3.5);
+    const lamV90 = U.clamp(sumRemV / Math.max(sumLeft, 1e-6), 0.15, 3.5);
+
+    const pBaseGol = r => U.clamp(1 - Math.exp(-lamTot90 * fracRestante(r)), 0.05, 0.95);
+    const pBase1X2 = r => {
+        const left = fracRestante(r);
+        let mL = lamL90 * left;
+        let mV = lamV90 * left;
+        const ph = Number(r.pre_h), pa = Number(r.pre_a);
+        if (ph > 1.01 && pa > 1.01) {
+            const iH = 1 / ph, iA = 1 / pa;
+            const sh = iH / (iH + iA);
+            const tot = (lamL90 + lamV90) * left;
+            mL = tot * (0.25 + 0.50 * sh);
+            mV = tot - mL;
+        }
+        const gl = Number(r.goles_l) || 0, gv = Number(r.goles_v) || 0;
+        const p = [0, 0, 0];
+        for (let a = 0; a <= 8; a++) {
+            const pa2 = pois(a, mL);
+            for (let b = 0; b <= 8; b++) {
+                const pr = pa2 * pois(b, mV);
+                const fl = gl + a, fv = gv + b;
+                p[fl > fv ? 0 : (fl === fv ? 1 : 2)] += pr;
+            }
+        }
+        const s = p[0] + p[1] + p[2] || 1;
+        return [U.clamp(p[0] / s, 0.01, 0.98), U.clamp(p[1] / s, 0.01, 0.98), U.clamp(p[2] / s, 0.01, 0.98)];
+    };
+
+    return { lamTot90, lamL90, lamV90, pBaseGol, pBase1X2 };
+}
 
 /**
  * Entrenamiento real walk-forward sobre `observaciones_vivo`:
- * Entrena Regresión Logística L2 Y Gradient Boosted Decision Trees (GBDT)
- * sobre el 70% más antiguo de partidos y compite fuera de muestra sobre el
- * 30% más reciente (split estricto por partido, cero fuga de datos).
- * Solo promueve el ganador si supera al promedio base en log-loss.
+ * - Selecciona arquitectura (GBDT vs ENSEMBLE vs LOGREG) y calibración Platt
+ *   exclusivamente por validación Out-of-Fold (3-fold por partido) DENTRO de `train`
+ *   (cero fuga del conjunto de prueba).
+ * - Evalúa fuera de muestra sobre el 30% más reciente de partidos frente a
+ *   baselines justos de Poisson (minuto + marcador actual) y frente a la
+ *   probabilidad implícita de las cuotas en vivo cuando están disponibles.
  */
 function entrenarWalkForward(dbOverride = null) {
     try {
@@ -495,93 +571,114 @@ function entrenarWalkForward(dbOverride = null) {
         const yTrain = train.map(yBin);
         const yTest = test.map(yBin);
 
-        // 1) Regresión Logística L2 (baseline lineal)
-        const w = new Array(xTrainFull[0].length).fill(0);
-        const lr = 0.08, l2 = 0.02;
-        for (let ep = 0; ep < 180; ep++) {
-            const grad = new Array(w.length).fill(0);
-            for (let i = 0; i < train.length; i++) {
-                const p = sigmoid(dot(w, xTrainFull[i]));
-                const err = p - yTrain[i];
-                for (let j = 0; j < w.length; j++) grad[j] += err * xTrainFull[i][j];
-            }
-            for (let j = 0; j < w.length; j++) {
-                w[j] -= lr * (grad[j] / train.length + (j === 0 ? 0 : l2 * w[j]));
-            }
-        }
+        const llArr = (preds, yArr) => +(preds.reduce((s, p, i) => {
+            const pm = U.clamp(p, 1e-6, 1 - 1e-6);
+            return s - (yArr[i] * Math.log(pm) + (1 - yArr[i]) * Math.log(1 - pm));
+        }, 0) / yArr.length).toFixed(5);
 
-        // 2) Gradient Boosted Decision Trees (no lineal, interacciones de cancha)
+        const bases = calcularBaselinesJustos(train);
+
+        // 1) Regresión Logística L2 y 2) GBDT sobre train completo
+        const w = ajustarLogRegL2(xTrainFull, yTrain);
         const gbmGol = GBM.entrenarBinario({
             X: xTrainTree, y: yTrain,
             nArboles: 24, maxDepth: 3, lr: 0.08, minHojas: 8, l2: 2.5
         });
 
-        const yBase = U.clamp(yTrain.reduce((s, v) => s + v, 0) / train.length, 0.05, 0.95);
-        const llDe = preds => +(preds.reduce((s, p, i) => {
-            const pm = U.clamp(p, 1e-6, 1 - 1e-6);
-            return s - (yTest[i] * Math.log(pm) + (1 - yTest[i]) * Math.log(1 - pm));
-        }, 0) / test.length).toFixed(5);
-
-        const predsLR = xTestFull.map(x => sigmoid(dot(w, x)));
-        const predsGBDT = gbmGol ? xTestTree.map(x => GBM.predecirBinario(gbmGol, x)) : predsLR;
-        const predsEns = predsLR.map((p, i) => 0.4 * p + 0.6 * predsGBDT[i]);
-
-        // Calibración Platt Out-of-Fold (3-fold por partido dentro de TRAIN, cero fuga de test)
+        // Selección de modelo y calibración Platt por 3-fold OOF agrupado por partido DENTRO de train (cero fuga de test)
         let plattGol = null;
-        if (gbmGol && train.length >= 60) {
-            const trainPartidos = Array.from(new Set(train.map(r => r.partido_id)));
-            if (trainPartidos.length >= 9) {
-                const foldDe = new Map();
-                trainPartidos.forEach((pid, idx) => foldDe.set(pid, idx % 3));
-                const oofProbs = [], oofY = [];
-                for (let f = 0; f < 3; f++) {
-                    const subX = [], subY = [], valX = [], valY = [];
-                    for (let i = 0; i < train.length; i++) {
-                        if (foldDe.get(train[i].partido_id) === f) {
-                            valX.push(xTrainTree[i]);
-                            valY.push(yTrain[i]);
-                        } else {
-                            subX.push(xTrainTree[i]);
-                            subY.push(yTrain[i]);
-                        }
-                    }
-                    if (subX.length >= 30 && valX.length >= 10) {
-                        const modFold = GBM.entrenarBinario({ X: subX, y: subY, nArboles: 24, maxDepth: 3, lr: 0.08, minHojas: 8, l2: 2.5 });
-                        if (modFold) {
-                            for (let k = 0; k < valX.length; k++) {
-                                oofProbs.push(GBM.predecirBinario(modFold, valX[k]));
-                                oofY.push(valY[k]);
-                            }
-                        }
+        let tipoElegido = 'LOGREG';
+        const trainPartidos = Array.from(new Set(train.map(r => r.partido_id)));
+        if (trainPartidos.length >= 9 && train.length >= 40) {
+            const foldDe = new Map();
+            trainPartidos.forEach((pid, idx) => foldDe.set(pid, idx % 3));
+            const oofLR = [], oofGB = [], oofY = [];
+            for (let f = 0; f < 3; f++) {
+                const subXFull = [], subXTree = [], subY = [], valXFull = [], valXTree = [], valY = [];
+                for (let i = 0; i < train.length; i++) {
+                    if (foldDe.get(train[i].partido_id) === f) {
+                        valXFull.push(xTrainFull[i]);
+                        valXTree.push(xTrainTree[i]);
+                        valY.push(yTrain[i]);
+                    } else {
+                        subXFull.push(xTrainFull[i]);
+                        subXTree.push(xTrainTree[i]);
+                        subY.push(yTrain[i]);
                     }
                 }
-                const candPlatt = GBM.ajustarPlatt(oofProbs, oofY);
-                if (candPlatt) {
-                    const predsCal = predsGBDT.map(p => GBM.aplicarPlatt(p, candPlatt));
-                    if (llDe(predsCal) < llDe(predsGBDT) - 0.001) {
-                        plattGol = candPlatt;
+                if (subXFull.length >= 20 && valXFull.length >= 8) {
+                    const wFold = ajustarLogRegL2(subXFull, subY);
+                    const modFold = GBM.entrenarBinario({ X: subXTree, y: subY, nArboles: 24, maxDepth: 3, lr: 0.08, minHojas: 8, l2: 2.5 });
+                    for (let k = 0; k < valXFull.length; k++) {
+                        const pL = sigmoid(dot(wFold, valXFull[k]));
+                        const pG = modFold ? GBM.predecirBinario(modFold, valXTree[k]) : pL;
+                        oofLR.push(pL);
+                        oofGB.push(pG);
+                        oofY.push(valY[k]);
                     }
                 }
             }
+            if (oofY.length >= 24) {
+                const candPlatt = GBM.ajustarPlatt(oofGB, oofY);
+                let oofGBFinal = oofGB;
+                if (candPlatt) {
+                    const oofCal = oofGB.map(p => GBM.aplicarPlatt(p, candPlatt));
+                    if (llArr(oofCal, oofY) < llArr(oofGB, oofY) - 0.001) {
+                        plattGol = candPlatt;
+                        oofGBFinal = oofCal;
+                    }
+                }
+                const oofEns = oofLR.map((p, i) => 0.4 * p + 0.6 * oofGBFinal[i]);
+                const opcionesOOF = [
+                    { tipo: 'GBDT', ll: llArr(oofGBFinal, oofY) },
+                    { tipo: 'ENSEMBLE', ll: llArr(oofEns, oofY) },
+                    { tipo: 'LOGREG', ll: llArr(oofLR, oofY) }
+                ].sort((a, b) => a.ll - b.ll);
+                tipoElegido = opcionesOOF[0].tipo;
+            }
         }
 
+        const predsLR = xTestFull.map(x => sigmoid(dot(w, x)));
+        const predsGBDT = gbmGol ? xTestTree.map(x => GBM.predecirBinario(gbmGol, x)) : predsLR;
         const predsGBDTFinal = plattGol ? predsGBDT.map(p => GBM.aplicarPlatt(p, plattGol)) : predsGBDT;
         const predsEnsFinal = predsLR.map((p, i) => 0.4 * p + 0.6 * predsGBDTFinal[i]);
 
-        const llBase = llDe(yTest.map(() => yBase));
-        const llLR = llDe(predsLR);
-        const llGBDT = llDe(predsGBDTFinal);
-        const llEns = llDe(predsEnsFinal);
+        const llBase = llArr(test.map(bases.pBaseGol), yTest);
+        const llLR = llArr(predsLR, yTest);
+        const llGBDT = llArr(predsGBDTFinal, yTest);
+        const llEns = llArr(predsEnsFinal, yTest);
 
-        const opciones = [
-            { tipo: 'GBDT', ll: llGBDT },
-            { tipo: 'ENSEMBLE', ll: llEns },
-            { tipo: 'LOGREG', ll: llLR }
-        ].sort((a, b) => a.ll - b.ll);
-        const mejor = opciones[0];
-        const validado = mejor.ll < (llBase - 0.003);
+        const mapaPreds = { GBDT: predsGBDTFinal, ENSEMBLE: predsEnsFinal, LOGREG: predsLR };
+        const mapaLL = { GBDT: llGBDT, ENSEMBLE: llEns, LOGREG: llLR };
+        const predsElegidas = mapaPreds[tipoElegido] || predsLR;
+        const llOutOfSample = mapaLL[tipoElegido] ?? llLR;
 
-        // 3) Modelo multiclase 1X2 (L / E / V en vivo) con GBDT
+        // Comparación contra cuota live Over/Under de la línea inmediata (goles_actuales + 0.5) cuando exista
+        let sGolMkt = 0, sGolModMkt = 0, nGolMkt = 0;
+        const setOverLive = new Set();
+        for (let i = 0; i < test.length; i++) {
+            const r = test[i];
+            const lineaInm = (Number(r.goles_l) || 0) + (Number(r.goles_v) || 0) + 0.5;
+            const lo = Number(r.live_over), lu = Number(r.live_under), ll = Number(r.live_linea);
+            if (Number.isFinite(ll) && Math.abs(ll - lineaInm) < 0.05 && lo > 1.01 && lu > 1.01) {
+                const pMkt = (1 / lo) / ((1 / lo) + (1 / lu));
+                const pm = U.clamp(pMkt, 1e-6, 1 - 1e-6);
+                const pMod = U.clamp(predsElegidas[i], 1e-6, 1 - 1e-6);
+                const y = yTest[i];
+                sGolMkt += -(y * Math.log(pm) + (1 - y) * Math.log(1 - pm));
+                sGolModMkt += -(y * Math.log(pMod) + (1 - y) * Math.log(1 - pMod));
+                setOverLive.add(lo);
+                nGolMkt++;
+            }
+        }
+        const llGolMercadoLive = nGolMkt ? +(sGolMkt / nGolMkt).toFixed(5) : null;
+        const llGolModeloEnMuestraLive = nGolMkt ? +(sGolModMkt / nGolMkt).toFixed(5) : null;
+        const superaMercadoGol = (nGolMkt >= 30 && setOverLive.size >= 5)
+            ? (llGolModeloEnMuestraLive < llGolMercadoLive)
+            : true;
+        const validado = llOutOfSample < (llBase - 0.003) && superaMercadoGol;
+
+        // 3) Modelo multiclase 1X2 (L / E / V en vivo) con GBDT vs baseline justo (Poisson + marcador + cuota pre) y cuota live 1X2
         const yRes = r => Number(r.final_l) > Number(r.final_v) ? 0 : (Number(r.final_l) === Number(r.final_v) ? 1 : 2);
         const yTrain3 = train.map(yRes);
         const yTest3 = test.map(yRes);
@@ -589,47 +686,69 @@ function entrenarWalkForward(dbOverride = null) {
             X: xTrainTree, y: yTrain3,
             nArboles: 18, maxDepth: 2, lr: 0.08, minHojas: 10, l2: 3.5
         });
-        const cnt3 = [1, 1, 1];
-        for (const k of yTrain3) cnt3[k]++;
-        const tot3 = cnt3[0] + cnt3[1] + cnt3[2];
-        const pBase3 = cnt3.map(c => c / tot3);
 
         let ll1X2 = Infinity, ll1X2Base = Infinity;
+        let s1X2Mkt = 0, s1X2ModMkt = 0, n1X2Mkt = 0;
+        const setHLive = new Set();
         if (gbm1X2) {
             let sG = 0, sB = 0;
             for (let i = 0; i < test.length; i++) {
+                const pBase3 = bases.pBase1X2(test[i]);
                 const p3 = GBM.predecirMulticlase(gbm1X2, xTestTree[i]) || pBase3;
                 const y = yTest3[i];
                 sG += -Math.log(Math.max(p3[y], 1e-6));
                 sB += -Math.log(Math.max(pBase3[y], 1e-6));
+
+                const lh = Number(test[i].live_h), ld = Number(test[i].live_d), la = Number(test[i].live_a);
+                if (lh > 1.01 && ld > 1.01 && la > 1.01) {
+                    const inv = [1 / lh, 1 / ld, 1 / la];
+                    const tot = inv[0] + inv[1] + inv[2];
+                    const pM = inv.map(v => v / tot);
+                    s1X2Mkt += -Math.log(Math.max(pM[y], 1e-6));
+                    s1X2ModMkt += -Math.log(Math.max(p3[y], 1e-6));
+                    setHLive.add(lh);
+                    n1X2Mkt++;
+                }
             }
             ll1X2 = +(sG / test.length).toFixed(5);
             ll1X2Base = +(sB / test.length).toFixed(5);
         }
-        const validado1X2 = Number.isFinite(ll1X2) && ll1X2 < (ll1X2Base - 0.01);
+        const ll1X2MercadoLive = n1X2Mkt ? +(s1X2Mkt / n1X2Mkt).toFixed(5) : null;
+        const ll1X2ModeloEnMuestraLive = n1X2Mkt ? +(s1X2ModMkt / n1X2Mkt).toFixed(5) : null;
+        const superaMercado1X2 = (n1X2Mkt >= 30 && setHLive.size >= 5)
+            ? (ll1X2ModeloEnMuestraLive < ll1X2MercadoLive)
+            : true;
+        const validado1X2 = Number.isFinite(ll1X2) && ll1X2 < (ll1X2Base - 0.01) && superaMercado1X2;
 
         const payload = {
             actualizadoEn: new Date().toISOString(),
-            tipoGolGanador: validado ? mejor.tipo : null,
+            tipoGolGanador: validado ? tipoElegido : null,
+            tipoGolCandidatoOOF: tipoElegido,
             observacionesTrain: train.length,
             observacionesTest: test.length,
             partidosDistintos: ordenPartidos.length,
             numFeatures: xTrainFull[0].length,
-            logLossOutOfSample: mejor.ll,
+            logLossOutOfSample: llOutOfSample,
             logLossBaseline: llBase,
             logLossLogReg: llLR,
             logLossGBDT: llGBDT,
             logLossEnsemble: llEns,
+            muestraLiveGolTest: nGolMkt,
+            logLossGolMercadoLive: llGolMercadoLive,
+            logLossGolModeloEnMuestraLive: llGolModeloEnMuestraLive,
             validadoWalkForward: validado,
             pesosGolAdicional: validado ? w.map(v => +v.toFixed(6)) : null,
-            gbmGol: (validado && (mejor.tipo === 'GBDT' || mejor.tipo === 'ENSEMBLE')) ? gbmGol : null,
-            plattGol: (validado && (mejor.tipo === 'GBDT' || mejor.tipo === 'ENSEMBLE')) ? plattGol : null,
+            gbmGol: (validado && (tipoElegido === 'GBDT' || tipoElegido === 'ENSEMBLE')) ? gbmGol : null,
+            plattGol: (validado && (tipoElegido === 'GBDT' || tipoElegido === 'ENSEMBLE')) ? plattGol : null,
             validado1X2,
             logLoss1X2OutOfSample: ll1X2,
             logLoss1X2Baseline: ll1X2Base,
+            muestraLive1X2Test: n1X2Mkt,
+            logLoss1X2MercadoLive: ll1X2MercadoLive,
+            logLoss1X2ModeloEnMuestraLive: ll1X2ModeloEnMuestraLive,
             gbm1X2: validado1X2 ? gbm1X2 : null
         };
-        if (validado) {
+        if (validado || !dbOverride) {
             fs.writeFileSync(RUTA_MODELO_VIVO, JSON.stringify(payload, null, 2), 'utf8');
             if (!dbOverride) fbSync()?.syncSistema('modelo_vivo_aprendido', payload);
         }
@@ -639,14 +758,18 @@ function entrenarWalkForward(dbOverride = null) {
     }
 }
 
-function leerModeloAprendido() {
+function leerReporteWalkForward() {
     try {
         if (!fs.existsSync(RUTA_MODELO_VIVO)) return null;
-        const m = JSON.parse(fs.readFileSync(RUTA_MODELO_VIVO, 'utf8').replace(/^\uFEFF/, ''));
-        return m && m.validadoWalkForward ? m : null;
+        return JSON.parse(fs.readFileSync(RUTA_MODELO_VIVO, 'utf8').replace(/^\uFEFF/, ''));
     } catch (e) {
         return null;
     }
+}
+
+function leerModeloAprendido() {
+    const m = leerReporteWalkForward();
+    return m && m.validadoWalkForward ? m : null;
 }
 
 function predecirProbGolAdicionalML(obs) {
@@ -692,10 +815,11 @@ function resumenObservaciones(dbOverride = null) {
             cerradas: s?.cerradas || 0,
             partidosUnicos: s?.partidosUnicos || 0,
             partidosCerrados: s?.partidosCerrados || 0,
-            modeloWalkForward: leerModeloAprendido()
+            modeloWalkForward: leerModeloAprendido(),
+            reporteWalkForward: leerReporteWalkForward()
         };
     } catch (e) {
-        return { totalObservaciones: 0, cerradas: 0, partidosUnicos: 0, partidosCerrados: 0, modeloWalkForward: null };
+        return { totalObservaciones: 0, cerradas: 0, partidosUnicos: 0, partidosCerrados: 0, modeloWalkForward: null, reporteWalkForward: null };
     }
 }
 
@@ -709,7 +833,9 @@ module.exports = {
     guardarObservacionVivo,
     cerrarObservacionesPartido,
     buscarCasosSimilares,
+    calcularBaselinesJustos,
     entrenarWalkForward,
+    leerReporteWalkForward,
     leerModeloAprendido,
     predecirProbGolAdicionalML,
     predecir1X2ML,
