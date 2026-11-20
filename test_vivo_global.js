@@ -1808,6 +1808,40 @@ test('37. Regla inmutable 1 partido = 1 jugada oficial: jamás guarda una 2.ª a
     assert.equal(hist.picks[0].mercado, 'Más de 2.5 Goles');
 });
 
+test('38. Jugadas bloqueadas ya cumplidas (3-0 Over 1.5 o HT 2-0 Over 0.5 1T) no se ofrecen activas, cero Cuota 0.00 y cero link 1.er', () => {
+    assert.equal(
+        VIVO.estadoJugadaBloqueadaEnVivo('OVER_1.5', 'Más de 1.5 Goles', { local: { goles: 3 }, visitante: { goles: 0 }, estado: "74'" }, { minuto: 74 }),
+        'YA_GANADA'
+    );
+    assert.equal(
+        VIVO.estadoJugadaBloqueadaEnVivo('HT_OVER_0.5', 'Más de 0.5 Goles (1er Tiempo)', { local: { goles: 2 }, visitante: { goles: 0 }, estado: 'HT' }, { minuto: 45 }),
+        'YA_GANADA'
+    );
+    assert.equal(
+        VIVO.estadoJugadaBloqueadaEnVivo('OVER_1.5', 'Más de 1.5 Goles', { local: { goles: 0 }, visitante: { goles: 0 }, estado: "20'" }, { minuto: 20 }),
+        'ACTIVA'
+    );
+    assert.equal(
+        VIVO.estadoJugadaBloqueadaEnVivo('UNDER_1.5', 'Menos de 1.5 Goles', { local: { goles: 2 }, visitante: { goles: 0 }, estado: "60'" }, { minuto: 60 }),
+        'YA_PERDIDA'
+    );
+
+    const htmlSinCero = VIVO.formatearAnalisisEnVivo({
+        info: {
+            partidoId: 'NO_ZERO', ligaId: 'fifa.world.u17', ligaNombre: 'U17', estado: "15'", minuto: 15,
+            telemetriaDisponible: false, local: { nombre: 'Italy U17', goles: 0 }, visitante: { nombre: 'Jamaica U17', goles: 0 }
+        },
+        estado: { probs: { L: 0.6, E: 0.2, V: 0.2, alMenosUnGolMas: 0.85, proxGolL: 0.65, proxGolV: 0.2 }, minuto: 15, sotL: 0, sotV: 0, shotsL: 0, shotsV: 0, corL: 0, corV: 0, clrL: 0, clrV: 0 },
+        seleccion: {
+            operar: true,
+            jugada: { clave: 'HT_OVER_0.5', jugadaLimpia: 'Más de 0.5 Goles en 1er Tiempo (1T)', cuotaMercado: null, cuotaMinima: 1.55 }
+        }
+    });
+    assert.equal(/Cuota 0\.00/.test(htmlSinCero), false, 'Nunca debe imprimir Cuota 0.00');
+    assert.equal(/1\.er/.test(htmlSinCero), false, 'Nunca debe imprimir 1.er que Telegram convierte en link');
+    assert.match(htmlSinCero, /Cuota min\. 1\.55/);
+});
+
 
 
 

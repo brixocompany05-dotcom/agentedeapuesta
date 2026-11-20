@@ -1172,8 +1172,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         if (min <= 36 && estado.ht?.pGolAntesDescanso >= 0.60) {
             candsPrevio.push({
                 clave: `HT_OVER_${lineaST}`, tipo: 'PRIMER_TIEMPO',
-                mercado: `Más de ${lineaST} Goles (1.er Tiempo)`,
-                jugadaLimpia: `Más de ${lineaST} Goles en 1.er Tiempo (1T)`,
+                mercado: `Más de ${lineaST} Goles (1er Tiempo)`,
+                jugadaLimpia: `Más de ${lineaST} Goles en 1er Tiempo (1T)`,
                 score: +(estado.ht.pGolAntesDescanso - 0.05).toFixed(4),
                 explicacion: `Aciertas si cae al menos un gol antes del descanso (1T > ${lineaST}).`
             });
@@ -1183,7 +1183,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             candsPrevio.sort((a, b) => b.score - a.score);
             for (const cp of candsPrevio) {
                 const pr = obtenerProbTesis(cp.clave, estado) || 0.62;
-                cp.cuotaMinima = +Math.max(1.35, Math.min(3.50, 1.05 / Math.max(pr, 0.30))).toFixed(2);
+                cp.cuotaMinima = +Math.max(1.55, Math.min(3.50, 1.05 / Math.max(pr, 0.30))).toFixed(2);
             }
             const principalST = candsPrevio[0];
             const alternativaST = candsPrevio.find(c => c.clave !== principalST.clave && c.tipo !== principalST.tipo)
@@ -1345,8 +1345,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             if (estado.ht?.pGolAntesDescanso >= 0.60) {
                 candsTempranos.push({
                     clave: `HT_OVER_${lineaTemprana}`, tipo: 'PRIMER_TIEMPO',
-                    mercado: `Más de ${lineaTemprana} Goles (1.er Tiempo)`,
-                    jugadaLimpia: `Más de ${lineaTemprana} Goles en 1.er Tiempo (1T)`,
+                    mercado: `Más de ${lineaTemprana} Goles (1er Tiempo)`,
+                    jugadaLimpia: `Más de ${lineaTemprana} Goles en 1er Tiempo (1T)`,
                     score: +(estado.ht.pGolAntesDescanso - 0.05).toFixed(4),
                     explicacion: `Aciertas si cae al menos un gol antes del descanso (1T > ${lineaTemprana}).`
                 });
@@ -1375,8 +1375,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 candsTempranos.push({
                     clave: `HT_OVER_${lineaTemprana}`,
                     tipo: 'PRIMER_TIEMPO',
-                    mercado: `Más de ${lineaTemprana} Goles (1.er Tiempo)`,
-                    jugadaLimpia: `Más de ${lineaTemprana} Goles en 1.er Tiempo (1T)`,
+                    mercado: `Más de ${lineaTemprana} Goles (1er Tiempo)`,
+                    jugadaLimpia: `Más de ${lineaTemprana} Goles en 1er Tiempo (1T)`,
                     score: +(estado.ht.pGolAntesDescanso - 0.04).toFixed(4),
                     explicacion: `Aciertas si cae al menos un gol antes del descanso (1T > ${lineaTemprana}).`
                 });
@@ -1387,13 +1387,13 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         if (candsTempranos.length > 0) {
             const principal = candsTempranos[0];
             const probRefT = obtenerProbTesis(principal.clave, estado) || 0.62;
-            principal.cuotaMinima = +Math.max(1.35, Math.min(3.50, 1.05 / Math.max(probRefT, 0.30))).toFixed(2);
+            principal.cuotaMinima = +Math.max(1.55, Math.min(3.50, 1.05 / Math.max(probRefT, 0.30))).toFixed(2);
             const alternativa = candsTempranos.find(c => c.clave !== principal.clave && c.tipo !== principal.tipo)
                 || candsTempranos.find(c => c.clave !== principal.clave)
                 || null;
             if (alternativa && !alternativa.cuotaMinima) {
                 const probAltT = obtenerProbTesis(alternativa.clave, estado) || 0.60;
-                alternativa.cuotaMinima = +Math.max(1.35, Math.min(3.50, 1.05 / Math.max(probAltT, 0.30))).toFixed(2);
+                alternativa.cuotaMinima = +Math.max(1.55, Math.min(3.50, 1.05 / Math.max(probAltT, 0.30))).toFixed(2);
             }
             const motivos = construirMotivosTacticos({ info, estado, formaL, formaV, delta, casosSimilares, bloqueos, principal });
             return {
@@ -1570,8 +1570,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                     candidatos.push({
                         clave: 'HT_OVER_0.5',
                         tipo: 'PRIMER_TIEMPO',
-                        mercado: 'Más de 0.5 Goles (1.er Tiempo)',
-                        jugadaLimpia: 'Más de 0.5 Goles en 1.er Tiempo (1T)',
+                        mercado: 'Más de 0.5 Goles (1er Tiempo)',
+                        jugadaLimpia: 'Más de 0.5 Goles en 1er Tiempo (1T)',
                         score: +(estado.ht.pGolAntesDescanso + 0.05).toFixed(4),
                         explicacion: 'Aciertas si cae al menos un gol antes del descanso (1T > 0.5).'
                     });
@@ -1603,8 +1603,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                     candidatos.push({
                         clave: 'HT_OVER_1.5',
                         tipo: 'PRIMER_TIEMPO',
-                        mercado: 'Más de 1.5 Goles (1.er Tiempo)',
-                        jugadaLimpia: 'Más de 1.5 Goles en 1.er Tiempo (otro gol antes del descanso)',
+                        mercado: 'Más de 1.5 Goles (1er Tiempo)',
+                        jugadaLimpia: 'Más de 1.5 Goles en 1er Tiempo (otro gol antes del descanso)',
                         score: +(estado.ht.pGolAntesDescanso + 0.05).toFixed(4),
                         explicacion: 'Aciertas si cae al menos 1 gol más antes del descanso (1T > 1.5).'
                     });
@@ -1760,8 +1760,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             candidatos.push({
                 clave: `HT_OVER_${lineaInmediata}`,
                 tipo: 'PRIMER_TIEMPO',
-                mercado: `Más de ${lineaInmediata} Goles (1.er Tiempo)`,
-                jugadaLimpia: `Más de ${lineaInmediata} Goles en 1.er Tiempo (otro gol antes del descanso)`,
+                mercado: `Más de ${lineaInmediata} Goles (1er Tiempo)`,
+                jugadaLimpia: `Más de ${lineaInmediata} Goles en 1er Tiempo (otro gol antes del descanso)`,
                 score: +(h.pGolAntesDescanso - 0.05).toFixed(4),
                 explicacion: `Aciertas si cae al menos un gol más antes del pitazo del descanso (1T > ${lineaInmediata}).`
             });
@@ -1770,8 +1770,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             candidatos.push({
                 clave: 'HT_E',
                 tipo: 'PRIMER_TIEMPO',
-                mercado: 'Empate en el 1.er Tiempo (1T)',
-                jugadaLimpia: 'Empate 1.er Tiempo (1T)',
+                mercado: 'Empate en el 1er Tiempo (1T)',
+                jugadaLimpia: 'Empate 1er Tiempo (1T)',
                 score: +(h.pE - 0.06).toFixed(4),
                 explicacion: 'Aciertas si el primer tiempo termina empatado al descanso.'
             });
@@ -1780,8 +1780,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 candidatos.push({
                     clave: 'HT_L',
                     tipo: 'PRIMER_TIEMPO',
-                    mercado: `${local} — Ganador 1.er Tiempo (1T)`,
-                    jugadaLimpia: `Gana ${local} el 1.er Tiempo (1T)`,
+                    mercado: `${local} — Ganador 1er Tiempo (1T)`,
+                    jugadaLimpia: `Gana ${local} el 1er Tiempo (1T)`,
                     score: +(h.pL - 0.06).toFixed(4),
                     explicacion: `Aciertas si ${local} se va ganando al descanso.`
                 });
@@ -1790,8 +1790,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 candidatos.push({
                     clave: 'HT_V',
                     tipo: 'PRIMER_TIEMPO',
-                    mercado: `${visita} — Ganador 1.er Tiempo (1T)`,
-                    jugadaLimpia: `Gana ${visita} el 1.er Tiempo (1T)`,
+                    mercado: `${visita} — Ganador 1er Tiempo (1T)`,
+                    jugadaLimpia: `Gana ${visita} el 1er Tiempo (1T)`,
                     score: +(h.pV - 0.06).toFixed(4),
                     explicacion: `Aciertas si ${visita} se va ganando al descanso.`
                 });
@@ -1801,8 +1801,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             candidatos.push({
                 clave: `HT_UNDER_${lineaInmediata}`,
                 tipo: 'PRIMER_TIEMPO',
-                mercado: `Menos de ${lineaInmediata} Goles (1.er Tiempo)`,
-                jugadaLimpia: `Menos de ${lineaInmediata} Goles en 1.er Tiempo (sin más goles antes del descanso)`,
+                mercado: `Menos de ${lineaInmediata} Goles (1er Tiempo)`,
+                jugadaLimpia: `Menos de ${lineaInmediata} Goles en 1er Tiempo (sin más goles antes del descanso)`,
                 score: +((1 - h.pGolAntesDescanso) - 0.07).toFixed(4),
                 explicacion: `Aciertas si no caen más goles antes del descanso (1T < ${lineaInmediata}).`
             });
@@ -1931,7 +1931,7 @@ function calcularMejorInclinacion(info, estado) {
     // Totales realistas para Apuesta Total (cuota jugable >= 1.55: nunca OVER_0.5 <50' ni OVER_1.5 en 1-0 <55')
     if (lineaInm === 0.5 && min < 50) {
         if (min <= 35 && estado.ht && estado.ht.pGolAntesDescanso >= 0.55) {
-            pushOpt('HT_OVER_0.5', 'Más de 0.5 Goles en 1.er Tiempo (1T)', estado.ht.pGolAntesDescanso + 0.03, 'Aciertas si cae al menos 1 gol antes del descanso.');
+            pushOpt('HT_OVER_0.5', 'Más de 0.5 Goles en 1er Tiempo (1T)', estado.ht.pGolAntesDescanso + 0.03, 'Aciertas si cae al menos 1 gol antes del descanso.');
         }
         if (Number.isFinite(p.over25) && p.over25 >= 0.50) {
             pushOpt('OVER_2.5', 'Más de 2.5 Goles', p.over25 + 0.04, 'Aciertas si se anotan 3 o más goles en el partido.');
@@ -2081,6 +2081,41 @@ function esLigaUniversitaria(ligaId, ligaNombre) {
     return /\bncaa\b/i.test(`${ligaId || ''} ${ligaNombre || ''}`);
 }
 
+/**
+ * Verifica si una jugada oficial fijada anteriormente ya se resolvió con el marcador/minuto actual
+ * (ej: Más de 1.5 Goles cuando ya van 3-0, o Más de 0.5 1T cuando ya están en HT 2-0).
+ */
+function estadoJugadaBloqueadaEnVivo(clave, mercado, info, estado) {
+    const c = String(clave || '').toUpperCase();
+    const m = String(mercado || '').toLowerCase();
+    const gL = Number(info?.local?.goles) || 0;
+    const gV = Number(info?.visitante?.goles) || 0;
+    const gAct = gL + gV;
+    const min = Number(estado?.minuto ?? info?.minuto) || 0;
+    const esHT = /HT|Halftime|Descanso|Entretiempo/i.test(String(info?.estado || '')) || min >= 45;
+
+    const es1T = c.startsWith('HT_') || /1\.?er\s*tiempo|\(1t\)|primer\s*tiempo/i.test(m);
+    const mOver = c.match(/^(?:HT_)?OVER_(\d+(?:\.\d+)?)$/) || m.match(/m[aá]s\s+de\s+(\d+(?:\.\d+)?)/i);
+    if (mOver) {
+        const linea = Number(mOver[1]);
+        if (gAct > linea) return 'YA_GANADA';
+        if (es1T && esHT) return 'YA_CERRADA_1T';
+        return 'ACTIVA';
+    }
+    const mUnder = c.match(/^(?:HT_)?UNDER_(\d+(?:\.\d+)?)$/) || m.match(/menos\s+de\s+(\d+(?:\.\d+)?)/i);
+    if (mUnder) {
+        const linea = Number(mUnder[1]);
+        if (gAct > linea) return 'YA_PERDIDA';
+        if (es1T && esHT) return 'YA_GANADA';
+        return 'ACTIVA';
+    }
+    if (c === 'BTTS_SI' || /ambos.*anotan.*s[ií]/i.test(m)) {
+        return (gL >= 1 && gV >= 1) ? 'YA_GANADA' : 'ACTIVA';
+    }
+    if (es1T && esHT) return 'YA_CERRADA_1T';
+    return 'ACTIVA';
+}
+
 async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {}) {
     const pid = partidoSeed?.id || partidoSeed?.partidoId;
     const info = await obtenerResumenEnVivoESPN(pid);
@@ -2159,25 +2194,46 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true } = {
             if (oficial && oficial.mercado) {
                 let metaOf = {};
                 try { metaOf = JSON.parse(oficial.metadata_json || '{}') || {}; } catch (_) {}
-                const claveOf = metaOf.claveJugada || seleccion.jugada?.clave || null;
+                const claveOf = metaOf.claveJugada || null;
                 const marcOf = metaOf.marcador
                     ? `${metaOf.marcador.local}-${metaOf.marcador.visita}`
                     : null;
-                seleccion.operar = true;
-                seleccion.decision = 'JUGADA OFICIAL EN CURSO';
-                seleccion.jugada = {
-                    clave: claveOf,
-                    tipo: seleccion.jugada?.tipo || 'OFICIAL',
-                    mercado: oficial.mercado,
-                    jugadaLimpia: oficial.mercado,
-                    cuotaMercado: Number.isFinite(Number(oficial.cuota)) ? Number(oficial.cuota) : null,
-                    cuotaMinima: Number.isFinite(Number(metaOf.cuotaMinima)) ? Number(metaOf.cuotaMinima) : 1.35,
-                    esJugadaBloqueada: true,
-                    minutoOriginal: oficial.minuto,
-                    marcadorOriginal: marcOf,
-                    explicacion: `Jugada oficial única fijada en el min ${oficial.minuto ?? '-'}'.`
-                };
-                seleccion.alternativa = null;
+                const cuotaOf = (oficial.cuota !== null && oficial.cuota !== undefined && Number(oficial.cuota) > 1.01)
+                    ? Number(oficial.cuota)
+                    : null;
+                const cuotaMinOf = (metaOf.cuotaMinima !== null && metaOf.cuotaMinima !== undefined && Number(metaOf.cuotaMinima) >= 1.55)
+                    ? Number(metaOf.cuotaMinima)
+                    : 1.55;
+                const estOf = estadoJugadaBloqueadaEnVivo(claveOf, oficial.mercado, info, estado);
+
+                if (estOf === 'ACTIVA') {
+                    seleccion.operar = true;
+                    seleccion.decision = 'JUGADA OFICIAL EN CURSO';
+                    seleccion.jugada = {
+                        clave: claveOf,
+                        tipo: seleccion.jugada?.tipo || 'OFICIAL',
+                        mercado: oficial.mercado,
+                        jugadaLimpia: oficial.mercado.replace(/1\.er/gi, '1er'),
+                        cuotaMercado: cuotaOf,
+                        cuotaMinima: cuotaMinOf,
+                        esJugadaBloqueada: true,
+                        estadoOficial: estOf,
+                        minutoOriginal: oficial.minuto,
+                        marcadorOriginal: marcOf,
+                        explicacion: `Jugada oficial única fijada en el min ${oficial.minuto ?? '-'}'.`
+                    };
+                    seleccion.alternativa = null;
+                } else {
+                    // La jugada oficial fijada ya se resolvió (ej: Más de 1.5 cuando ya van 3-0, o 1T ya terminó):
+                    // NO volver a ofrecerla como apuesta activa en /radar ni inventar una 2.ª apuesta.
+                    const etiqRes = estOf === 'YA_GANADA' ? 'YA ACERTADA' : (estOf === 'YA_PERDIDA' ? 'YA FALLADA' : '1T FINALIZADO');
+                    seleccion.operar = false;
+                    seleccion.decision = `JUGADA OFICIAL (min ${oficial.minuto ?? '-'}'): ${oficial.mercado.replace(/1\.er/gi, '1er')} — ${etiqRes}`;
+                    seleccion.jugada = null;
+                    seleccion.inclinacion = null;
+                    seleccion.alternativa = null;
+                    seleccion.estadoOficial = estOf;
+                }
             } else if (seleccion.operar && seleccion.jugada && (info.telemetriaDisponible || guardarSnapshot || seleccion.jugada.clave)) {
                 // Guarda INMEDIATAMENTE la primera jugada oficial que se le muestra al usuario (aunque guardarSnapshot=false)
                 // para que /historial audite exactamente lo que dijo primero y no una jugada posterior.
@@ -2354,7 +2410,7 @@ function calibrarLambdasPreviaConTotales(base, cuotas, ctx = {}) {
 /**
  * Selector exclusivo PRE-PARTIDO (antes del pitazo inicial):
  * Evalúa 1X2, Doble Oportunidad, DNB, Ambos Equipos Anotan (BTTS Sí/No),
- * Totales (Over/Under) y 1.er Tiempo (1T), exigiendo datos reales previos o cuotas.
+ * Totales (Over/Under) y 1er Tiempo (1T), exigiendo datos reales previos o cuotas.
  */
 function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null }) {
     const pjTot = (formaL?.pj || 0) + (formaV?.pj || 0);
@@ -2390,7 +2446,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             ev = +(prob * cNum - 1).toFixed(4);
             if (ev < -0.02) return;
         }
-        const cuotaMinima = +Math.max(1.35, Math.min(3.20, 1.05 / Math.max(prob, 0.33))).toFixed(2);
+        const cuotaMinima = +Math.max(1.55, Math.min(3.20, 1.05 / Math.max(prob, 0.33))).toFixed(2);
         const evBono = ev !== null ? U.clamp(ev, -0.02, 0.20) * 0.45 : 0;
         const cuotaRealBono = (tieneCuota && cNum >= 1.40) ? 0.05 : 0;
         candidatos.push({
@@ -2506,13 +2562,13 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
         }, p.under25, cUnder25, 0);
     }
 
-    // 5. 1.er Tiempo (1T): Over 0.5 1T, Ganador 1T o Empate 1T
+    // 5. 1er Tiempo (1T): Over 0.5 1T, Ganador 1T o Empate 1T
     if (h) {
         if (h.pGolAntesDescanso >= 0.78) {
             addCand({
                 clave: 'HT_OVER_0.5', tipo: 'PRIMER_TIEMPO',
-                mercado: 'Más de 0.5 Goles (1.er Tiempo)',
-                jugadaLimpia: 'Más de 0.5 Goles en 1.er Tiempo (1T)',
+                mercado: 'Más de 0.5 Goles (1er Tiempo)',
+                jugadaLimpia: 'Más de 0.5 Goles en 1er Tiempo (1T)',
                 explicacion: 'Aciertas si cae al menos 1 gol antes del descanso.'
             }, h.pGolAntesDescanso, null, -0.16);
         }
@@ -2520,8 +2576,8 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             const bonoFavBajo = (c?.H && c.H < 1.35) ? 0.09 : 0.02;
             addCand({
                 clave: 'HT_L', tipo: 'PRIMER_TIEMPO',
-                mercado: `${local} — Ganador 1.er Tiempo (1T)`,
-                jugadaLimpia: `Gana ${local} el 1.er Tiempo (1T)`,
+                mercado: `${local} — Ganador 1er Tiempo (1T)`,
+                jugadaLimpia: `Gana ${local} el 1er Tiempo (1T)`,
                 explicacion: `Aciertas si ${local} se va ganando al término de la primera mitad.`
             }, h.pL, null, bonoFavBajo);
         }
@@ -2529,16 +2585,16 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             const bonoFavBajo = (c?.A && c.A < 1.35) ? 0.09 : 0.02;
             addCand({
                 clave: 'HT_V', tipo: 'PRIMER_TIEMPO',
-                mercado: `${visita} — Ganador 1.er Tiempo (1T)`,
-                jugadaLimpia: `Gana ${visita} el 1.er Tiempo (1T)`,
+                mercado: `${visita} — Ganador 1er Tiempo (1T)`,
+                jugadaLimpia: `Gana ${visita} el 1er Tiempo (1T)`,
                 explicacion: `Aciertas si ${visita} se va ganando al término de la primera mitad.`
             }, h.pV, null, bonoFavBajo);
         }
         if (h.pE >= 0.52 && (lamL + lamV) <= 2.25 && Math.abs(lamL - lamV) <= 0.35) {
             addCand({
                 clave: 'HT_E', tipo: 'PRIMER_TIEMPO',
-                mercado: 'Empate en el 1.er Tiempo (1T)',
-                jugadaLimpia: 'Empate en 1.er Tiempo (1T)',
+                mercado: 'Empate en el 1er Tiempo (1T)',
+                jugadaLimpia: 'Empate en 1er Tiempo (1T)',
                 explicacion: 'Aciertas si se van empatados al descanso de la primera mitad.'
             }, h.pE, null, -0.02);
         }
@@ -3112,7 +3168,7 @@ function evaluarRiesgoYSugerencia(analisis) {
         } else if (estado.ht.pGolAntesDescanso >= 0.52 && !(estado.muroDefensivoContraL && estado.muroDefensivoContraV) && shotsTotal >= 4) {
             sugNoOp = `Si quieres arriesgar en 1T: hay llegada (HT esperado ${estado.ht.marcadorHT}), busca Más de ${lineaInm} Goles (1T) solo si sube la presión.`;
         } else if (estado.ht.pE >= 0.62 && info.local.goles === info.visitante.goles && sotTotal <= 3) {
-            sugNoOp = `Si buscas arriesgar en 1T: duelo cerrado (${sotTotal} al arco), inclinado a Empate 1.er Tiempo (HT ${estado.ht.marcadorHT}).`;
+            sugNoOp = `Si buscas arriesgar en 1T: duelo cerrado (${sotTotal} al arco), inclinado a Empate 1er Tiempo (HT ${estado.ht.marcadorHT}).`;
         } else {
             sugNoOp = `No arriesgar en 1T todavía (${motivoRiesgo}); espera al minuto 25-30 o al segundo tiempo.`;
         }
@@ -3156,8 +3212,8 @@ function formatearAnalisisEnVivo(analisis) {
 
     const j = seleccion.jugada;
     const probMin = obtenerProbTesis(j.clave, estado) || 0.62;
-    const cMin = Number(j.cuotaMinima || Math.max(1.35, Math.min(3.50, 1.05 / Math.max(probMin, 0.30))));
-    const cuotaTxt = Number.isFinite(Number(j.cuotaMercado))
+    const cMin = Number(j.cuotaMinima || Math.max(1.55, Math.min(3.50, 1.05 / Math.max(probMin, 0.30))));
+    const cuotaTxt = (j.cuotaMercado !== null && j.cuotaMercado !== undefined && Number(j.cuotaMercado) > 1.01)
         ? ` | Cuota ${Number(j.cuotaMercado).toFixed(2)} (min. ${cMin.toFixed(2)})`
         : ` | Cuota min. ${cMin.toFixed(2)}`;
     const alt = seleccion.alternativa
@@ -3234,9 +3290,9 @@ async function escanearRadarEnVivo(maxCandidatos = 16) {
         const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
         const jR = seleccion.jugada;
         const riesgoR = evaluarRiesgoYSugerencia(op).nivel;
-        const cuotaRadarTxt = Number.isFinite(Number(jR.cuotaMercado))
+        const cuotaRadarTxt = (jR.cuotaMercado !== null && jR.cuotaMercado !== undefined && Number(jR.cuotaMercado) > 1.01)
             ? `Cuota ${Number(jR.cuotaMercado).toFixed(2)}`
-            : `Cuota min. ${Number(jR.cuotaMinima || 1.35).toFixed(2)}`;
+            : `Cuota min. ${Number(jR.cuotaMinima || 1.55).toFixed(2)}`;
         const statsLinea = info.telemetriaDisponible
             ? `\nDatos: ${info.local.nombre} ${estado.sotL} al arco (${estado.shotsL} tiros) vs ${info.visitante.nombre} ${estado.sotV} al arco (${estado.shotsV} tiros)`
             : '';
@@ -3735,7 +3791,7 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
                         const jugadaTxt = seleccion?.operar && seleccion?.jugada ? `🎯 ${seleccion.jugada.jugadaLimpia}` : `🎲 ${riesgo.sugerencia}`;
                         return `• <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n  ⏱️ ${lecturaHT} (al arco ${estado.sotL}-${estado.sotV} · tiros ${estado.shotsL}-${estado.shotsV})\n  ⚖️ Riesgo ${riesgo.nivel} · ${jugadaTxt}`;
                     });
-                    const txtMulti = `⏱️ <b>Lectura de goles / 1.er Tiempo y Riesgo (${analisis1T.length} en juego):</b>\n\n${lineas.join('\n\n')}\n\n👉 <i>Dime el nombre de uno para ver su estudio previo completo.</i>`;
+                    const txtMulti = `⏱️ <b>Lectura de goles / 1er Tiempo y Riesgo (${analisis1T.length} en juego):</b>\n\n${lineas.join('\n\n')}\n\n👉 <i>Dime el nombre de uno para ver su estudio previo completo.</i>`;
                     registrarTurnoContexto(t, txtMulti, null);
                     return {
                         tipo: 'lectura_1t',
@@ -3821,6 +3877,7 @@ module.exports = {
     inferirProbMercadoUsuario,
     armarTicketEnVivo,
     aplicarCoherenciaTesisActiva,
+    estadoJugadaBloqueadaEnVivo,
     limpiarTesisActivas,
     ultimoContextoVivo,
     resolverConsultaEnVivo
