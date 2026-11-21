@@ -1118,14 +1118,17 @@ test('22. Reinicio limpio de /historial desde FECHA_REINICIO_HISTORIAL sin borra
         );
     `);
     // Registro viejo antes del reinicio -> debe excluirse cuando se aplica `desde`
+    const tsCorte = Date.parse(BT.FECHA_REINICIO_HISTORIAL);
+    const fechaAntes = new Date(tsCorte - 24 * 3600 * 1000).toISOString();
+    const fechaDespues = new Date(tsCorte + 24 * 3600 * 1000).toISOString();
     dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        'OLD_1', 'M_OLD', 'eng.1', 'E0', '2026-11-14', 'OldA', 'OldB', 0.70, 0.20, 0.10,
-        'OldA (1X2)', 1.50, 1, '2-0', 0, 1, 30, '{}', '2026-11-14T15:00:00Z'
+        'OLD_1', 'M_OLD', 'eng.1', 'E0', fechaAntes.slice(0, 10), 'OldA', 'OldB', 0.70, 0.20, 0.10,
+        'OldA (1X2)', 1.50, 1, '2-0', 0, 1, 30, '{}', fechaAntes
     );
     // Registro nuevo posterior al reinicio -> sí debe aparecer
     dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        'NEW_1', 'M_NEW', 'esp.1', 'SP1', '2026-11-15', 'RealA', 'RealB', 0.55, 0.25, 0.20,
-        'Más de 0.5 Goles', 1.55, 1, '1-0', 0, 1, 48, '{}', '2026-11-15T10:00:00Z'
+        'NEW_1', 'M_NEW', 'esp.1', 'SP1', fechaDespues.slice(0, 10), 'RealA', 'RealB', 0.55, 0.25, 0.20,
+        'Más de 0.5 Goles', 1.55, 1, '1-0', 0, 1, 48, '{}', fechaDespues
     );
 
     const histPost = BT.obtenerHistorialReciente(15, dbMem, { desde: BT.FECHA_REINICIO_HISTORIAL });
@@ -2163,6 +2166,82 @@ test('43. /radar entrega tandas de 3 pronósticos claros, omite ya entregados en
 
     VIVO.limpiarRadarEntregados();
     VIVO.limpiarTesisActivas();
+});
+
+test('44. Eliminatorias ida/vuelta, rigor por calidadDatos y calibrador estadístico walk-forward', () => {
+    const CAL = require('./ia/calibrador_vivo');
+
+    // 1. Eliminatoria vuelta con global decidido (3-0 en el global al min 65)
+    const dataVuelta = {
+        header: {
+            league: { name: 'UEFA Champions League', slug: 'uefa.champions' },
+            competitions: [{
+                leg: 2,
+                notes: [{ headline: '2nd Leg - Real Madrid leads 3-0 on aggregate' }]
+            }]
+        }
+    };
+    const elim = VIVO.extraerContextoEliminatoriaESPN(dataVuelta, 'Real Madrid', 'RB Leipzig', 65);
+    assert.equal(elim.esVuelta, true);
+    assert.equal(elim.globalLocal, 3);
+    assert.equal(elim.globalVisita, 0);
+    assert.equal(elim.ventajaGlobalDecidida, true);
+
+    // Con eliminatoria ya decidida, las lambdas vivas deben reducirse respecto a un partido normal
+    const baseCtx = {
+        minuto: 65, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 3, totalShots: 7, wonCorners: 3, possessionPct: 54 },
+        statsV: { shotsOnTarget: 2, totalShots: 6, wonCorners: 2, possessionPct: 46 },
+        telemetriaDisponible: true, lambdaBaseL: 1.6, lambdaBaseV: 1.1, rho: -0.04
+    };
+    const estNorm = VIVO.calcularEstadoEnVivo(baseCtx);
+    const estElim = VIVO.calcularEstadoEnVivo({ ...baseCtx, eliminatoria: elim });
+    assert.ok(estElim.lambdaVivoL < estNorm.lambdaVivoL && estElim.lambdaVivoV < estNorm.lambdaVivoV);
+
+    // 2. Rigor proporcional a calidadDatos: un Over justo en 0.73 opera en ALTA pero se frena en MEDIA (sin comentario/rosters)
+    const estBorder = {
+        minuto: 50, golesActuales: 1, sotL: 4, sotV: 2, shotsL: 9, shotsV: 5, corL: 4, corV: 2,
+        posL: 55, posV: 45, clrL: 4, clrV: 6, blkL: 1, blkV: 1, ycL: 1, ycV: 1, acrL: 2, crsL: 6, acrV: 1, crsV: 4,
+        rojasL: 0, rojasV: 0, xgVivoL: 1.1, xgVivoV: 0.7,
+        muroDefensivoContraL: false, muroDefensivoContraV: false, posesionEsterilL: false, posesionEsterilV: false,
+        tirosSinPunteriaL: false, tirosSinPunteriaV: false,
+        probs: { L: 0.65, E: 0.22, V: 0.13, '1X': 0.87, X2: 0.35, dnbL: 0.83, dnbV: 0.17, alMenosUnGolMas: 0.73, sinMasGoles: 0.27, proxGolL: 0.45, proxGolV: 0.28, over15: 0.73, over25: 0.38 }
+    };
+    const infoBorder = {
+        partidoId: 'QUAL_1', ligaNombre: 'Liga Menor', minuto: 50, estado: "50'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+        local: { nombre: 'Club X', goles: 1, rojas: 0 },
+        visitante: { nombre: 'Club Y', goles: 0, rojas: 0 }
+    };
+    const selAlta = VIVO.seleccionarJugadaEnVivo({ info: { ...infoBorder, calidadDatos: 'ALTA' }, estado: estBorder });
+    const selMedia = VIVO.seleccionarJugadaEnVivo({ info: { ...infoBorder, calidadDatos: 'MEDIA' }, estado: estBorder });
+    assert.equal(selAlta.operar, true, 'En calidad ALTA un Over con 73% de prob sí opera');
+    assert.equal(selMedia.operar, false, 'En calidad MEDIA (sin comentario/alineaciones) exige +3% extra y frena el 73%');
+
+    // 3. Calibrador walk-forward: rechaza muestra insuficiente y respeta gate anti-sobreajuste sin escribir a disco
+    const calInsuf = CAL.calibrarPesosWalkForward(null, { muestrasOverride: [], minMuestras: 150, guardarArchivo: false });
+    assert.equal(calInsuf.validadoWalkForward, false);
+    assert.equal(calInsuf.pesos.pesoSot, CAL.PESOS_DEFAULT.pesoSot);
+
+    const muestrasSim = [];
+    for (let i = 0; i < 180; i++) {
+        const min = 20 + (i % 55);
+        const sotL = 2 + (i % 5);
+        const sotV = 1 + (i % 4);
+        muestrasSim.push({
+            partidoId: `SIM_${i}`, liga: 'eng.1', min, gL: i % 2, gV: 0,
+            sotL, sotV, shotsL: sotL * 2 + 2, shotsV: sotV * 2 + 1, corL: 3, corV: 2,
+            lamBaseL: 1.5, lamBaseV: 1.1, tieneLamBaseReal: true,
+            golesRestReal: (i % 4 === 0) ? 0 : 1,
+            yMasGol: (i % 4 === 0) ? 0 : 1,
+            y1X2: (i % 3 === 0) ? 1 : 0
+        });
+    }
+    const calSim = CAL.calibrarPesosWalkForward(null, { muestrasOverride: muestrasSim, minMuestras: 150, guardarArchivo: false });
+    assert.equal(calSim.nTotal, 180);
+    assert.equal(calSim.nTrain, 126);
+    assert.equal(calSim.nTest, 54);
+    assert.ok(calSim.metricasOutOfSample && Number.isFinite(calSim.metricasOutOfSample.base.scoreCompuesto));
 });
 
 

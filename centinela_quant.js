@@ -580,9 +580,15 @@ async function cicloCentinela() {
 
         if (nuevosCerrados > 0) {
             const wf = MEMORIA_CASOS.entrenarWalkForward();
+            let calVivo = null;
+            try {
+                const CALIBRADOR_VIVO = require('./ia/calibrador_vivo');
+                calVivo = CALIBRADOR_VIVO.calibrarPesosWalkForward();
+            } catch (e) {}
             registrarLog(
                 `[APRENDIZAJE] ${nuevosCerrados} partido(s) finalizado(s) cerrados` +
-                (wf?.validadoWalkForward ? ` | ML Walk-Forward validado (LL=${wf.logLossOutOfSample} vs base ${wf.logLossBaseline})` : '')
+                (wf?.validadoWalkForward ? ` | ML Walk-Forward validado (LL=${wf.logLossOutOfSample} vs base ${wf.logLossBaseline})` : '') +
+                (calVivo?.validadoWalkForward ? ` | Calibrador Vivo validado (score=${calVivo.metricasOutOfSample?.calibrado?.scoreCompuesto})` : '')
             );
         }
     } catch (errCiclo) {
@@ -652,16 +658,21 @@ function iniciarServidorHTTP() {
         }
         if (req.url === '/status') {
             const mc = MEMORIA_CASOS.resumenObservaciones();
+            let calVivo = null;
+            try { calVivo = require('./ia/calibrador_vivo').cargarCalibracionArchivo(); } catch (e) {}
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
                 status: 'OK',
                 hora: new Date().toISOString(),
+                versionMotor: 'v2_puro',
                 observaciones: mc.totalObservaciones,
                 partidosUnicos: mc.partidosUnicos,
                 partidosCerrados: mc.partidosCerrados,
                 mlValidado: Boolean(mc.modeloWalkForward?.validadoWalkForward),
                 mlTipo: mc.modeloWalkForward?.tipoGolGanador || null,
-                mlLogLoss: mc.modeloWalkForward?.logLossOutOfSample ?? null
+                mlLogLoss: mc.modeloWalkForward?.logLossOutOfSample ?? null,
+                calibradorValidado: Boolean(calVivo?.validadoWalkForward),
+                calibradorScore: calVivo?.metricasOutOfSample?.calibrado?.scoreCompuesto ?? null
             }));
         }
 

@@ -13,7 +13,9 @@ const U = require('./util');
 const GBM = require('./ml_gbm');
 const MEMORIA_CASOS = require('./memoria_casos');
 
-const FECHA_REINICIO_HISTORIAL = '2026-11-14T21:46:00Z';
+// Corte limpio desde el despliegue del motor predictor puro v2 (sin caza de cuotas);
+// NO borra nada de SQLite/Turso: todos los registros anteriores siguen sirviendo para ML/calibración.
+const FECHA_REINICIO_HISTORIAL = '2026-11-21T19:00:00Z';
 
 function obtenerDBPorDefecto() {
     return require('../base_datos_quant').obtenerDB();

@@ -27,6 +27,8 @@ let CONOCIMIENTO = null;
 try { CONOCIMIENTO = require('./conocimiento_vivo'); } catch (e) { /* opcional */ }
 let MEMORIA_CASOS = null;
 try { MEMORIA_CASOS = require('./memoria_casos'); } catch (e) { /* opcional */ }
+let CALIBRADOR_VIVO = null;
+try { CALIBRADOR_VIVO = require('./calibrador_vivo'); } catch (e) { /* opcional */ }
 
 const ESPN_ALL_SCOREBOARD = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard';
 const ESPN_ALL_SUMMARY = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/summary';
@@ -622,6 +624,85 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
 }
 
 /**
+ * Extrae contexto de eliminatoria ida/vuelta y marcador global (o amistoso)
+ * desde `header.competitions[0].notes`, `leg`, `series` y nombre de liga.
+ */
+function extraerContextoEliminatoriaESPN(data, nombreLocal = 'Local', nombreVisita = 'Visitante', minuto = 0) {
+    const out = {
+        esVuelta: false,
+        globalLocal: null,
+        globalVisita: null,
+        ventajaGlobalDecidida: false,
+        esAmistoso: false,
+        notaTexto: null
+    };
+    if (!data || typeof data !== 'object') return out;
+
+    const comp = data.header?.competitions?.[0] || {};
+    const ligaNombre = String(data.header?.league?.name || '');
+    const ligaSlug = String(data.header?.league?.slug || '');
+    const seasonNombre = String(data.header?.season?.name || '');
+    const notas = Array.isArray(comp.notes) ? comp.notes.map(n => String(n?.headline || n?.text || '')).filter(Boolean) : [];
+    const textoNotas = notas.join(' | ');
+    const textoTodo = `${ligaNombre} ${ligaSlug} ${seasonNombre} ${textoNotas}`;
+
+    out.esAmistoso = /\b(friendly|friendlies|amistoso|amistosos|club friendl)\b/i.test(textoTodo);
+    out.esVuelta = Number(comp.leg) === 2 || /\b(2nd leg|second leg|leg 2|vuelta)\b/i.test(textoNotas);
+
+    // 1. Intentar leer marcador global desde `comp.series`
+    const seriesComps = Array.isArray(comp.series?.competitors) ? comp.series.competitors : [];
+    if (seriesComps.length >= 2) {
+        for (const sc of seriesComps) {
+            const scNom = sc?.team?.displayName || sc?.displayName || '';
+            const scoreNum = Number(sc?.aggregateScore ?? sc?.score);
+            if (!Number.isFinite(scoreNum)) continue;
+            if (coincideNombre(scNom, nombreLocal)) out.globalLocal = scoreNum;
+            else if (coincideNombre(scNom, nombreVisita)) out.globalVisita = scoreNum;
+        }
+    }
+
+    // 2. Fallback: parsear texto tipo "Team A leads 3-1 on aggregate" / "wins 4-1 on aggregate" / "tied 1-1 on aggregate"
+    if ((out.globalLocal === null || out.globalVisita === null) && /aggregate|global/i.test(textoNotas)) {
+        const mAgg = textoNotas.match(/([^|]+?)\s+(leads|wins|won|trails|tied|level)\s+(\d+)\s*[-–]\s*(\d+)\s+on\s+aggregate/i) ||
+            textoNotas.match(/(\d+)\s*[-–]\s*(\d+)\s+(?:on\s+aggregate|en\s+el\s+global)/i);
+        if (mAgg) {
+            if (mAgg.length >= 5) {
+                const eqMencionado = mAgg[1].trim();
+                const verbo = mAgg[2].toLowerCase();
+                const a = Number(mAgg[3]);
+                const b = Number(mAgg[4]);
+                const high = Math.max(a, b);
+                const low = Math.min(a, b);
+                if (verbo === 'tied' || verbo === 'level') {
+                    out.globalLocal = a;
+                    out.globalVisita = b;
+                } else if (coincideNombre(eqMencionado, nombreLocal)) {
+                    out.globalLocal = verbo === 'trails' ? low : high;
+                    out.globalVisita = verbo === 'trails' ? high : low;
+                } else if (coincideNombre(eqMencionado, nombreVisita)) {
+                    out.globalVisita = verbo === 'trails' ? low : high;
+                    out.globalLocal = verbo === 'trails' ? high : low;
+                }
+            } else if (mAgg.length >= 3) {
+                out.globalLocal = Number(mAgg[1]);
+                out.globalVisita = Number(mAgg[2]);
+            }
+        }
+    }
+
+    if (out.globalLocal !== null && out.globalVisita !== null) {
+        out.esVuelta = true;
+        const diffGlob = Math.abs(out.globalLocal - out.globalVisita);
+        out.ventajaGlobalDecidida = diffGlob >= 3 || (diffGlob >= 2 && Number(minuto) >= 55);
+        out.notaTexto = `global ${out.globalLocal}-${out.globalVisita}`;
+    } else if (out.esVuelta && textoNotas) {
+        out.notaTexto = textoNotas.slice(0, 80);
+    }
+
+    return out;
+}
+
+/**
  * Extrae estadísticas en vivo, marcador real, liga real y cuotas reales (si existen)
  * desde `soccer/all/summary?event=...`.
  */
@@ -793,6 +874,10 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     };
 
     const contextoVivo = extraerContextoVivoESPN(data, nombreLocal, nombreVisita);
+    const eliminatoria = extraerContextoEliminatoriaESPN(data, nombreLocal, nombreVisita, minuto);
+    const calidadDatos = !telemetriaDisponible
+        ? 'BAJA'
+        : ((contextoVivo?.tieneComentario || alineaciones?.disponible) ? 'ALTA' : 'MEDIA');
 
     const eventosClave = Array.isArray(data.keyEvents)
         ? data.keyEvents
@@ -831,9 +916,11 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         statsL,
         statsV,
         telemetriaDisponible,
+        calidadDatos,
         cuotas,
         alineaciones,
         contextoVivo,
+        eliminatoria,
         tabla: {
             local: buscarEnTabla(idLocal, nombreLocal),
             visita: buscarEnTabla(idVisita, nombreVisita)
@@ -1017,14 +1104,25 @@ function calcularEstadoEnVivo(ctx) {
     const pasAccV = Number(sV.accuratePasses) || 0;
     const pasTotV = Number(sV.totalPasses) || 0;
 
+    // Pesos calibrados walk-forward (si validadoWalkForward === true; si no, defaults base seguros)
+    const pesosCal = (CALIBRADOR_VIVO && typeof CALIBRADOR_VIVO.obtenerPesosActivos === 'function')
+        ? CALIBRADOR_VIVO.obtenerPesosActivos()
+        : { pesoSot: 0.19, pesoNoArco: 0.05, pesoCorner: 0.035, kPrior: 0.45, factorRitmoGlobal: 1.0, factoresLiga: {} };
+    const wSot = Number(pesosCal.pesoSot) || 0.19;
+    const wNoArco = Number(pesosCal.pesoNoArco) || 0.05;
+    const wCor = Number(pesosCal.pesoCorner) || 0.035;
+    const kPriorCal = Number(pesosCal.kPrior) || 0.45;
+    const fGlobalCal = Number(pesosCal.factorRitmoGlobal) || 1.0;
+    const fLigaCal = (ctx.ligaId && pesosCal.factoresLiga?.[ctx.ligaId]) ? Number(pesosCal.factoresLiga[ctx.ligaId]) : 1.0;
+
     // Proxy de peligro real en cancha: descuenta parcialmente tiros bloqueados por la defensa rival
     // y, cuando hay comentario ESPN disponible, integra calidad real (ocasiones claras / área / palos vs tiros lejanos).
     const noArcoL = Math.max(shotsL - sotL, 0);
     const noArcoV = Math.max(shotsV - sotV, 0);
     const blkContraL = Math.min(blkV, noArcoL);
     const blkContraV = Math.min(blkL, noArcoV);
-    const xgBoxL = 0.19 * sotL + 0.05 * Math.max(noArcoL - blkContraL, 0) + 0.02 * blkContraL + 0.035 * corL;
-    const xgBoxV = 0.19 * sotV + 0.05 * Math.max(noArcoV - blkContraV, 0) + 0.02 * blkContraV + 0.035 * corV;
+    const xgBoxL = wSot * sotL + wNoArco * Math.max(noArcoL - blkContraL, 0) + 0.02 * blkContraL + wCor * corL;
+    const xgBoxV = wSot * sotV + wNoArco * Math.max(noArcoV - blkContraV, 0) + 0.02 * blkContraV + wCor * corV;
 
     const cv = ctx.contextoVivo || null;
     let xgVivoL = +xgBoxL.toFixed(2);
@@ -1033,11 +1131,11 @@ function calcularEstadoEnVivo(ctx) {
         const remParsedL = (cv.ocasionClaraL || 0) + (cv.tirosAreaL || 0) + (cv.tirosFueraAreaL || 0);
         const remParsedV = (cv.ocasionClaraV || 0) + (cv.tirosAreaV || 0) + (cv.tirosFueraAreaV || 0);
         if (remParsedL >= 2) {
-            const xgComL = 0.34 * (cv.ocasionClaraL || 0) + 0.14 * (cv.tirosAreaL || 0) + 0.03 * (cv.tirosFueraAreaL || 0) + 0.035 * corL;
+            const xgComL = 0.34 * (cv.ocasionClaraL || 0) + 0.14 * (cv.tirosAreaL || 0) + 0.03 * (cv.tirosFueraAreaL || 0) + wCor * corL;
             xgVivoL = +(0.50 * xgBoxL + 0.50 * xgComL).toFixed(2);
         }
         if (remParsedV >= 2) {
-            const xgComV = 0.34 * (cv.ocasionClaraV || 0) + 0.14 * (cv.tirosAreaV || 0) + 0.03 * (cv.tirosFueraAreaV || 0) + 0.035 * corV;
+            const xgComV = 0.34 * (cv.ocasionClaraV || 0) + 0.14 * (cv.tirosAreaV || 0) + 0.03 * (cv.tirosFueraAreaV || 0) + wCor * corV;
             xgVivoV = +(0.50 * xgBoxV + 0.50 * xgComV).toFixed(2);
         }
     }
@@ -1046,12 +1144,12 @@ function calcularEstadoEnVivo(ctx) {
     const xgEspL = Math.max(ctx.lambdaBaseL * fracJugada, 0.18);
     const xgEspV = Math.max(ctx.lambdaBaseV * fracJugada, 0.18);
 
-    // Prior bayesiano (kPrior=0.45 xG) y rampa gradual: evita castigar a la mitad
+    // Prior bayesiano (kPrior calibrado o 0.45 xG) y rampa gradual: evita castigar a la mitad
     // a un equipo por tener 0 tiros en los primeros 14-20 minutos de partido.
     let multL = 1.0;
     let multV = 1.0;
     if (ctx.telemetriaDisponible && min >= 10) {
-        const kPrior = 0.45;
+        const kPrior = kPriorCal;
         const pesoCancha = min < 20 ? 0.10 : U.clamp((min - 10) / 65, 0.10, 0.65);
         const ratioL = U.clamp((xgVivoL + kPrior) / (xgEspL + kPrior), 0.58, 1.65);
         const ratioV = U.clamp((xgVivoV + kPrior) / (xgEspV + kPrior), 0.58, 1.65);
@@ -1102,6 +1200,13 @@ function calcularEstadoEnVivo(ctx) {
         if (cv.lesionAtacanteV || cv.lesionTempranaV) multV *= 0.94;
     }
 
+    // Contexto de eliminatoria ida/vuelta: si la serie global ya está decidida, baja la urgencia ofensiva
+    const elim = ctx.eliminatoria || null;
+    if (elim && elim.ventajaGlobalDecidida) {
+        multL *= 0.88;
+        multV *= 0.88;
+    }
+
     // Momentum reciente (deltas de últimos ~8-20 min, no estadísticas viejas del 1er tiempo)
     const delta = ctx.delta;
     if (delta && delta.disponible && delta.deltaMin >= 6) {
@@ -1113,8 +1218,8 @@ function calcularEstadoEnVivo(ctx) {
         if (dSotV === 0 && delta.deltaMin >= 14 && dSotL >= 2) multV *= 0.90;
     }
 
-    const lambdaVivoL = U.clamp(ctx.lambdaBaseL * multL, 0.20, 4.2);
-    const lambdaVivoV = U.clamp(ctx.lambdaBaseV * multV, 0.20, 4.2);
+    const lambdaVivoL = U.clamp(ctx.lambdaBaseL * multL * fGlobalCal * fLigaCal, 0.20, 4.2);
+    const lambdaVivoV = U.clamp(ctx.lambdaBaseV * multV * fGlobalCal * fLigaCal, 0.20, 4.2);
 
     // Fracción restante real hasta el minuto 90 (o ventana residual en tiempo añadido)
     const rem = ctx.esTiempoAnadido
@@ -1618,8 +1723,14 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         bloqueos.push(`Diferencia de ${Math.abs(gL - gV)} goles (${gL}-${gV}): marcador ya inclinado; no se emiten ganadores obvios.`);
     }
 
-    const umbralGanadorL = (gL <= gV || min < 55) ? 0.74 : 0.76;
-    const umbralGanadorV = (gV <= gL || min < 55) ? 0.74 : 0.76;
+    // Rigor proporcional a la calidad de datos y contexto competitivo:
+    // en ligas chicas sin comentario/alineaciones (calidad MEDIA) o amistosos en 2T exige mayor margen de probabilidad.
+    const calidadDatos = info.calidadDatos || null;
+    const esAmistoso2T = Boolean(info.eliminatoria?.esAmistoso && min >= 45);
+    const deltaCalidad = (calidadDatos === 'MEDIA' ? 0.03 : 0) + (esAmistoso2T ? 0.04 : 0);
+
+    const umbralGanadorL = ((gL <= gV || min < 55) ? 0.74 : 0.76) + deltaCalidad;
+    const umbralGanadorV = ((gV <= gL || min < 55) ? 0.74 : 0.76) + deltaCalidad;
     const acorraladoDefendiendoL = gL - gV === 1 && min >= 45 && estado.clrL >= 16 && (estado.shotsL <= estado.shotsV + 2 || estado.clrL >= estado.clrV * 2);
     const acorraladoDefendiendoV = gV - gL === 1 && min >= 45 && estado.clrV >= 16 && (estado.shotsV <= estado.shotsL + 2 || estado.clrV >= estado.clrL * 2);
 
@@ -1676,7 +1787,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         (gV > gL && ((estado.sotL === 0 && (estado.shotsL <= 2 || estado.clrL >= 10)) || (min >= 45 && estado.sotL <= 1 && estado.shotsL <= 3 && estado.corL <= 1)))
     );
     const despejesAltos = ((estado.clrL || 0) + (estado.clrV || 0)) >= 18 && min >= 35;
-    const umbralGol = 0.72;
+    const umbralGol = 0.72 + deltaCalidad;
     const sinMuroBloqueante = !(estado.muroDefensivoContraL || estado.muroDefensivoContraV) || sotTotal >= 5;
     const ventajaComodaSinRespuesta = lineaInmediata >= 2.5 && diferenciaGoles >= 2 &&
         Math.min(estado.sotL, estado.sotV) < 2 && sotTotal < 7;
@@ -1780,7 +1891,10 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const freezeL = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotL === 0 && delta.deltaSotV >= 2 && (estado.sotV >= estado.sotL);
     const freezeV = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotV === 0 && delta.deltaSotL >= 2 && (estado.sotL >= estado.sotV);
 
-    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && gL <= gV && min >= 25 && dominaL && estado.sotL >= 3 && p['1X'] >= 0.80 && diferenciaGoles <= 1) {
+    const umbralDoble = 0.80 + deltaCalidad;
+    const umbralDnb = 0.72 + deltaCalidad;
+
+    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && gL <= gV && min >= 25 && dominaL && estado.sotL >= 3 && p['1X'] >= umbralDoble && diferenciaGoles <= 1) {
         candidatos.push({
             clave: '1X',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -1790,7 +1904,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && gV <= gL && min >= 25 && dominaV && estado.sotV >= 3 && p.X2 >= 0.80 && diferenciaGoles <= 1) {
+    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && gV <= gL && min >= 25 && dominaV && estado.sotV >= 3 && p.X2 >= umbralDoble && diferenciaGoles <= 1) {
         candidatos.push({
             clave: 'X2',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -1800,7 +1914,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${visita} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioL && !vetadoL && !estado.muroDefensivoContraL && dominaL && p.dnbL >= 0.72 && gL <= gV) {
+    if (min <= 82 && !falsoDominioL && !vetadoL && !estado.muroDefensivoContraL && dominaL && p.dnbL >= umbralDnb && gL <= gV) {
         candidatos.push({
             clave: 'DNB_L',
             tipo: 'DNB',
@@ -1810,7 +1924,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.`
         });
     }
-    if (min <= 82 && !falsoDominioV && !vetadoV && !estado.muroDefensivoContraV && dominaV && p.dnbV >= 0.72 && gV <= gL) {
+    if (min <= 82 && !falsoDominioV && !vetadoV && !estado.muroDefensivoContraV && dominaV && p.dnbV >= umbralDnb && gV <= gL) {
         candidatos.push({
             clave: 'DNB_V',
             tipo: 'DNB',
@@ -2180,6 +2294,7 @@ function registrarJugadaOficialAnalisis(analisis, { origen = 'USUARIO' } = {}) {
             minuto: info.minuto,
             metadata: {
                 tipo: 'ANALISIS_VIVO_GLOBAL',
+                versionMotor: 'v2_puro',
                 origen,
                 mostradoAlUsuario: esUsuario,
                 origenUsuario: esUsuario ? origen : null,
@@ -2188,6 +2303,8 @@ function registrarJugadaOficialAnalisis(analisis, { origen = 'USUARIO' } = {}) {
                 lambdaBaseL: base?.lambdaBaseL ?? null,
                 lambdaBaseV: base?.lambdaBaseV ?? null,
                 telemetriaDisponible: info.telemetriaDisponible,
+                calidadDatos: info.calidadDatos || null,
+                eliminatoria: info.eliminatoria?.esVuelta || info.eliminatoria?.esAmistoso ? info.eliminatoria : null,
                 claveJugada: seleccion.jugada.clave || null,
                 cuotaMinima: seleccion.jugada.cuotaMinima ?? null,
                 evEstimado: seleccion.jugada.ev ?? null,
@@ -2243,6 +2360,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
         : null;
 
     const estado = calcularEstadoEnVivo({
+        ligaId: info.ligaId || null,
         minuto: info.minuto,
         esTiempoAnadido: info.esTiempoAnadido,
         golesLocal: info.local.goles,
@@ -2261,6 +2379,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
         tabla: info.tabla || null,
         alineaciones: info.alineaciones || null,
         contextoVivo: info.contextoVivo || null,
+        eliminatoria: info.eliminatoria || null,
         formaL,
         formaV
     });
@@ -3218,6 +3337,14 @@ function evaluarRiesgoYSugerencia(analisis) {
         puntosRiesgo += 1;
         factores.push('incidencia en portería (lesión o cambio de arquero)');
     }
+    if (info.eliminatoria?.ventajaGlobalDecidida) {
+        puntosRiesgo += 1;
+        factores.push(`eliminatoria vuelta ya inclinada (${info.eliminatoria.notaTexto || 'ventaja global amplia'})`);
+    }
+    if (info.eliminatoria?.esAmistoso && min >= 45) {
+        puntosRiesgo += 1;
+        factores.push('amistoso en 2do tiempo (rotaciones masivas)');
+    }
     if (seleccion?.operar && seleccion?.jugada) {
         const probSel = obtenerProbTesis(seleccion.jugada.clave, estado);
         if (Number.isFinite(probSel) && probSel >= 0.80) puntosRiesgo -= 1;
@@ -3291,6 +3418,11 @@ function resumirIncidenciasVivas(info) {
     if (info.alineaciones?.disponible) {
         if (info.alineaciones.rotacionFuerteL) partes.push(`rotación fuerte ${loc} (${info.alineaciones.cambiosL} cambios)`);
         if (info.alineaciones.rotacionFuerteV) partes.push(`rotación fuerte ${vis} (${info.alineaciones.cambiosV} cambios)`);
+    }
+    if (info.eliminatoria?.esVuelta) {
+        partes.push(info.eliminatoria.notaTexto ? `vuelta eliminatoria (${info.eliminatoria.notaTexto})` : 'partido de vuelta eliminatoria');
+    } else if (info.eliminatoria?.esAmistoso && (info.minuto || 0) >= 45) {
+        partes.push('amistoso 2T (rotación alta)');
     }
     return partes.join(' · ');
 }
@@ -3421,7 +3553,8 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
 
     const scoreOrden = r => {
         const margen = Math.abs((r.info.local?.goles || 0) - (r.info.visitante?.goles || 0));
-        return (r.seleccion?.scoreInterno || 0) - (margen >= 2 ? 0.25 : 0);
+        const bonoCalidad = r.info?.calidadDatos === 'ALTA' ? 0.03 : 0;
+        return (r.seleccion?.scoreInterno || 0) + bonoCalidad - (margen >= 2 ? 0.25 : 0);
     };
     const oportunidades = resultados
         .filter(r => r.seleccion?.operar && r.seleccion?.jugada && !omitidos.has(String(r.info?.partidoId)))
@@ -4028,6 +4161,7 @@ module.exports = {
     buscarPartidoEnVivoGlobal,
     obtenerFormaEquipoESPN,
     extraerContextoVivoESPN,
+    extraerContextoEliminatoriaESPN,
     resumirIncidenciasVivas,
     obtenerResumenEnVivoESPN,
     estimarFuerzaBase,

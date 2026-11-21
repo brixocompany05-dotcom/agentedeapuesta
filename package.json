@@ -16,7 +16,8 @@
     "odds": "node ia/test_odds.js",
     "prediccion": "node ia/mercados.js",
     "firebase:subir": "node ia/subir_firebase.js",
-    "turso:migrar": "node ia/migrar_a_turso.js"
+    "turso:migrar": "node ia/migrar_a_turso.js",
+    "calibrar:vivo": "node ia/calibrador_vivo.js"
   },
   "keywords": [
     "sports",
