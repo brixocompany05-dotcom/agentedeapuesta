@@ -156,6 +156,32 @@ function marcarJugadaMostradaAlUsuario(partidoId, origenUsuario = 'RADAR', dbOve
     }
 }
 
+/**
+ * Devuelve el Set de `partido_id` que ya tuvieron un pronóstico oficial
+ * entregado al usuario (en /radar, chat o /ticket) recientemente, para que
+ * `/radar` los omita en las siguientes tandas y busque partidos nuevos.
+ */
+function obtenerPartidosMostradosAlUsuario(dbOverride = null, horas = 36) {
+    const out = new Set();
+    try {
+        const db = dbOverride || bd();
+        if (!dbOverride) asegurarTablas();
+        const corteIso = new Date(Date.now() - Math.max(1, Number(horas) || 36) * 3600 * 1000).toISOString();
+        const rows = db.prepare(`
+            SELECT DISTINCT partido_id
+            FROM predicciones_ia
+            WHERE aprobado = 1
+              AND partido_id IS NOT NULL
+              AND metadata_json LIKE '%"mostradoAlUsuario":true%'
+              AND COALESCE(fecha_analisis, fecha) >= ?
+        `).all(corteIso);
+        for (const r of rows) {
+            if (r?.partido_id) out.add(String(r.partido_id));
+        }
+    } catch (e) {}
+    return out;
+}
+
 /** Guarda la predicción ANTES de conocer el resultado (combustible del aprendizaje). */
 function guardarPrediccion(reg) {
     asegurarTablas();
@@ -545,6 +571,7 @@ module.exports = {
     MAPA, divDe, ligaDe, asegurarTablas, bootstrapRatings,
     obtenerJugadaOficialPartido,
     marcarJugadaMostradaAlUsuario,
+    obtenerPartidosMostradosAlUsuario,
     guardarPrediccion, registrarResultadoReal, reestimarLiga,
     descubrirLecciones, obtenerCalibracionDinamica, registrarEvento, resumen
 };

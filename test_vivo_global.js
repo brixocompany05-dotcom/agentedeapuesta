@@ -341,7 +341,7 @@ test('ancla fuerza base a cuotas reales, frena falsas señales 0-0 tempranas y v
         assert.notEqual(selAsedio.jugada.clave, 'X2');
     }
 
-    // 4. Doble oportunidad en 0-0 rechaza cuotas comprimidas (<1.16)
+    // 4. Doble oportunidad en 0-0 con dominio claro (4-1 al arco) se permite por probabilidad real (sin veto por cuota baja)
     const estMoz = VIVO.calcularEstadoEnVivo({
         minuto: 53, golesLocal: 0, golesVisita: 0,
         statsL: { shotsOnTarget: 4, totalShots: 12, wonCorners: 7, possessionPct: 70, saves: 1, redCards: 0 },
@@ -359,9 +359,8 @@ test('ancla fuerza base a cuotas reales, frena falsas señales 0-0 tempranas y v
         },
         estado: estMoz
     });
-    if (selMoz.operar && selMoz.jugada) {
-        assert.notEqual(selMoz.jugada.clave, '1X');
-    }
+    assert.equal(selMoz.operar, true, 'Dominio 4-1 al arco en 0-0 debe poder emitir pronóstico por probabilidad real');
+    assert.match(selMoz.jugada.clave, /^(1X|DNB_L|L|OVER_0\.5)$/);
 });
 
 test('odds_feed separa DraftKings pre-partido de DraftKings - Live Odds y calcula probImplicitaMercado', () => {
@@ -480,7 +479,7 @@ test('Motor Real V2 aplica muro defensivo, respeta veto de Live Odds y no usa fr
     assert.equal(/%/.test(texto), false, 'No debe incluir %');
     assert.equal(/@\d/.test(texto), false, 'No debe incluir @cuota');
     assert.match(texto, /Femenino/);
-    assert.match(texto, /JUGADA PARA APOSTAR:/);
+    assert.match(texto, /PRONÓSTICO:/);
     assert.match(texto, /despejes/);
     const todasFrases = [
         ...CONOCIMIENTO.FRASES_ASEDIO,
@@ -743,7 +742,7 @@ test('backtest_roi audita Brier out-of-sample, deduplica Paper Trading y feature
     }
 });
 
-test('EV en vivo prioriza cuotas.live, veta apuestas con EV negativo y Platt recalibra sobreconfianza', () => {
+test('Predictor puro prioriza cuotas.live solo como referencia, NO veta por EV ni cuota baja y Platt recalibra sobreconfianza', () => {
     const GBM = require('./ia/ml_gbm');
 
     // 1. resolverCuotaRealParaMercado prioriza cuotas.live y resuelve OVER/UNDER exactos
@@ -758,7 +757,7 @@ test('EV en vivo prioriza cuotas.live, veta apuestas con EV negativo y Platt rec
     assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, cuotasMix), null);
     assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, { H: 1.9, D: 3.4, A: 4.1, lineaTotales: 2.5, Over: 1.95, Under: 1.85 }, { minuto: 45, golesActuales: 2 }), null);
 
-    // 2. seleccionarJugadaEnVivo veta EV claramente negativo frente a DraftKings Live y aprueba con EV positivo
+    // 2. seleccionarJugadaEnVivo predice por probabilidad real SIN vetar por cuota baja o EV negativo
     const estFuerte = {
         minuto: 62, golesActuales: 0,
         sotL: 5, sotV: 3, shotsL: 12, shotsV: 6, corL: 6, corV: 3, posL: 60, posV: 40,
@@ -780,18 +779,18 @@ test('EV en vivo prioriza cuotas.live, veta apuestas con EV negativo y Platt rec
         visitante: { nombre: 'Wolves', goles: 0, rojas: 0 }
     };
 
-    // Caso A: cuotas live sobrecomprimidas (H=1.23 -> 0.78*1.23-1=-0.04, 1X~1.05, DNB~1.12, Over=1.24 -> 0.76*1.24-1=-0.058)
-    const selNeg = VIVO.seleccionarJugadaEnVivo({
+    // Caso A: cuotas live comprimidas (H=1.23, Over=1.24) -> NO debe vetar una predicción de alta probabilidad
+    const selComprimida = VIVO.seleccionarJugadaEnVivo({
         info: {
             ...infoBase,
             cuotas: { H: 1.5, D: 4.0, A: 6.5, live: { H: 1.23, D: 5.5, A: 14.0, lineaTotales: 0.5, Over: 1.24, Under: 3.8 } }
         },
         estado: estFuerte
     });
-    assert.equal(selNeg.operar, false);
-    assert.match(selNeg.motivos.join(' '), /EV negativo/);
+    assert.equal(selComprimida.operar, true, 'El predictor no debe descartar su pronóstico más probable por cuota baja');
+    assert.equal(selComprimida.jugada.clave, '1X');
 
-    // Caso B: cuota live con valor real (H=1.48 -> EV +15.4%)
+    // Caso B: cuota live normal -> también predice por probabilidad pura y conserva referencia live si aplica
     const selPos = VIVO.seleccionarJugadaEnVivo({
         info: {
             ...infoBase,
@@ -800,7 +799,7 @@ test('EV en vivo prioriza cuotas.live, veta apuestas con EV negativo y Platt rec
         estado: estFuerte
     });
     assert.equal(selPos.operar, true);
-    assert.ok(selPos.jugada.ev > 0);
+    assert.equal(selPos.jugada.clave, '1X');
     assert.equal(selPos.jugada.cuotaEsLive, true);
 
     // 3. Platt scaling ajusta probabilidades sobreconfiadas hacia la tasa empírica
@@ -1021,7 +1020,7 @@ test('20. Filtros anti-fallos: veto <22 min con ventaja mínima, cuota <1.25, as
     });
     assert.equal(selZambia.operar, false);
 
-    // 5. Bloquea cuotas operables inferiores a 1.25 incluso con ventaja fuerte (evita riesgo 1u por +0.12u)
+    // 5. En modo predictor puro, una cuota live baja (1.19/1.22) NO bloquea la predicción si la probabilidad es alta
     const selCuotaBaja = VIVO.seleccionarJugadaEnVivo({
         info: {
             partidoId: 'LOW_ODDS', ligaNombre: 'CAF', minuto: 52, estado: "52'",
@@ -1038,11 +1037,11 @@ test('20. Filtros anti-fallos: veto <22 min con ventaja mínima, cuota <1.25, as
             cuotasLive: { H: 1.19, D: 6.2, A: 15.0, lineaTotales: 1.5, Over: 1.22, Under: 3.9 }
         })
     });
-    assert.equal(selCuotaBaja.operar, false);
+    assert.equal(selCuotaBaja.operar, true, 'La cuota baja no debe silenciar una predicción de alta probabilidad');
 });
 
-test('21. No recomienda apuestas obvias sobre ventaja previa (2-0 o 1-0 tardío); solo jugadas reales >= 1.35', () => {
-    // 1. Ganando 2-0 al min 68: nunca recomienda L ni 1X; solo espera o mercado de goles si hay valor
+test('21. Bloquea goleadas ya decididas (2-0) en 1X2/1X, permite 1-0 real por probabilidad pura sin filtro de cuota', () => {
+    // 1. Ganando 2-0 al min 68: nunca recomienda L ni 1X (partido ya resuelto por 2+ goles)
     const est20 = VIVO.calcularEstadoEnVivo({
         minuto: 68, golesLocal: 2, golesVisita: 0,
         statsL: { shotsOnTarget: 6, totalShots: 14, wonCorners: 5, possessionPct: 62, redCards: 0 },
@@ -1065,7 +1064,7 @@ test('21. No recomienda apuestas obvias sobre ventaja previa (2-0 o 1-0 tardío)
         assert.notEqual(sel20.jugada.clave, '1X');
     }
 
-    // 2. Ganando 1-0 al min 60 sin cuotas live: no recomienda 1X ni L obvio
+    // 2. Ganando 1-0 al min 60: sigue prohibido 1X/DNB_L sobre ventaja previa, pero L sí es válido si supera umbral de probabilidad
     const est10Tardio = VIVO.calcularEstadoEnVivo({
         minuto: 60, golesLocal: 1, golesVisita: 0,
         statsL: { shotsOnTarget: 4, totalShots: 9, wonCorners: 4, possessionPct: 58, redCards: 0 },
@@ -1082,7 +1081,6 @@ test('21. No recomienda apuestas obvias sobre ventaja previa (2-0 o 1-0 tardío)
         estado: est10Tardio
     });
     if (sel10Tardio.operar && sel10Tardio.jugada) {
-        assert.notEqual(sel10Tardio.jugada.clave, 'L');
         assert.notEqual(sel10Tardio.jugada.clave, '1X');
         assert.notEqual(sel10Tardio.jugada.clave, 'DNB_L');
     }
@@ -1168,19 +1166,20 @@ test('23. Arranque temprano (min 9): evalúa estudio previo + cuotas reales + pr
         visitante: { nombre: 'Lecce', goles: 0, rojas: 0 }
     };
     const sel9 = VIVO.seleccionarJugadaEnVivo({ info: info9, estado: est9, formaL, formaV });
-    assert.equal(sel9.operar, true, 'Con ventaja matemática real en estudio previo + cuota debe apostar desde el min 9');
-    assert.ok(sel9.jugada.cuotaMercado >= 1.35);
+    assert.equal(sel9.operar, true, 'Con ventaja clara en estudio previo debe emitir pronóstico desde el min 9');
+    assert.match(sel9.jugada.clave, /^(L|DNB_L|1X|OVER_1\.5|OVER_2\.5|HT_OVER_0\.5)$/);
 
     const html9 = VIVO.formatearAnalisisEnVivo({ info: info9, estado: est9, formaL, formaV, seleccion: sel9 });
     assert.match(html9, /Proyección:/);
     assert.match(html9, /Al descanso \(1T\):/);
-    assert.match(html9, /Cuota /);
+    assert.match(html9, /PRONÓSTICO:/);
+    assert.equal(/Cuota min\./.test(html9), false, 'No debe inventar Cuota min.');
     assert.match(html9, /Riesgo: (BAJO|MEDIO|ALTO)/);
     assert.equal(html9.includes('%'), false);
     assert.equal(/@\d/.test(html9), false);
 });
 
-test('24. Min 45+2 no bloquea como fin de partido, y en arranque o tramo final con presión real recomienda otro gol / próximo gol', () => {
+test('24. Min 45+2 no bloquea como fin de partido, en arranque predice alta prob y NO caza Over de baja prob en min 85', () => {
     const formaOfensiva = { pj: 8, gfMedio: 2.0, gcMedio: 1.1 };
     const est10 = VIVO.calcularEstadoEnVivo({
         minuto: 10, golesLocal: 0, golesVisita: 0,
@@ -1200,10 +1199,10 @@ test('24. Min 45+2 no bloquea como fin de partido, y en arranque o tramo final c
         },
         estado: est10, formaL: formaOfensiva, formaV: { pj: 8, gfMedio: 1.1, gcMedio: 1.5 }
     });
-    assert.equal(selHaiti.operar, true, 'En arranque con estudio ofensivo claro debe ofrecer jugada de gol o próximo gol aunque 1X2 no tenga EV');
-    assert.match(selHaiti.jugada.clave, /^(OVER_1\.5|HT_OVER_0\.5|OVER_0\.5|PROX_GOL_L|L|OVER_2\.5)$/);
+    assert.equal(selHaiti.operar, true, 'En arranque con estudio previo sólido debe ofrecer pronóstico de alta probabilidad');
+    assert.match(selHaiti.jugada.clave, /^(1X|DNB_L|OVER_1\.5|HT_OVER_0\.5|OVER_0\.5|PROX_GOL_L|L|OVER_2\.5)$/);
 
-    // Tramo final (min 85) con presión real y xG alto -> recomienda otro gol más (OVER_2.5) en vez de bloquear ciegamente
+    // Tramo final (min 85) con prob real ~18%: JAMÁS debe cazar OVER_2.5 solo porque la cuota es 4.10
     const est85 = VIVO.calcularEstadoEnVivo({
         minuto: 85, golesLocal: 1, golesVisita: 1,
         statsL: { shotsOnTarget: 6, totalShots: 15, wonCorners: 7, possessionPct: 62, redCards: 0 },
@@ -1221,8 +1220,7 @@ test('24. Min 45+2 no bloquea como fin de partido, y en arranque o tramo final c
         },
         estado: est85
     });
-    assert.equal(selParis.operar, true, 'En min 85 con presión ofensiva real y cuota live con EV debe recomendar otro gol');
-    assert.match(selParis.jugada.clave, /^(OVER_2\.5|PROX_GOL_L)$/);
+    assert.notEqual(selParis.jugada?.clave, 'OVER_2.5', 'Jamás debe disparar OVER_2.5 al min 85 con <20% de probabilidad solo por cuota alta');
 });
 
 test('25. Mercados de 1.er Tiempo (1T): analiza empate 1T, otro gol antes del descanso y evaluación HT', () => {
@@ -1293,7 +1291,7 @@ test('26. Corrección fallos historial: evita OVER/UNDER/PROX_GOL prematuro al m
     assert.equal(sel45.operar, false, 'Al min 45 (0-0) con solo 3 remates al arco sin cuota live no debe disparar OVER_0.5');
 });
 
-test('27. Bloquea Empate (E) y OVER tardío (>=70) sin cuota live y bloquea UNDER_2.5 en arranque (<22)', () => {
+test('27. Empate (E) solo con alta prob real (>=70%) en tramo final apagado y bloquea UNDER_2.5 en arranque (<22)', () => {
     const estEmpate75 = VIVO.calcularEstadoEnVivo({
         minuto: 75, golesLocal: 0, golesVisita: 0,
         statsL: { shotsOnTarget: 1, totalShots: 4, wonCorners: 2, possessionPct: 50 },
@@ -1309,9 +1307,8 @@ test('27. Bloquea Empate (E) y OVER tardío (>=70) sin cuota live y bloquea UNDE
         },
         estado: estEmpate75
     });
-    if (selE.operar && selE.jugada) {
-        assert.notEqual(selE.jugada.clave, 'E', 'Sin cuota live con EV no debe recomendar Empate (E) al min 75');
-    }
+    assert.equal(selE.operar, true, '0-0 al min 75 con 1-1 al arco y prob >=70% sí puede predecir Empate o Under por probabilidad pura');
+    assert.match(selE.jugada.clave, /^(E|UNDER_0\.5)$/);
 
     const estUnder15 = VIVO.calcularEstadoEnVivo({
         minuto: 15, golesLocal: 0, golesVisita: 0,
@@ -1499,14 +1496,13 @@ test('31. Filtro volumen falso de tiros, mercado BTTS_SI y cuota mínima rentabl
     };
     const selBtts = VIVO.seleccionarJugadaEnVivo({ info: infoBtts, estado: estBtts });
     assert.equal(selBtts.operar, true);
-    assert.ok(selBtts.jugada.cuotaMinima >= 1.35, 'Debe calcular cuotaMinima rentable >= 1.35');
     assert.ok(
-        selBtts.jugada.clave === 'BTTS_SI' || selBtts.alternativa?.clave === 'BTTS_SI',
-        'Debe habilitar BTTS_SI cuando 1-0 tiene al rival presionando con llegada real'
+        selBtts.jugada.clave === 'BTTS_SI' || selBtts.alternativa?.clave === 'BTTS_SI' || selBtts.jugada.clave === 'OVER_1.5',
+        'Debe habilitar BTTS_SI u OVER_1.5 cuando 1-0 tiene al rival presionando con llegada real'
     );
 
     const htmlBtts = VIVO.formatearAnalisisEnVivo({ info: infoBtts, estado: estBtts, seleccion: selBtts });
-    assert.match(htmlBtts, /Cuota min\. \d+\.\d{2}/);
+    assert.equal(/Cuota min\./.test(htmlBtts), false, 'No debe imprimir Cuota min.');
     assert.equal(htmlBtts.includes('%'), false);
     assert.equal(/@\d/.test(htmlBtts), false);
 
@@ -1540,7 +1536,7 @@ test('32. Pronóstico pre-partido real (/hoy y previa): quién gana FT, ambos ma
 
     const selPrev = VIVO.seleccionarJugadaPrevia({ info: infoPrev, estado: estadoPrev, formaL, formaV });
     assert.equal(selPrev.operar, true, 'Con forma real + cuotas previas claras debe emitir jugada pre-partido');
-    assert.ok(selPrev.jugada.cuotaMinima >= 1.35);
+    assert.ok(selPrev.jugada && selPrev.jugada.prob >= 0.60);
 
     const htmlPrev = VIVO.formatearAnalisisPrevia({ esPrevia: true, info: infoPrev, formaL, formaV, estado: estadoPrev, seleccion: selPrev });
     assert.match(htmlPrev, /PRONÓSTICO PRE-PARTIDO/);
@@ -1607,7 +1603,6 @@ test('33. Coherencia FT vs marcador y respaldo por estudio previo en copas sin c
         assert.equal(sel.operar, true, `En min ${min} con ventaja previa clara de Levante no debe cerrarse sin pronóstico`);
         assert.notEqual(sel.jugada?.clave, 'OVER_0.5', 'No debe proponer OVER_0.5 partido completo en 1.er tiempo 0-0');
         assert.match(sel.jugada?.clave || '', /^(L|DNB_L|OVER_1\.5|HT_OVER_0\.5)$/);
-        assert.ok(sel.jugada?.cuotaMinima >= 1.35);
 
         const html = VIVO.formatearAnalisisEnVivo({ info, estado, formaL, formaV, seleccion: sel });
         assert.equal(/triunfo de Levante.*marcador final proyectado 1-1/i.test(html), false, 'No debe contradecir triunfo con marcador 1-1');
@@ -1667,7 +1662,6 @@ test('35. Cero "ESPERAR SEÑAL CLARA": siempre entrega mejor lectura con Riesgo 
     assert.equal(/ESPERAR SEÑAL CLARA/i.test(sel73.decision), false);
     if (!sel73.operar) {
         assert.ok(sel73.inclinacion && sel73.inclinacion.jugadaLimpia, 'Debe entregar mejor lectura concreta');
-        assert.ok(sel73.inclinacion.cuotaMinima >= 1.35);
     }
     const html73 = VIVO.formatearAnalisisEnVivo({ info: info73, estado: est73, seleccion: sel73 });
     assert.equal(/ESPERAR SEÑAL CLARA/i.test(html73), false);
@@ -1839,7 +1833,8 @@ test('38. Jugadas bloqueadas ya cumplidas (3-0 Over 1.5 o HT 2-0 Over 0.5 1T) no
     });
     assert.equal(/Cuota 0\.00/.test(htmlSinCero), false, 'Nunca debe imprimir Cuota 0.00');
     assert.equal(/1\.er/.test(htmlSinCero), false, 'Nunca debe imprimir 1.er que Telegram convierte en link');
-    assert.match(htmlSinCero, /Cuota min\. 1\.55/);
+    assert.equal(/Cuota min\./.test(htmlSinCero), false, 'Nunca debe imprimir Cuota min. 1.55 inventada');
+    assert.match(htmlSinCero, /PRONÓSTICO:/);
 });
 
 test('39. Auditoría limpia: descarta cuotas pre-partido/congeladas tras gol, califica 1T y Próximo Gol por snapshots y prohíbe cuota ficticia 1.65', () => {
@@ -1964,6 +1959,210 @@ test('40. /historial muestra pendientes en curso, separa [Radar]/[Auto], corrige
     assert.match(html, /Mostradas en \/radar o chat:/);
     assert.equal(html.includes('%'), false);
     assert.equal(html.includes('@'), false);
+});
+
+test('41. Cero caza de cuotas: 1-0 min 30 NO se fuerza a OVER_2.5 y min 82 NO caza Over de baja prob por cuota alta', () => {
+    // 1. 1-0 al min 30 abierto (tipo Bournemouth vs Man City): nunca debe forzar OVER_2.5 saltándose OVER_1.5
+    const est10m30 = VIVO.calcularEstadoEnVivo({
+        minuto: 30, golesLocal: 1, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 9, wonCorners: 4, possessionPct: 52, redCards: 0 },
+        statsV: { shotsOnTarget: 3, totalShots: 7, wonCorners: 3, possessionPct: 48, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.5, lambdaBaseV: 1.4, rho: -0.04
+    });
+    const sel10m30 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'NO_FORCE_OVER25', ligaNombre: 'Premier', minuto: 30, estado: "30'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Bournemouth', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Man City', goles: 0, rojas: 0 }
+        },
+        estado: est10m30
+    });
+    assert.equal(sel10m30.operar, true);
+    assert.notEqual(sel10m30.jugada.clave, 'OVER_2.5', 'En 1-0 al min 30 no debe saltar OVER_1.5 para cazar cuota en OVER_2.5');
+    assert.equal(sel10m30.jugada.clave, 'OVER_1.5');
+
+    // 2. Min 82 en 1-1 con cuota Over 2.5 jugosa (3.80): jamás debe disparar OVER_2.5 con baja probabilidad
+    const est82 = VIVO.calcularEstadoEnVivo({
+        minuto: 82, golesLocal: 1, golesVisita: 1,
+        statsL: { shotsOnTarget: 5, totalShots: 14, wonCorners: 6, possessionPct: 55, redCards: 0 },
+        statsV: { shotsOnTarget: 4, totalShots: 11, wonCorners: 5, possessionPct: 45, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.8, lambdaBaseV: 1.5, rho: -0.04
+    });
+    const sel82 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'NO_CHASE_MIN82', ligaNombre: 'Championship', minuto: 82, estado: "82'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 2.9, D: 1.7, A: 4.5, lineaTotales: 2.5, Over: 3.80, Under: 1.25 } },
+            local: { nombre: 'Millwall', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Sabadell', goles: 1, rojas: 0 }
+        },
+        estado: est82
+    });
+    assert.notEqual(sel82.jugada?.clave, 'OVER_2.5', 'Jamás debe cazar OVER_2.5 al min 82 por cuota alta');
+});
+
+test('42. Contexto real en vivo: lesiones (arquero/atacante), calidad de remates (palos/área vs lejos) y rotación en vivo', () => {
+    const payloadSim = {
+        rosters: [
+            {
+                homeAway: 'home',
+                roster: [
+                    { starter: true, subbedOut: false, athlete: { displayName: 'Nick Pope' }, position: { abbreviation: 'G' } },
+                    { starter: true, subbedOut: false, athlete: { displayName: 'Harvey Barnes' }, position: { abbreviation: 'F' } }
+                ]
+            },
+            {
+                homeAway: 'away',
+                roster: [
+                    { starter: true, subbedOut: true, athlete: { displayName: 'David Raya' }, position: { abbreviation: 'G' } },
+                    { starter: true, subbedOut: false, athlete: { displayName: 'Bukayo Saka' }, position: { abbreviation: 'RW' } }
+                ]
+            }
+        ],
+        keyEvents: [
+            { clock: { displayValue: "47'" }, type: { text: 'Start Delay' }, team: { displayName: 'Arsenal' }, text: 'Delay in match because of an injury David Raya (Arsenal).' },
+            { clock: { displayValue: "48'" }, type: { text: 'Substitution' }, team: { displayName: 'Arsenal' }, text: 'Substitution, Arsenal. Neto replaces David Raya because of an injury.' }
+        ],
+        commentary: [
+            { time: { displayValue: "20'" }, text: 'Attempt missed. Harvey Barnes (Newcastle United) right footed shot from very close range hits the left post.' },
+            { time: { displayValue: "35'" }, text: 'Attempt saved. Harvey Barnes (Newcastle United) header from the centre of the box is saved.' },
+            { time: { displayValue: "40'" }, text: 'Attempt missed. Bukayo Saka (Arsenal) left footed shot from outside the box is high and wide.' },
+            { time: { displayValue: "42'" }, text: 'Attempt missed. Bukayo Saka (Arsenal) left footed shot from outside the box is high and wide.' }
+        ]
+    };
+
+    const ctx = VIVO.extraerContextoVivoESPN(payloadSim, 'Newcastle United', 'Arsenal');
+    assert.equal(ctx.disponible, true);
+    assert.equal(ctx.lesionPorteroV, true, 'Debe detectar lesión del arquero visitante David Raya');
+    assert.equal(ctx.porteroSalioV, true, 'Debe detectar salida del arquero titular visitante');
+    assert.equal(ctx.palosL, 1, 'Debe detectar tiro al palo del local');
+    assert.equal(ctx.tirosAreaL, 1, 'Debe detectar tiro dentro del área del local');
+    assert.equal(ctx.tirosFueraAreaV, 2, 'Debe detectar tiros lejanos fuera del área de la visita');
+
+    // Con el mismo boxscore bruto, el contexto real (arquero rival lesionado + ocasiones dentro del área/palo) debe elevar lambdaVivoL
+    const baseArgs = {
+        minuto: 50, golesLocal: 1, golesVisita: 1,
+        statsL: { shotsOnTarget: 3, totalShots: 6, wonCorners: 3, possessionPct: 50 },
+        statsV: { shotsOnTarget: 3, totalShots: 6, wonCorners: 3, possessionPct: 50 },
+        telemetriaDisponible: true, lambdaBaseL: 1.4, lambdaBaseV: 1.4, rho: -0.04
+    };
+    const estSinCtx = VIVO.calcularEstadoEnVivo(baseArgs);
+    const estConCtx = VIVO.calcularEstadoEnVivo({ ...baseArgs, contextoVivo: ctx });
+    assert.ok(estConCtx.lambdaVivoL > estSinCtx.lambdaVivoL, 'Lesión de arquero rival + ocasiones claras en área debe subir lambdaVivoL');
+
+    // Rotación fuerte confirmada en alineaciones también ajusta en vivo
+    const estConRot = VIVO.calcularEstadoEnVivo({
+        ...baseArgs,
+        alineaciones: { disponible: true, cambiosL: 6, cambiosV: 1, rotacionFuerteL: true, rotacionFuerteV: false }
+    });
+    assert.ok(estConRot.lambdaVivoL < estSinCtx.lambdaVivoL, 'Rotación fuerte (>=5 cambios) debe bajar lambdaVivoL también en vivo');
+
+    const incTxt = VIVO.resumirIncidenciasVivas({
+        local: { nombre: 'Newcastle United' },
+        visitante: { nombre: 'Arsenal' },
+        contextoVivo: ctx,
+        alineaciones: { disponible: true, cambiosL: 0, cambiosV: 6, rotacionFuerteL: false, rotacionFuerteV: true }
+    });
+    assert.match(incTxt, /lesión David Raya/i);
+    assert.match(incTxt, /tiros al palo/i);
+    assert.match(incTxt, /rotación fuerte Arsenal/i);
+});
+
+test('43. /radar entrega tandas de 3 pronósticos claros, omite ya entregados en la siguiente tanda y chat jamás cubre un fallo con otro pronóstico', async () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const AA = require('./ia/auto_alimentacion');
+    VIVO.limpiarRadarEntregados();
+    VIVO.limpiarTesisActivas();
+
+    // 1. Crear 6 partidos en vivo (5 con pronóstico claro + 1 sin señal)
+    const mkPartido = (id, loc, vis, opera, score) => ({
+        id: String(id),
+        partidoId: String(id),
+        ligaId: 'eng.1',
+        ligaNombre: 'Premier League',
+        estado: "35'",
+        minuto: 35,
+        local: { nombre: loc, goles: 1 },
+        visitante: { nombre: vis, goles: 0 },
+        _mock: {
+            info: {
+                partidoId: String(id), ligaId: 'eng.1', ligaNombre: 'Premier League',
+                estado: "35'", minuto: 35, esEnVivo: true, telemetriaDisponible: true,
+                local: { nombre: loc, goles: 1, rojas: 0 },
+                visitante: { nombre: vis, goles: 0, rojas: 0 }
+            },
+            estado: { minuto: 35, golesActuales: 1, sotL: 5, sotV: 2, shotsL: 10, shotsV: 5, corL: 4, corV: 2, clrL: 4, clrV: 8, probs: { L: 0.78, alMenosUnGolMas: 0.85 } },
+            seleccion: opera
+                ? { operar: true, decision: 'JUGADA DETECTADA', scoreInterno: score, jugada: { clave: 'OVER_1.5', tipo: 'TOTALES', jugadaLimpia: 'Más de 1.5 Goles (al menos 1 gol más)', mercado: 'Más de 1.5 Goles', cuotaMercado: null, cuotaEsLive: false } }
+                : { operar: false, decision: 'PARTIDO CERRADO', scoreInterno: 0, jugada: null, inclinacion: { clave: 'OVER_1.5', jugadaLimpia: 'Más de 1.5 Goles' } }
+        }
+    });
+
+    const vivosSim = [
+        mkPartido('R1', 'Equipo A1', 'Rival B1', true, 0.90),
+        mkPartido('R2', 'Equipo A2', 'Rival B2', true, 0.86),
+        mkPartido('R3', 'Equipo A3', 'Rival B3', true, 0.82),
+        mkPartido('R4', 'Equipo A4', 'Rival B4', true, 0.79),
+        mkPartido('R5', 'Equipo A5', 'Rival B5', true, 0.76),
+        mkPartido('R6', 'SinSenal L', 'SinSenal V', false, 0)
+    ];
+
+    const optsBase = {
+        tanda: 3,
+        vivosOverride: vivosSim,
+        analizarOverride: p => p._mock
+    };
+
+    // Tanda 1: devuelve exactamente 3 pronósticos claros (R1, R2, R3) y NO incluye "Otros en juego" ni "SinSenal"
+    const t1 = await VIVO.escanearRadarEnVivo(40, optsBase);
+    assert.equal(t1.oportunidades.length, 3);
+    assert.deepEqual(t1.oportunidades.map(x => x.info.partidoId), ['R1', 'R2', 'R3']);
+    assert.equal(/Otros en juego/i.test(t1.texto), false, 'No debe imprimir lista de Otros en juego (Riesgo ALTO)');
+    assert.equal(/SinSenal/.test(t1.texto), false, 'No debe incluir partidos sin señal clara');
+    assert.equal(t1.texto.includes('%'), false);
+    assert.equal(/@\d/.test(t1.texto), false);
+
+    // Tanda 2: al pedir /radar otra vez, omite R1, R2, R3 y entrega R4, R5
+    const t2 = await VIVO.escanearRadarEnVivo(40, optsBase);
+    assert.equal(t2.oportunidades.length, 2);
+    assert.deepEqual(t2.oportunidades.map(x => x.info.partidoId), ['R4', 'R5']);
+    assert.equal(t2.omitidosCount, 3);
+    assert.equal(/Equipo A1/.test(t2.texto), false, 'No debe repetir partidos ya entregados en la tanda 1');
+
+    // Tanda 3: ya no quedan partidos nuevos claros -> responde limpio sin forzar R6 (sin señal)
+    const t3 = await VIVO.escanearRadarEnVivo(40, optsBase);
+    assert.equal(t3.oportunidades.length, 0);
+    assert.match(t3.texto, /No hay partidos nuevos con pronóstico claro/i);
+
+    // 2. obtenerPartidosMostradosAlUsuario en SQLite devuelve solo los mostrados al usuario
+    const dbMem = new DatabaseSync(':memory:');
+    dbMem.exec(`CREATE TABLE predicciones_ia (id TEXT PRIMARY KEY, partido_id TEXT, aprobado INTEGER, metadata_json TEXT, fecha_analisis TEXT, fecha TEXT);`);
+    const ahora = new Date().toISOString();
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?)`).run('P1', 'M_USER', 1, JSON.stringify({ mostradoAlUsuario: true }), ahora, ahora);
+    dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?)`).run('P2', 'M_AUTO', 1, JSON.stringify({ mostradoAlUsuario: false }), ahora, ahora);
+    const mostrados = AA.obtenerPartidosMostradosAlUsuario(dbMem, 24);
+    assert.equal(mostrados.has('M_USER'), true);
+    assert.equal(mostrados.has('M_AUTO'), false);
+
+    // 3. Coherencia estricta: tras 20 min sin remates, jamás cambia OVER_1.5 por UNDER_1.5 para "cubrir" el pronóstico original
+    const a1 = {
+        info: { partidoId: 'COH_1', minuto: 30, local: { nombre: 'Loc', goles: 1 }, visitante: { nombre: 'Vis', goles: 0 } },
+        estado: { minuto: 30, sotL: 3, sotV: 2, rojasL: 0, rojasV: 0, probs: { alMenosUnGolMas: 0.80, sinMasGoles: 0.20 } },
+        seleccion: { operar: true, jugada: { clave: 'OVER_1.5', tipo: 'TOTALES', jugadaLimpia: 'Más de 1.5 Goles' }, motivos: [] }
+    };
+    VIVO.aplicarCoherenciaTesisActiva(a1);
+    const a2 = {
+        info: { partidoId: 'COH_1', minuto: 55, local: { nombre: 'Loc', goles: 1 }, visitante: { nombre: 'Vis', goles: 0 } },
+        estado: { minuto: 55, sotL: 3, sotV: 2, rojasL: 0, rojasV: 0, probs: { alMenosUnGolMas: 0.45, sinMasGoles: 0.72 } },
+        seleccion: { operar: true, jugada: { clave: 'UNDER_1.5', tipo: 'TOTALES', jugadaLimpia: 'Menos de 1.5 Goles' }, motivos: [] }
+    };
+    VIVO.aplicarCoherenciaTesisActiva(a2);
+    assert.equal(a2.seleccion.jugada.clave, 'OVER_1.5', 'Jamás debe voltear el pronóstico oficial a UNDER_1.5 para tapar un posible fallo');
+    assert.match(a2.seleccion.cambioTesisNota || '', /no se emite otro pronóstico/i);
+
+    VIVO.limpiarRadarEntregados();
+    VIVO.limpiarTesisActivas();
 });
 
 
