@@ -161,8 +161,8 @@ function extraerMuestrasCalibracion(dbOverride = null) {
 
         const fgL = Number(mf[1]);
         const fgV = Number(mf[2]);
-        const gL = Number(meta.marcador.local || 0);
-        const gV = Number(meta.marcador.visita || 0);
+        const gL = Number(meta.marcador.local ?? 0);
+        const gV = Number(meta.marcador.visitante ?? meta.marcador.visita ?? 0);
         const golesRestReal = Math.max(0, (fgL + fgV) - (gL + gV));
 
         vistos.add(pid);

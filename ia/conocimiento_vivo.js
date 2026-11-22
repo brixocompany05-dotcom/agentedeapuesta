@@ -137,11 +137,13 @@ function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, gL_HT = null
 
     // 1. Próximo gol
     if (c.startsWith('PROX_GOL') || m.includes('próximo gol') || m.includes('proximo gol')) {
-        if (!golesAlMomento || !Number.isFinite(Number(golesAlMomento.local)) || !Number.isFinite(Number(golesAlMomento.visita))) {
+        const baseL = Number(golesAlMomento?.local);
+        const baseV = Number(golesAlMomento?.visita ?? golesAlMomento?.visitante);
+        if (!golesAlMomento || !Number.isFinite(baseL) || !Number.isFinite(baseV)) {
             return 'PUSH';
         }
-        const dL = gl - Number(golesAlMomento.local);
-        const dV = gv - Number(golesAlMomento.visita);
+        const dL = gl - baseL;
+        const dV = gv - baseV;
         if (dL <= 0 && dV <= 0) return 'PERDIDA';
         const pideL = c === 'PROX_GOL_L' || (nLoc && m.includes(nLoc));
         const pideV = c === 'PROX_GOL_V' || (nVis && m.includes(nVis));

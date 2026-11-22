@@ -411,10 +411,11 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null, opciones = {})
 
         const rows = db.prepare(`
             SELECT partido_id, ${selLiga}, fecha, fecha_analisis, minuto,
-                   local, visitante, mercado, cuota, ${selCuotasJson}, aprobado, acierto,
+                   local, visitante, mercado, cuota, ${selCuotasJson}, aprobado, y_real, acierto,
                    ${selPL}, ${selPE}, ${selPV}, ${selMarc}, ${selMeta}
             FROM predicciones_ia
-            WHERE y_real IS NOT NULL AND acierto IN (0, 1)${filtroFechaSQL}
+            WHERE y_real IS NOT NULL
+              AND (acierto IN (0, 1) OR (aprobado = 1 AND acierto IS NULL AND mercado IS NOT NULL AND mercado <> ''))${filtroFechaSQL}
             ORDER BY COALESCE(fecha_analisis, fecha) ASC, COALESCE(minuto, 0) ASC
         `).all(...paramsFecha);
 
@@ -449,13 +450,14 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null, opciones = {})
             const esObsoleta = Boolean(CON?.esCuotaPrePartidoObsoleta && CON.esCuotaPrePartidoObsoleta(r, meta, db));
             const tieneCuota = Number.isFinite(cuotaNum) && cuotaNum > 1.01 && cuotaNum <= 15 && !esObsoleta;
             const operada = Number(r.aprobado) === 1 && Boolean(r.mercado);
-            const gano = Number(r.acierto) === 1;
+            const esNula = operada && (r.acierto === null || r.acierto === undefined) && (r.y_real !== null && r.y_real !== undefined);
+            const gano = !esNula && Number(r.acierto) === 1;
             const gMomL = Number(meta.golesAlMomento?.local ?? meta.marcador?.local);
-            const gMomV = Number(meta.golesAlMomento?.visita ?? meta.marcador?.visitante);
+            const gMomV = Number(meta.golesAlMomento?.visitante ?? meta.golesAlMomento?.visita ?? meta.marcador?.visitante ?? meta.marcador?.visita);
             const clJ = String(meta.claveJugada || '');
             const conVentajaPrevia = operada && Number.isFinite(gMomL) && Number.isFinite(gMomV) && (
-                ((clJ === 'L' || clJ === '1X') && gMomL > gMomV) ||
-                ((clJ === 'V' || clJ === 'X2') && gMomV > gMomL)
+                ((clJ === 'L' || clJ === '1X' || clJ === 'DNB_L') && gMomL > gMomV) ||
+                ((clJ === 'V' || clJ === 'X2' || clJ === 'DNB_V') && gMomV > gMomL)
             );
 
             const mercadoOriginal = operada ? String(r.mercado) : null;
@@ -475,8 +477,9 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null, opciones = {})
                 origen: origenTag,
                 conVentajaPrevia,
                 cuota: tieneCuota ? Number(cuotaNum.toFixed(2)) : null,
+                esNula,
                 gano,
-                netUnidades: (operada && tieneCuota) ? Number((gano ? (cuotaNum - 1) : -1).toFixed(2)) : null,
+                netUnidades: (operada && tieneCuota) ? (esNula ? 0 : Number((gano ? (cuotaNum - 1) : -1).toFixed(2))) : null,
                 marcadorFinal: marcador
             };
             item.tipo = clasificarTipoJugada(item);
@@ -485,16 +488,25 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null, opciones = {})
 
         unicos.sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
 
-        let acertados = 0, fallados = 0;
-        const aprobados = { total: 0, acertados: 0, fallados: 0 };
-        const usuarioStats = { total: 0, acertados: 0, fallados: 0 };
-        const centinelaBgStats = { total: 0, acertados: 0, fallados: 0 };
+        let acertados = 0, fallados = 0, nulas = 0;
+        const aprobados = { total: 0, acertados: 0, fallados: 0, nulas: 0 };
+        const usuarioStats = { total: 0, acertados: 0, fallados: 0, nulas: 0 };
+        const centinelaBgStats = { total: 0, acertados: 0, fallados: 0, nulas: 0 };
         const soloProyeccion = { total: 0, acertados: 0, fallados: 0 };
         const sinVentajaPrevia = { total: 0, acertados: 0, fallados: 0 };
         const conVentajaPreviaStats = { total: 0, acertados: 0, fallados: 0 };
         const mapaTipos = new Map();
 
         for (const u of unicos) {
+            if (u.esNula) {
+                nulas++;
+                if (u.operada) {
+                    aprobados.nulas++;
+                    const oGrp = u.mostradoAlUsuario ? usuarioStats : centinelaBgStats;
+                    oGrp.nulas++;
+                }
+                continue;
+            }
             if (u.gano) acertados++;
             else fallados++;
 
@@ -564,7 +576,7 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null, opciones = {})
         } catch (e) {}
 
         const porTipo = [...mapaTipos.values()].sort((a, b) => b.total - a.total);
-        const opsFin = unicos.filter(u => u.operada && u.cuota !== null);
+        const opsFin = unicos.filter(u => u.operada && !u.esNula && u.cuota !== null);
         const resumen = calcularSerieFinanciera(opsFin);
         const topN = Math.max(1, Number(limite) || 15);
         const picks = unicos.slice(-topN).reverse();
@@ -574,6 +586,7 @@ function obtenerHistorialReciente(limite = 15, dbOverride = null, opciones = {})
             totalUnicos: unicos.length,
             acertados,
             fallados,
+            nulas,
             aprobados,
             usuario: usuarioStats,
             centinelaBg: centinelaBgStats,
@@ -608,7 +621,7 @@ function formatearHistorialTexto(hist) {
     if (!hist || ((!Array.isArray(hist.picks) || hist.picks.length === 0) && pendientes.length === 0)) {
         return `📋 <b>HISTORIAL DE PRONÓSTICOS</b>\n\n` +
                `✅ <b>Acertados:</b> 0  |  ❌ <b>Fallados:</b> 0  (reiniciado)\n\n` +
-               `<i>Historial limpio desde cero bajo las reglas nuevas (sin apuestas sobre ventaja previa, cuota >= 1.35).</i>\n` +
+               `<i>Historial limpio desde cero bajo el motor predictor puro (sin caza de cuotas ni ventaja previa).</i>\n` +
                `Usa <b>/radar</b> o consulta un partido en vivo para empezar a registrar los nuevos pronósticos al cierre.`;
     }
 
@@ -620,9 +633,11 @@ function formatearHistorialTexto(hist) {
     const totalMostrado = hayOperadas ? hist.aprobados.total : hist.totalUnicos;
     const finTxt = (hayOperadas && r.n > 0) ? ` · 💰 ${signoBal}${r.profitUnidades}u` : '';
 
+    const nulasMostradas = hayOperadas ? (hist.aprobados?.nulas || 0) : (hist.nulas || 0);
+    const nulaTxt = nulasMostradas > 0 ? `  |  ⚪ <b>Nulas (reembolso):</b> ${nulasMostradas}` : '';
     const lineas = [
         `📋 <b>HISTORIAL DE PRONÓSTICOS</b>`,
-        `✅ <b>Acertados:</b> ${aciertosMostrados}  |  ❌ <b>Fallados:</b> ${fallosMostrados}  (${totalMostrado} ${hayOperadas ? 'jugadas recomendadas' : 'partidos'})${finTxt}`
+        `✅ <b>Acertados:</b> ${aciertosMostrados}  |  ❌ <b>Fallados:</b> ${fallosMostrados}${nulaTxt}  (${totalMostrado} ${hayOperadas ? 'jugadas recomendadas' : 'partidos'})${finTxt}`
     ];
 
     if (hist.usuario?.total > 0) {
@@ -662,14 +677,16 @@ function formatearHistorialTexto(hist) {
         lineas.push(``, `📌 <b>Últimos ${listaPicks.length} pronósticos cerrados:</b>`);
 
         listaPicks.forEach((p, idx) => {
-            const ico = p.gano ? '✅' : '❌';
+            const ico = p.esNula ? '⚪' : (p.gano ? '✅' : '❌');
             const minTxt = p.minuto !== null ? ` · min ${p.minuto}'` : '';
             const marcTxt = p.marcadorFinal ? ` (${p.marcadorFinal})` : '';
             const mktLimpio = String(p.mercado || '').replace(/%/g, 'pct').replace(/\s*@\s*/g, ' en ').replace(/\s{2,}/g, ' ').trim();
             const parTxt = `${String(p.local).replace(/@/g, '').trim()} vs ${String(p.visitante).replace(/@/g, '').trim()}`;
-            const extraCuota = p.cuota !== null
-                ? ` · Cuota ${Number(p.cuota).toFixed(2)}${p.netUnidades !== null ? ` · <b>${p.netUnidades >= 0 ? '+' : ''}${Number(p.netUnidades).toFixed(2)}u</b>` : ''}`
-                : '';
+            const extraCuota = p.esNula
+                ? ' · Reembolso (Nula)'
+                : (p.cuota !== null
+                    ? ` · Cuota ${Number(p.cuota).toFixed(2)}${p.netUnidades !== null ? ` · <b>${p.netUnidades >= 0 ? '+' : ''}${Number(p.netUnidades).toFixed(2)}u</b>` : ''}`
+                    : '');
             lineas.push(
                 `${idx + 1}. ${ico} <b>${parTxt}</b>${marcTxt}${etiquetaOrigen(p)}\n` +
                 `   🎯 ${mktLimpio}${minTxt}${extraCuota}`

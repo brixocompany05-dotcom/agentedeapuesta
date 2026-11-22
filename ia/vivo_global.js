@@ -1438,9 +1438,12 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     }
 
     if (!info.telemetriaDisponible && min >= 10) {
-        const hayEstudioPrevioFuerte = ((formaL?.pj || 0) + (formaV?.pj || 0)) >= 6 &&
-            min <= 70 && Math.abs(gL - gV) <= 1 &&
-            (Math.abs(p.L - p.V) >= 0.22 || p.alMenosUnGolMas >= 0.82);
+        // Sin telemetría en vivo (calidad BAJA): solo permite respaldo previo en desequilibrios
+        // claros (min >= 15, >= 8 PJ combinados y brecha fuerte de nivel 1X2 >= 0.25), jamás partidos parejos al min 10.
+        const hayEstudioPrevioFuerte = min >= 15 &&
+            ((formaL?.pj || 0) + (formaV?.pj || 0)) >= 8 &&
+            min <= 70 && gL === gV &&
+            Math.abs(p.L - p.V) >= 0.25;
 
         if (!hayEstudioPrevioFuerte) {
             return {
@@ -1568,8 +1571,26 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     }
 
     const sotTotalTemprano = estado.sotL + estado.sotV;
+    const shotsTotalTemprano = estado.shotsL + estado.shotsV;
     const lineaTemprana = estado.golesActuales + 0.5;
-    const actividadTemprana = (sotTotalTemprano >= 4 && Math.abs(estado.sotL - estado.sotV) >= 2) || estado.rojasL !== estado.rojasV;
+    const actividadTemprana = min >= 15 && ((sotTotalTemprano >= 4 && Math.abs(estado.sotL - estado.sotV) >= 2) || estado.rojasL !== estado.rojasV);
+
+    // Antes del min 15: nunca disparar pronósticos en vivo a ciegas (para pre-partido existe /hoy)
+    if (min < 15) {
+        return {
+            operar: false,
+            decision: 'ARRANQUE TEMPRANO · ESPERANDO LECTURA REAL (MIN < 15)',
+            jugada: null,
+            inclinacion: calcularMejorInclinacion(info, estado),
+            alternativa: null,
+            motivos: [
+                `Minuto ${min}' (${gL}-${gV}): demasiado temprano para validar el ritmo real en cancha.`,
+                'A partir del minuto 15 con llegadas confirmadas el motor emite pronóstico en vivo.'
+            ],
+            scoreInterno: 0
+        };
+    }
+
     if (min < 22 && Math.abs(gL - gV) === 1 && !actividadTemprana) {
         if (p.alMenosUnGolMas >= 0.78 && sotTotalTemprano >= 4) {
             const jugadaGol = {
@@ -1604,7 +1625,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         };
     }
 
-    // Arranque temprano (min 1'–21' en 0-0): selección puramente por probabilidad alta y estudio previo (sin cazar cuotas ni EV)
+    // Arranque (min 15'–21' en 0-0): exige llegadas reales en cancha (>=2 al arco y >=4 tiros totales) y evita 1X/DNB triviales en súper-favoritos
     if (min < 22 && gL === 0 && gV === 0 && !actividadTemprana) {
         const candsTempranos = [];
         const agregarTemprano = (cand, prob) => {
@@ -1616,24 +1637,22 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             });
         };
 
-        const hayEstudioPrevioReal = Boolean(formaL?.pj >= 3 || formaV?.pj >= 3);
-        const pjTotTemp = (formaL?.pj || 0) + (formaV?.pj || 0);
         const gfSumPrev = (formaL?.gfMedio || 0) + (formaV?.gfMedio || 0);
 
-        if (pjTotTemp >= 6 || sotTotalTemprano >= 2) {
-            if (p.L >= 0.62) agregarTemprano({ clave: 'L', tipo: '1X2', mercado: `${local} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${local}`, explicacion: `Ganas si ${local} termina ganando el partido.` }, p.L);
-            if (p.V >= 0.62) agregarTemprano({ clave: 'V', tipo: '1X2', mercado: `${visita} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${visita}`, explicacion: `Ganas si ${visita} termina ganando el partido.` }, p.V);
-            if (p.dnbL >= 0.72) agregarTemprano({ clave: 'DNB_L', tipo: 'DNB', mercado: `${local} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${local} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.` }, p.dnbL);
-            if (p.dnbV >= 0.72) agregarTemprano({ clave: 'DNB_V', tipo: 'DNB', mercado: `${visita} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${visita} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${visita}. Si termina empatado te reembolsan la apuesta.` }, p.dnbV);
-            if (p['1X'] >= 0.80) agregarTemprano({ clave: '1X', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${local} o Empate (Doble Oportunidad 1X)`, jugadaLimpia: `${local} o Empate (1X)`, explicacion: `Ganas si ${local} gana o si el partido termina empatado.` }, p['1X']);
-            if (p.X2 >= 0.80) agregarTemprano({ clave: 'X2', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${visita} o Empate (Doble Oportunidad X2)`, jugadaLimpia: `${visita} o Empate (X2)`, explicacion: `Ganas si ${visita} gana o si el partido termina empatado.` }, p.X2);
-            if ((sotTotalTemprano >= 2 || pjTotTemp >= 6) && p.over15 >= 0.74 && gfSumPrev >= 2.4) {
+        if (sotTotalTemprano >= 2 && shotsTotalTemprano >= 4) {
+            if (p.L >= 0.68) agregarTemprano({ clave: 'L', tipo: '1X2', mercado: `${local} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${local}`, explicacion: `Ganas si ${local} termina ganando el partido.` }, p.L);
+            if (p.V >= 0.68) agregarTemprano({ clave: 'V', tipo: '1X2', mercado: `${visita} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${visita}`, explicacion: `Ganas si ${visita} termina ganando el partido.` }, p.V);
+            if (p.dnbL >= 0.72 && p.L < 0.65) agregarTemprano({ clave: 'DNB_L', tipo: 'DNB', mercado: `${local} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${local} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.` }, p.dnbL);
+            if (p.dnbV >= 0.72 && p.V < 0.65) agregarTemprano({ clave: 'DNB_V', tipo: 'DNB', mercado: `${visita} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${visita} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${visita}. Si termina empatado te reembolsan la apuesta.` }, p.dnbV);
+            if (p['1X'] >= 0.80 && p.L < 0.65) agregarTemprano({ clave: '1X', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${local} o Empate (Doble Oportunidad 1X)`, jugadaLimpia: `${local} o Empate (1X)`, explicacion: `Ganas si ${local} gana o si el partido termina empatado.` }, p['1X']);
+            if (p.X2 >= 0.80 && p.V < 0.65) agregarTemprano({ clave: 'X2', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${visita} o Empate (Doble Oportunidad X2)`, jugadaLimpia: `${visita} o Empate (X2)`, explicacion: `Ganas si ${visita} gana o si el partido termina empatado.` }, p.X2);
+            if (p.over15 >= 0.74 && gfSumPrev >= 2.4) {
                 agregarTemprano({ clave: 'OVER_1.5', tipo: 'TOTALES', mercado: 'Más de 1.5 Goles', jugadaLimpia: 'Más de 1.5 Goles', explicacion: 'Aciertas si en el partido se anotan 2 o más goles en total (total > 1.5).' }, p.over15);
             }
-            if ((sotTotalTemprano >= 3) && p.over25 >= 0.66) {
+            if (sotTotalTemprano >= 3 && p.over25 >= 0.66) {
                 agregarTemprano({ clave: 'OVER_2.5', tipo: 'TOTALES', mercado: 'Más de 2.5 Goles', jugadaLimpia: 'Más de 2.5 Goles', explicacion: 'Aciertas si el partido termina con 3 o más goles totales.' }, p.over25);
             }
-            if (sotTotalTemprano >= 2 && estado.ht?.pGolAntesDescanso >= 0.68) {
+            if (estado.ht?.pGolAntesDescanso >= 0.68) {
                 agregarTemprano({ clave: `HT_OVER_${lineaTemprana}`, tipo: 'PRIMER_TIEMPO', mercado: `Más de ${lineaTemprana} Goles (1er Tiempo)`, jugadaLimpia: `Más de ${lineaTemprana} Goles en 1er Tiempo (1T)`, explicacion: `Aciertas si cae al menos un gol antes del descanso (1T > ${lineaTemprana}).` }, estado.ht.pGolAntesDescanso);
             }
         }
@@ -1717,10 +1736,11 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         (gV > gL && min >= 58 && estado.sotV > estado.sotL && estado.shotsV >= estado.shotsL) ||
         estado.rojasL > estado.rojasV);
 
-    const ventajaObviaL = (gL - gV >= 2);
-    const ventajaObviaV = (gV - gL >= 2);
-    if (gL - gV >= 2 || gV - gL >= 2) {
-        bloqueos.push(`Diferencia de ${Math.abs(gL - gV)} goles (${gL}-${gV}): marcador ya inclinado; no se emiten ganadores obvios.`);
+    // Sin ventaja previa: jamás emitimos Ganador 1X2 sobre un equipo que YA va ganando en el marcador (evita inflar aciertos con 1-0 tardíos)
+    const ventajaObviaL = (gL > gV);
+    const ventajaObviaV = (gV > gL);
+    if (gL !== gV) {
+        bloqueos.push(`Ventaja previa en marcador (${gL}-${gV}): no se emiten ganadores 1X2 sobre quien ya va ganando; solo mercados que aún deben ocurrir.`);
     }
 
     // Rigor proporcional a la calidad de datos y contexto competitivo:
@@ -1894,7 +1914,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const umbralDoble = 0.80 + deltaCalidad;
     const umbralDnb = 0.72 + deltaCalidad;
 
-    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && gL <= gV && min >= 25 && dominaL && estado.sotL >= 3 && p['1X'] >= umbralDoble && diferenciaGoles <= 1) {
+    // Evitar doble oportunidad / DNB triviales sobre súper-favoritos (p.L >= 0.65 ya se evalúa como Ganador Directo, nunca como 1X/DNB de cuota ~1.02)
+    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && gL <= gV && min >= 25 && dominaL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.L < 0.65 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: '1X',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -1904,7 +1925,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && gV <= gL && min >= 25 && dominaV && estado.sotV >= 3 && p.X2 >= umbralDoble && diferenciaGoles <= 1) {
+    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && gV <= gL && min >= 25 && dominaV && estado.sotV >= 3 && p.X2 >= umbralDoble && p.V < 0.65 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: 'X2',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -1914,7 +1935,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${visita} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioL && !vetadoL && !estado.muroDefensivoContraL && dominaL && p.dnbL >= umbralDnb && gL <= gV) {
+    if (min <= 82 && !falsoDominioL && !vetadoL && !estado.muroDefensivoContraL && dominaL && p.dnbL >= umbralDnb && p.L < 0.65 && gL <= gV) {
         candidatos.push({
             clave: 'DNB_L',
             tipo: 'DNB',
@@ -1924,7 +1945,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.`
         });
     }
-    if (min <= 82 && !falsoDominioV && !vetadoV && !estado.muroDefensivoContraV && dominaV && p.dnbV >= umbralDnb && gV <= gL) {
+    if (min <= 82 && !falsoDominioV && !vetadoV && !estado.muroDefensivoContraV && dominaV && p.dnbV >= umbralDnb && p.V < 0.65 && gV <= gL) {
         candidatos.push({
             clave: 'DNB_V',
             tipo: 'DNB',
@@ -2415,7 +2436,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                 try { metaOf = JSON.parse(oficial.metadata_json || '{}') || {}; } catch (_) {}
                 const claveOf = metaOf.claveJugada || null;
                 const marcOf = metaOf.marcador
-                    ? `${metaOf.marcador.local}-${metaOf.marcador.visita}`
+                    ? `${metaOf.marcador.local}-${metaOf.marcador.visitante ?? metaOf.marcador.visita ?? 0}`
                     : null;
                 const cuotaOf = (oficial.cuota !== null && oficial.cuota !== undefined && Number(oficial.cuota) > 1.01)
                     ? Number(oficial.cuota)
