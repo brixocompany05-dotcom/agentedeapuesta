@@ -664,16 +664,17 @@ test('Machine Learning real (GBDT binario + GBDT 1X2 multiclase + captura cuotas
     }
 });
 
-test('backtest_roi audita Brier out-of-sample, deduplica Paper Trading y features pre-partido suman 18', () => {
+test('backtest_roi audita Brier out-of-sample, deduplica Paper Trading y features ML suman 22', () => {
     const fs = require('fs');
     const { DatabaseSync } = require('node:sqlite');
     const BT = require('./ia/backtest_roi');
 
-    // 1. Vector de 18 features con cuotas pre-partido, tabla y forma
-    const vFav = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 1.45, pre_d: 4.5, pre_a: 7.0, rank_diff: 10, form_gf_diff: 1.2 });
-    const vDog = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 6.5, pre_d: 4.2, pre_a: 1.5, rank_diff: -8, form_gf_diff: -1.0 });
-    assert.equal(vFav.length, 18);
+    // 1. Vector de 22 features con cuotas pre-partido, tabla, forma, cambios tácticos y presión 10'
+    const vFav = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 1.45, pre_d: 4.5, pre_a: 7.0, rank_diff: 10, form_gf_diff: 1.2, cambios_of_l: 1, presion_rec10_l: 5.0 });
+    const vDog = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 6.5, pre_d: 4.2, pre_a: 1.5, rank_diff: -8, form_gf_diff: -1.0, cambios_of_v: 1, presion_rec10_v: 5.0 });
+    assert.equal(vFav.length, 22);
     assert.ok(vFav[15] > vDog[15] && vFav[16] > vDog[16] && vFav[17] > vDog[17]);
+    assert.ok(vFav[18] > vDog[18] && vFav[20] > vDog[20]);
 
     // 2. Paper trading deduplicado por partido + calibración en SQLite en memoria
     const dbMem = new DatabaseSync(':memory:');
@@ -724,7 +725,7 @@ test('backtest_roi audita Brier out-of-sample, deduplica Paper Trading y feature
         }
 
         const wf = MC.entrenarWalkForward(dbMem);
-        assert.equal(wf.numFeatures, 18);
+        assert.equal(wf.numFeatures, 22);
         const aud = BT.auditarSistemaCompleto(dbMem, wf);
         assert.equal(aud.calibracion.disponible, true);
         assert.ok(aud.calibracion.brierGolModelo < aud.calibracion.brierGolBaseline);
@@ -1023,17 +1024,17 @@ test('20. Filtros anti-fallos: veto <22 min con ventaja mínima, cuota <1.25, as
     // 5. En modo predictor puro, una cuota live baja (1.19/1.22) NO bloquea la predicción si la probabilidad es alta
     const selCuotaBaja = VIVO.seleccionarJugadaEnVivo({
         info: {
-            partidoId: 'LOW_ODDS', ligaNombre: 'CAF', minuto: 52, estado: "52'",
+            partidoId: 'LOW_ODDS', ligaNombre: 'CAF', minuto: 45, estado: "45'",
             esEnVivo: true, esFinal: false, telemetriaDisponible: true,
             cuotas: { live: { H: 1.19, D: 6.2, A: 15.0, lineaTotales: 1.5, Over: 1.22, Under: 3.9 } },
             local: { nombre: 'Local', goles: 1, rojas: 0 },
             visitante: { nombre: 'Visita', goles: 0, rojas: 0 }
         },
         estado: VIVO.calcularEstadoEnVivo({
-            minuto: 52, golesLocal: 1, golesVisita: 0,
-            statsL: { shotsOnTarget: 4, totalShots: 11, wonCorners: 5, possessionPct: 62, redCards: 0 },
-            statsV: { shotsOnTarget: 2, totalShots: 4, wonCorners: 2, possessionPct: 38, redCards: 0 },
-            telemetriaDisponible: true, lambdaBaseL: 1.9, lambdaBaseV: 0.6, rho: -0.04,
+            minuto: 45, golesLocal: 1, golesVisita: 0,
+            statsL: { shotsOnTarget: 5, totalShots: 11, wonCorners: 5, possessionPct: 62, redCards: 0 },
+            statsV: { shotsOnTarget: 2, totalShots: 5, wonCorners: 2, possessionPct: 38, redCards: 0 },
+            telemetriaDisponible: true, lambdaBaseL: 1.9, lambdaBaseV: 0.9, rho: -0.04,
             cuotasLive: { H: 1.19, D: 6.2, A: 15.0, lineaTotales: 1.5, Over: 1.22, Under: 3.9 }
         })
     });
@@ -2437,6 +2438,23 @@ test('46. Dirección táctica de cambios, presión relativa últimos 10 min y ri
         seleccion: { operar: true, jugada: { clave: 'X2', jugadaLimpia: 'America o Empate (X2)' } }
     });
     assert.notEqual(rTigres.nivel, 'BAJO', 'Por cálculo continuo de fragilidad + presión rival reciente + desgaste, X2 al min 79 NO debe salir Riesgo BAJO');
+});
+
+test('47. Fatiga real de calendario (días de descanso y congestión 14d) ajusta 2do tiempo sin parches fijos', () => {
+    const baseCtx = {
+        minuto: 70, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 3, totalShots: 8, wonCorners: 3, possessionPct: 50 },
+        statsV: { shotsOnTarget: 3, totalShots: 8, wonCorners: 3, possessionPct: 50 },
+        telemetriaDisponible: true, lambdaBaseL: 1.4, lambdaBaseV: 1.4, rho: -0.04
+    };
+    const estNeutro = VIVO.calcularEstadoEnVivo(baseCtx);
+    const estFatigaL = VIVO.calcularEstadoEnVivo({
+        ...baseCtx,
+        formaL: { pj: 10, diasDescanso: 2.5, partidos14d: 4, fatigado: true },
+        formaV: { pj: 10, diasDescanso: 7.0, partidos14d: 2, fatigado: false }
+    });
+    assert.ok(estFatigaL.lambdaVivoL < estNeutro.lambdaVivoL, 'Equipo fatigado (2.5 días descanso) debe bajar rendimiento en 2T');
+    assert.ok(estFatigaL.lambdaVivoV > estNeutro.lambdaVivoV, 'Rival descansado (7 días) debe subir ligeramente en 2T frente a rival fatigado');
 });
 
 

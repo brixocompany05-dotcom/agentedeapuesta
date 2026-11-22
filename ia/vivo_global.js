@@ -423,8 +423,15 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
         gcMedio: +(sumaGc / Math.max(sumaW, 1e-6)).toFixed(2),
         victorias,
         empates,
-        derrotas
+        derrotas,
+        diasDescanso: (() => {
+            const ult = finalizados[finalizados.length - 1];
+            if (!ult?.fecha) return null;
+            return +Math.max(0, (ahora - ult.fecha.getTime()) / 86400000).toFixed(1);
+        })(),
+        partidos14d: finalizados.filter(ev => (ahora - ev.fecha.getTime()) <= 14 * 86400000).length
     };
+    res.fatigado = Boolean((res.diasDescanso !== null && res.diasDescanso <= 3.3) || res.partidos14d >= 4);
     cacheForma.set(teamId, { ts: Date.now(), data: res });
     return res;
 }
@@ -1311,6 +1318,22 @@ function calcularEstadoEnVivo(ctx) {
     if (desgasteDefL >= 0.65) multV *= (1 + 0.08 * (desgasteDefL - 0.50));
     if (desgasteDefV >= 0.65) multL *= (1 + 0.08 * (desgasteDefV - 0.50));
 
+    // Fatiga real por calendario (días de descanso y congestión en 14 días, con mayor efecto en 2do tiempo)
+    const fatL = Boolean(ctx.formaL?.fatigado || (Number.isFinite(Number(ctx.formaL?.diasDescanso)) && Number(ctx.formaL.diasDescanso) <= 3.3) || (Number(ctx.formaL?.partidos14d) >= 4));
+    const fatV = Boolean(ctx.formaV?.fatigado || (Number.isFinite(Number(ctx.formaV?.diasDescanso)) && Number(ctx.formaV.diasDescanso) <= 3.3) || (Number(ctx.formaV?.partidos14d) >= 4));
+    const descL = Boolean(Number.isFinite(Number(ctx.formaL?.diasDescanso)) && Number(ctx.formaL.diasDescanso) >= 5.5 && (Number(ctx.formaL?.partidos14d) || 0) <= 2);
+    const descV = Boolean(Number.isFinite(Number(ctx.formaV?.diasDescanso)) && Number(ctx.formaV.diasDescanso) >= 5.5 && (Number(ctx.formaV?.partidos14d) || 0) <= 2);
+    if (min >= 50) {
+        const wFat = U.clamp((min - 45) / 45, 0.15, 1.0);
+        if (fatL && descV) {
+            multL *= (1 - 0.06 * wFat);
+            multV *= (1 + 0.04 * wFat);
+        } else if (fatV && descL) {
+            multV *= (1 - 0.06 * wFat);
+            multL *= (1 + 0.04 * wFat);
+        }
+    }
+
     // Contexto de eliminatoria ida/vuelta: si la serie global ya está decidida, baja la urgencia ofensiva
     const elim = ctx.eliminatoria || null;
     if (elim && elim.ventajaGlobalDecidida) {
@@ -1411,7 +1434,11 @@ function calcularEstadoEnVivo(ctx) {
             pre_d: ctx.cuotasPre?.D || null,
             pre_a: ctx.cuotasPre?.A || null,
             rank_diff: rankDiff,
-            form_gf_diff: formGfDiff
+            form_gf_diff: formGfDiff,
+            cambios_of_l: balanceCambiosL,
+            cambios_of_v: balanceCambiosV,
+            presion_rec10_l: presionRec10L,
+            presion_rec10_v: presionRec10V
         };
         const pML = MEMORIA_CASOS.predecirProbGolAdicionalML(mlInput);
         if (Number.isFinite(pML)) {
@@ -3027,6 +3054,15 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
             base.lambdaBaseV = +(base.lambdaBaseV * 0.88).toFixed(3);
             base.lambdaBaseL = +(base.lambdaBaseL * 1.08).toFixed(3);
         }
+    }
+
+    // Ajuste suave por asimetría real de descanso / calendario (<= 3.3 días vs >= 5.5 días)
+    if (formaL?.fatigado && Number(formaV?.diasDescanso) >= 5.5 && (formaV?.partidos14d || 0) <= 2) {
+        base.lambdaBaseL = +(base.lambdaBaseL * 0.95).toFixed(3);
+        base.lambdaBaseV = +(base.lambdaBaseV * 1.03).toFixed(3);
+    } else if (formaV?.fatigado && Number(formaL?.diasDescanso) >= 5.5 && (formaL?.partidos14d || 0) <= 2) {
+        base.lambdaBaseV = +(base.lambdaBaseV * 0.95).toFixed(3);
+        base.lambdaBaseL = +(base.lambdaBaseL * 1.03).toFixed(3);
     }
 
     const estado = calcularEstadoEnVivo({

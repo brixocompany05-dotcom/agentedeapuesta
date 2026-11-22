@@ -440,7 +440,22 @@ function extraerVectorML(r) {
     const rankDiffNorm = U.clamp((Number(r.rank_diff) || 0) / 15, -1, 1);
     const formGfDiffNorm = U.clamp((Number(r.form_gf_diff) || 0) / 2, -1, 1);
 
-    return [1, minFrac, gDiff, sotDiff, sotSum, corSum, dSotSum, rojasAbs, lamSum, shotsSum, posDiff, clrSum, blkSum, lamDiff, absGDiff, preDiff, rankDiffNorm, formGfDiffNorm];
+    // Señales tácticas en vivo: dirección de cambios (ofensivos vs defensivos) y presión de los últimos 10 min
+    const cOfL = Number(r.cambios_of_l) || 0;
+    const cOfV = Number(r.cambios_of_v) || 0;
+    const cambiosOfDiff = U.clamp((cOfL - cOfV) / 3, -1, 1);
+    const cambiosOfSum = U.clamp((cOfL + cOfV) / 4, -1, 1);
+    const pRecL = Number(r.presion_rec10_l) || 0;
+    const pRecV = Number(r.presion_rec10_v) || 0;
+    const presionRec10Diff = U.clamp((pRecL - pRecV) / 8, -1.5, 1.5);
+    const presionRec10Sum = U.clamp((pRecL + pRecV) / 10, 0, 2);
+
+    return [
+        1, minFrac, gDiff, sotDiff, sotSum, corSum, dSotSum, rojasAbs, lamSum,
+        shotsSum, posDiff, clrSum, blkSum, lamDiff, absGDiff,
+        preDiff, rankDiffNorm, formGfDiffNorm,
+        cambiosOfDiff, cambiosOfSum, presionRec10Diff, presionRec10Sum
+    ];
 }
 
 function backfillPreCuotasDesdePredicciones(db) {
@@ -787,6 +802,7 @@ function predecirProbGolAdicionalML(obs) {
     const m = leerModeloAprendido();
     if (!m) return null;
     const xFull = extraerVectorML(obs);
+    if (m.numFeatures && m.numFeatures !== xFull.length) return null;
     const xTree = xFull.slice(1);
     const pLR = (Array.isArray(m.pesosGolAdicional) && xFull.length === m.pesosGolAdicional.length)
         ? sigmoid(dot(m.pesosGolAdicional, xFull))
@@ -806,7 +822,9 @@ function predecirProbGolAdicionalML(obs) {
 function predecir1X2ML(obs) {
     const m = leerModeloAprendido();
     if (!m || !m.validado1X2 || !m.gbm1X2) return null;
-    const xTree = extraerVectorML(obs).slice(1);
+    const xFull = extraerVectorML(obs);
+    if (m.numFeatures && m.numFeatures !== xFull.length) return null;
+    const xTree = xFull.slice(1);
     return GBM.predecirMulticlase(m.gbm1X2, xTree);
 }
 
