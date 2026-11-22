@@ -92,7 +92,11 @@ function asegurarTablaObservaciones(db) {
         'pre_a REAL',
         'rank_diff REAL DEFAULT 0',
         'pts_diff REAL DEFAULT 0',
-        'form_gf_diff REAL DEFAULT 0'
+        'form_gf_diff REAL DEFAULT 0',
+        'cambios_of_l INTEGER DEFAULT 0',
+        'cambios_of_v INTEGER DEFAULT 0',
+        'presion_rec10_l REAL DEFAULT 0',
+        'presion_rec10_v REAL DEFAULT 0'
     ]) {
         try { db.exec(`ALTER TABLE observaciones_vivo ADD COLUMN ${col}`); } catch (e) {}
     }
@@ -123,14 +127,14 @@ function calcularDeltaReciente(partidoId, minutoActual, statsL, statsV, dbOverri
         asegurarTablaObservaciones(db);
         const minNow = Number(minutoActual) || 0;
         const filas = db.prepare(`
-            SELECT minuto, sot_l, sot_v, shots_l, shots_v, cor_l, cor_v
+            SELECT minuto, sot_l, sot_v, shots_l, shots_v, cor_l, cor_v, clr_l, clr_v
             FROM observaciones_vivo
             WHERE partido_id = ? AND minuto < ?
             ORDER BY minuto DESC
             LIMIT 6
         `).all(String(partidoId || ''), minNow);
 
-        if (!filas.length) return { disponible: false, deltaMin: 0, deltaSotL: 0, deltaSotV: 0, deltaShotsL: 0, deltaShotsV: 0, deltaCorL: 0, deltaCorV: 0 };
+        if (!filas.length) return { disponible: false, deltaMin: 0, deltaSotL: 0, deltaSotV: 0, deltaShotsL: 0, deltaShotsV: 0, deltaCorL: 0, deltaCorV: 0, deltaClrL: 0, deltaClrV: 0 };
 
         // Preferir snapshot entre 6 y 20 min atrás; si no, el más cercano disponible
         const elegido = filas.find(f => (minNow - f.minuto) >= 6 && (minNow - f.minuto) <= 22) || filas[0];
@@ -146,10 +150,12 @@ function calcularDeltaReciente(partidoId, minutoActual, statsL, statsV, dbOverri
             deltaShotsL: Math.max((Number(sL.totalShots) || 0) - (Number(elegido.shots_l) || 0), 0),
             deltaShotsV: Math.max((Number(sV.totalShots) || 0) - (Number(elegido.shots_v) || 0), 0),
             deltaCorL: Math.max((Number(sL.wonCorners ?? sL.corners) || 0) - (Number(elegido.cor_l) || 0), 0),
-            deltaCorV: Math.max((Number(sV.wonCorners ?? sV.corners) || 0) - (Number(elegido.cor_v) || 0), 0)
+            deltaCorV: Math.max((Number(sV.wonCorners ?? sV.corners) || 0) - (Number(elegido.cor_v) || 0), 0),
+            deltaClrL: Math.max((Number(sL.effectiveClearance) || 0) - (Number(elegido.clr_l) || 0), 0),
+            deltaClrV: Math.max((Number(sV.effectiveClearance) || 0) - (Number(elegido.clr_v) || 0), 0)
         };
     } catch (e) {
-        return { disponible: false, deltaMin: 0, deltaSotL: 0, deltaSotV: 0, deltaShotsL: 0, deltaShotsV: 0, deltaCorL: 0, deltaCorV: 0 };
+        return { disponible: false, deltaMin: 0, deltaSotL: 0, deltaSotV: 0, deltaShotsL: 0, deltaShotsV: 0, deltaCorL: 0, deltaCorV: 0, deltaClrL: 0, deltaClrV: 0 };
     }
 }
 
@@ -182,9 +188,10 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 live_h, live_d, live_a, live_linea, live_over, live_under,
                 pre_h, pre_d, pre_a, rank_diff, pts_diff, form_gf_diff,
                 delta_min, delta_sot_l, delta_sot_v, delta_shots_l, delta_shots_v, delta_cor_l, delta_cor_v,
+                cambios_of_l, cambios_of_v, presion_rec10_l, presion_rec10_v,
                 lambda_base_l, lambda_base_v, lambda_vivo_l, lambda_vivo_v,
                 jugada_clave, jugada_mercado
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 goles_l=excluded.goles_l, goles_v=excluded.goles_v,
                 sot_l=excluded.sot_l, sot_v=excluded.sot_v,
@@ -210,6 +217,8 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 delta_min=excluded.delta_min, delta_sot_l=excluded.delta_sot_l, delta_sot_v=excluded.delta_sot_v,
                 delta_shots_l=excluded.delta_shots_l, delta_shots_v=excluded.delta_shots_v,
                 delta_cor_l=excluded.delta_cor_l, delta_cor_v=excluded.delta_cor_v,
+                cambios_of_l=excluded.cambios_of_l, cambios_of_v=excluded.cambios_of_v,
+                presion_rec10_l=excluded.presion_rec10_l, presion_rec10_v=excluded.presion_rec10_v,
                 lambda_vivo_l=excluded.lambda_vivo_l, lambda_vivo_v=excluded.lambda_vivo_v,
                 jugada_clave=excluded.jugada_clave, jugada_mercado=excluded.jugada_mercado
         `).run(
@@ -233,6 +242,8 @@ function guardarObservacionVivo(obs, dbOverride = null) {
             Number(d.deltaSotL) || 0, Number(d.deltaSotV) || 0,
             Number(d.deltaShotsL) || 0, Number(d.deltaShotsV) || 0,
             Number(d.deltaCorL) || 0, Number(d.deltaCorV) || 0,
+            Number(obs.cambiosOfL) || 0, Number(obs.cambiosOfV) || 0,
+            Number(obs.presionRec10L) || 0, Number(obs.presionRec10V) || 0,
             U.num(obs.lambdaBaseL), U.num(obs.lambdaBaseV),
             U.num(obs.lambdaVivoL), U.num(obs.lambdaVivoV),
             obs.jugadaClave || null, obs.jugadaMercado || null

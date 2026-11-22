@@ -435,7 +435,7 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
  * - Sustituciones y salida de portero (`rosters` `subbedOut` + `keyEvents` `Substitution`)
  * - Calidad real de remates desde `commentary` (ocasiones muy claras / área chica / palos vs tiros lejanos)
  */
-function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Visitante') {
+function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Visitante', minutoActual = 0) {
     const out = {
         disponible: false,
         tieneComentario: false,
@@ -452,6 +452,12 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
         lesionTempranaV: false,
         cambiosL: 0,
         cambiosV: 0,
+        cambiosOfensivosL: 0,
+        cambiosOfensivosV: 0,
+        cambiosDefensivosL: 0,
+        cambiosDefensivosV: 0,
+        balanceCambiosL: 0,
+        balanceCambiosV: 0,
         ocasionClaraL: 0,
         ocasionClaraV: 0,
         tirosAreaL: 0,
@@ -461,12 +467,25 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
         palosL: 0,
         palosV: 0,
         penalErradoL: 0,
-        penalErradoV: 0
+        penalErradoV: 0,
+        presionRec10L: 0,
+        presionRec10V: 0,
+        eventosRec10Total: 0,
+        sharePresionRec10L: 0.5
     };
     if (!data || typeof data !== 'object') return out;
 
     const esPosPortero = pos => /^(G|GK|POR)$/i.test(String(pos || '').trim());
     const esPosAtacante = pos => /^(F|FW|CF|ST|LW|RW|AM|AM-L|AM-R|AM-C|SS|LF|RF)$/i.test(String(pos || '').trim());
+    const rolTacticoPos = (pos) => {
+        const p = String(pos || '').trim().toUpperCase();
+        if (!p) return null;
+        if (/^(G|GK|POR)$/.test(p)) return 0;
+        if (/^(D|DF|CB|LB|RB|WB|LWB|RWB|SW|CD|CD-L|CD-R|DL|DR|DC)$/.test(p)) return 1;
+        if (/^(M|MF|CM|CDM|DM|LM|RM|MC|CM-L|CM-R|DM-L|DM-R)$/.test(p)) return 2;
+        if (/^(AM|AM-L|AM-R|AM-C|LW|RW|F|FW|CF|ST|SS|LF|RF|CF-L|CF-R)$/.test(p)) return 3;
+        return null;
+    };
 
     const ladoDeEquipo = (equipoTxt) => {
         const s = String(equipoTxt || '').trim();
@@ -544,9 +563,24 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
             if (lado === 'L') out.cambiosL++;
             else if (lado === 'V') out.cambiosV++;
 
-            // Sustitución por lesión explícita o sustitución temprana en 1T (<40')
-            const mRep = txt.match(/replaces\s+([^.(]+?)(?:\s+because of an injury|\.)/i);
-            const salio = mRep ? mRep[1].trim() : null;
+            // Dirección táctica de la sustitución ("PlayerIn replaces PlayerOut")
+            const mSubFull = txt.match(/\.\s*([^.]+?)\s+replaces\s+([^.(]+?)(?:\s+because of an injury|\.)/i) ||
+                txt.match(/([^.,]+?)\s+replaces\s+([^.(]+?)(?:\s+because of an injury|\.)/i);
+            const entro = mSubFull ? mSubFull[1].trim() : null;
+            const salio = mSubFull ? mSubFull[2].trim() : null;
+            if (entro && salio && lado) {
+                const rIn = rolTacticoPos(posPorJugador.get(norm(entro))?.pos);
+                const rOut = rolTacticoPos(posPorJugador.get(norm(salio))?.pos);
+                if (rIn !== null && rOut !== null && rIn > 0 && rOut > 0) {
+                    if (rIn > rOut) {
+                        if (lado === 'L') out.cambiosOfensivosL++;
+                        else out.cambiosOfensivosV++;
+                    } else if (rIn < rOut) {
+                        if (lado === 'L') out.cambiosDefensivosL++;
+                        else out.cambiosDefensivosV++;
+                    }
+                }
+            }
             if (/injur|lesion/i.test(txt)) {
                 registrarLesion({ min, lado, jugador: salio, texto: txt });
             } else if (minNum > 0 && minNum <= 38 && salio && lado) {
@@ -567,15 +601,26 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
             registrarLesion({ min, lado, jugador: jug, texto: txt });
         }
     }
+    out.balanceCambiosL = out.cambiosOfensivosL - out.cambiosDefensivosL;
+    out.balanceCambiosV = out.cambiosOfensivosV - out.cambiosDefensivosV;
 
-    // 3. Comentario jugada a jugada: calidad real de remates (área chica, palos, área vs fuera del área) y lesiones
+    // 3. Comentario jugada a jugada: calidad real de remates + presión relativa de los últimos 10 minutos
     const commentary = Array.isArray(data.commentary) ? data.commentary : [];
     if (commentary.length > 0) {
         out.tieneComentario = true;
+        let maxMinCom = Number(minutoActual) || 0;
+        for (const c of commentary) {
+            const mC = parsearMinuto(c?.time?.displayValue || '').minuto;
+            if (mC > maxMinCom) maxMinCom = mC;
+        }
+        const ventanaDesde = Math.max(1, maxMinCom - 10);
+
         for (const c of commentary) {
             const txt = String(c?.text || '');
             if (!txt) continue;
             const min = c?.time?.displayValue || '';
+            const mEv = parsearMinuto(min).minuto;
+            const esReciente10 = maxMinCom >= 10 && mEv >= ventanaDesde && mEv <= maxMinCom + 2;
 
             // Identificar equipo ejecutor desde "(Team Name)"
             let lado = null;
@@ -593,30 +638,61 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
             }
 
             if (!lado) continue;
+
+            // Presión reciente en últimos 10 min (córners, tiros libres en campo rival y remates)
+            if (esReciente10) {
+                if (/\bcorner\b/i.test(txt)) {
+                    // En ESPN: "Corner, <Equipo>. Conceded by <Jugador>." -> <Equipo> es quien gana el córner
+                    if (lado === 'L') out.presionRec10L += 1.2;
+                    else out.presionRec10V += 1.2;
+                    out.eventosRec10Total++;
+                } else if (/wins a free kick in the attacking half|wins a free kick on the (left|right) wing/i.test(txt)) {
+                    if (lado === 'L') out.presionRec10L += 0.9;
+                    else out.presionRec10V += 0.9;
+                    out.eventosRec10Total++;
+                }
+            }
+
             const esRemate = /\b(attempt|goal!|hits the|woodwork|penalty saved|penalty missed|shot\b|header\b)\b/i.test(txt);
             if (!esRemate) continue;
 
-            if (/\b(hits the (bar|left post|right post|crossbar)|woodwork|al palo|travesa[ñn]o)\b/i.test(txt)) {
+            const esPalo = /\b(hits the (bar|left post|right post|crossbar)|woodwork|al palo|travesa[ñn]o)\b/i.test(txt);
+            const esPenalErr = /\b(penalty saved|penalty missed|penal fallado|penal atajado)\b/i.test(txt);
+            const esMuyClara = /\b(very close range|six yard box|six-yard box|close range)\b/i.test(txt);
+            const esArea = /\b(centre of the box|left side of the box|right side of the box|penalty spot|inside the box)\b/i.test(txt);
+            const esFuera = /\b(outside the box|more than 35 yards|more than 40 yards|long range)\b/i.test(txt);
+
+            if (esReciente10) {
+                const pesoRec = (esPalo || esPenalErr || esMuyClara) ? 3.2 : (esArea ? 2.4 : 1.4);
+                if (lado === 'L') out.presionRec10L += pesoRec;
+                else out.presionRec10V += pesoRec;
+                out.eventosRec10Total++;
+            }
+
+            if (esPalo) {
                 if (lado === 'L') { out.palosL++; out.ocasionClaraL++; }
                 else { out.palosV++; out.ocasionClaraV++; }
                 continue;
             }
-            if (/\b(penalty saved|penalty missed|penal fallado|penal atajado)\b/i.test(txt)) {
+            if (esPenalErr) {
                 if (lado === 'L') { out.penalErradoL++; out.ocasionClaraL++; }
                 else { out.penalErradoV++; out.ocasionClaraV++; }
                 continue;
             }
-            if (/\b(very close range|six yard box|six-yard box|close range)\b/i.test(txt)) {
+            if (esMuyClara) {
                 if (lado === 'L') out.ocasionClaraL++;
                 else out.ocasionClaraV++;
-            } else if (/\b(centre of the box|left side of the box|right side of the box|penalty spot|inside the box)\b/i.test(txt)) {
+            } else if (esArea) {
                 if (lado === 'L') out.tirosAreaL++;
                 else out.tirosAreaV++;
-            } else if (/\b(outside the box|more than 35 yards|more than 40 yards|long range)\b/i.test(txt)) {
+            } else if (esFuera) {
                 if (lado === 'L') out.tirosFueraAreaL++;
                 else out.tirosFueraAreaV++;
             }
         }
+        out.presionRec10L = +out.presionRec10L.toFixed(2);
+        out.presionRec10V = +out.presionRec10V.toFixed(2);
+        out.sharePresionRec10L = +((out.presionRec10L + 1.5) / (out.presionRec10L + out.presionRec10V + 3.0)).toFixed(4);
     }
 
     out.disponible = out.tieneComentario || out.lesiones.length > 0 || out.cambiosL > 0 || out.cambiosV > 0 || out.porteroSalioL || out.porteroSalioV;
@@ -873,7 +949,7 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         return { racha: lista.map(x => x.res).filter(Boolean).join('-'), lista };
     };
 
-    const contextoVivo = extraerContextoVivoESPN(data, nombreLocal, nombreVisita);
+    const contextoVivo = extraerContextoVivoESPN(data, nombreLocal, nombreVisita, minuto);
     const eliminatoria = extraerContextoEliminatoriaESPN(data, nombreLocal, nombreVisita, minuto);
     const calidadDatos = !telemetriaDisponible
         ? 'BAJA'
@@ -1192,13 +1268,48 @@ function calcularEstadoEnVivo(ctx) {
         else if (al.rotacionFuerteV && !al.rotacionFuerteL) multV *= (1 - 0.10 * wRot);
     }
 
-    // Incidencias reales en cancha: lesión o salida del portero titular, lesión de atacante o cambio forzado temprano
+    // Incidencias reales en cancha: lesión/salida de portero, lesión de atacante, dirección táctica de cambios y presión reciente 10'
+    const balanceCambiosL = Number(cv?.balanceCambiosL) || 0;
+    const balanceCambiosV = Number(cv?.balanceCambiosV) || 0;
+    const presionRec10L = Number(cv?.presionRec10L) || 0;
+    const presionRec10V = Number(cv?.presionRec10V) || 0;
+    const sharePresionRec10L = Number.isFinite(Number(cv?.sharePresionRec10L)) ? Number(cv.sharePresionRec10L) : 0.5;
+    const eventosRec10Total = Number(cv?.eventosRec10Total) || 0;
+
     if (cv && cv.disponible) {
         if (cv.porteroSalioL || cv.lesionPorteroL) multV *= 1.12;
         if (cv.porteroSalioV || cv.lesionPorteroV) multL *= 1.12;
         if (cv.lesionAtacanteL || cv.lesionTempranaL) multL *= 0.94;
         if (cv.lesionAtacanteV || cv.lesionTempranaV) multV *= 0.94;
+
+        // Dirección táctica de cambios: meter delanteros por defensas sube ataque y abre atrás; meter defensas cierra
+        if (balanceCambiosL !== 0) {
+            multL *= U.clamp(1 + 0.035 * balanceCambiosL, 0.91, 1.10);
+            multV *= U.clamp(1 + 0.015 * balanceCambiosL, 0.95, 1.05);
+        }
+        if (balanceCambiosV !== 0) {
+            multV *= U.clamp(1 + 0.035 * balanceCambiosV, 0.91, 1.10);
+            multL *= U.clamp(1 + 0.015 * balanceCambiosV, 0.95, 1.05);
+        }
+
+        // Presión relativa de los últimos 10 min (proporción real vs rival, nunca conteo aislado)
+        if (eventosRec10Total >= 3) {
+            const factorRecL = U.clamp(0.84 + 0.32 * sharePresionRec10L, 0.86, 1.14);
+            const factorRecV = U.clamp(0.84 + 0.32 * (1 - sharePresionRec10L), 0.86, 1.14);
+            multL *= factorRecL;
+            multV *= factorRecV;
+        }
     }
+
+    // Desgaste defensivo continuo (amarillas + despejes altos + centros rivales en tramo final)
+    const desgasteDefL = ctx.telemetriaDisponible && min >= 55
+        ? U.clamp((ycL / 4) * 0.45 + (clrL / 22) * 0.35 + (crsV / 18) * 0.20, 0, 1)
+        : 0;
+    const desgasteDefV = ctx.telemetriaDisponible && min >= 55
+        ? U.clamp((ycV / 4) * 0.45 + (clrV / 22) * 0.35 + (crsL / 18) * 0.20, 0, 1)
+        : 0;
+    if (desgasteDefL >= 0.65) multV *= (1 + 0.08 * (desgasteDefL - 0.50));
+    if (desgasteDefV >= 0.65) multL *= (1 + 0.08 * (desgasteDefV - 0.50));
 
     // Contexto de eliminatoria ida/vuelta: si la serie global ya está decidida, baja la urgencia ofensiva
     const elim = ctx.eliminatoria || null;
@@ -1339,8 +1450,18 @@ function calcularEstadoEnVivo(ctx) {
         golesActuales: g0L + g0V,
         lambdaVivoL: +lambdaVivoL.toFixed(3),
         lambdaVivoV: +lambdaVivoV.toFixed(3),
+        lambdaRemL: +lambdaRemL.toFixed(3),
+        lambdaRemV: +lambdaRemV.toFixed(3),
         xgVivoL,
         xgVivoV,
+        balanceCambiosL,
+        balanceCambiosV,
+        presionRec10L,
+        presionRec10V,
+        eventosRec10Total,
+        sharePresionRec10L,
+        desgasteDefL: +desgasteDefL.toFixed(3),
+        desgasteDefV: +desgasteDefV.toFixed(3),
         sotL, sotV, shotsL, shotsV, corL, corV, posL, posV, savesL, savesV,
         rojasL, rojasV, ycL, ycV, blkL, blkV, clrL, clrV,
         acrL, crsL, acrV, crsV, pasAccL, pasTotL, pasAccV, pasTotV,
@@ -2544,6 +2665,10 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                     rojasL: info.local.rojas,
                     rojasV: info.visitante.rojas,
                     delta,
+                    cambiosOfL: estado.balanceCambiosL || 0,
+                    cambiosOfV: estado.balanceCambiosV || 0,
+                    presionRec10L: estado.presionRec10L || 0,
+                    presionRec10V: estado.presionRec10V || 0,
                     lambdaBaseL: base.lambdaBaseL,
                     lambdaBaseV: base.lambdaBaseV,
                     lambdaVivoL: estado.lambdaVivoL,
@@ -3307,9 +3432,15 @@ function describirTendenciaModelo(analisis) {
     return `Final (FT): ${escenario1X2} y ${escenarioGol}${marcador}.${bloqueHT}`;
 }
 
+/**
+ * Calcula el riesgo de forma puramente matemática y continua (indiceRiesgo en 0..1)
+ * directamente desde las salidas del algoritmo (probabilidad de fallo, fragilidad ante
+ * 1 gol adverso según tiempo/lambdas restantes, presión relativa en contra 10-vs-1 y
+ * incertidumbre de datos). Sin reglas fijas tipo "if min >= 75 entonces MEDIO".
+ */
 function evaluarRiesgoYSugerencia(analisis) {
     const { info, estado, formaL, formaV, seleccion } = analisis || {};
-    if (!info || !estado) return { nivel: 'ALTO', resumen: 'Sin lectura suficiente para medir riesgo.', sugerencia: 'No arriesgar a ciegas.' };
+    if (!info || !estado) return { nivel: 'ALTO', indiceRiesgo: 1, resumen: 'Sin lectura suficiente para medir riesgo.', sugerencia: 'No arriesgar a ciegas.' };
 
     const min = estado.minuto || 0;
     const p = estado.probs || {};
@@ -3317,74 +3448,125 @@ function evaluarRiesgoYSugerencia(analisis) {
     const shotsTotal = (estado.shotsL || 0) + (estado.shotsV || 0);
     const loc = info.local?.nombre || 'Local';
     const vis = info.visitante?.nombre || 'Visita';
+    const rem = estado.esTiempoAnadido ? 0.04 : U.clamp((90 - min) / 90, 0.03, 1.0);
+    const lamRemL = Number.isFinite(Number(estado.lambdaRemL)) ? Number(estado.lambdaRemL) : (U.finito(estado.lambdaVivoL, 1.2) * rem);
+    const lamRemV = Number.isFinite(Number(estado.lambdaRemV)) ? Number(estado.lambdaRemV) : (U.finito(estado.lambdaVivoV, 1.0) * rem);
 
-    let puntosRiesgo = 0;
     const factores = [];
 
     if (!info.telemetriaDisponible && min >= 10) {
         if (seleccion?.operar && seleccion?.jugada) {
+            const pSelST = obtenerProbTesis(seleccion.jugada.clave, estado);
+            const pFalloST = Number.isFinite(pSelST) ? U.clamp(1 - pSelST, 0.05, 0.60) : 0.35;
+            const idxST = +(U.clamp(0.45 * pFalloST + 0.22, 0, 1)).toFixed(3);
+            const nivST = idxST < 0.27 ? 'BAJO' : (idxST <= 0.48 ? 'MEDIO' : 'ALTO');
             return {
-                nivel: 'MEDIO',
-                resumen: 'Riesgo MEDIO (pronóstico respaldado por estudio previo real y marcador en vivo; ESPN sin conteo de tiros en este torneo).',
+                nivel: nivST,
+                indiceRiesgo: idxST,
+                resumen: `Riesgo ${nivST} (respaldo previo y marcador en vivo; sin conteo de remates en este torneo).`,
                 sugerencia: `Se puede operar con prudencia en ${seleccion.jugada.jugadaLimpia}${seleccion.alternativa ? `, o cubrirte con ${seleccion.alternativa.jugadaLimpia}` : ''}.`
             };
         }
         return {
             nivel: 'ALTO',
+            indiceRiesgo: 0.85,
             resumen: 'ESPN no entrega estadísticas en vivo (tiros, despejes ni córners).',
             sugerencia: 'No arriesgar: sin datos reales de cancha es apostar a ciegas.'
         };
     }
-    if (min < 15) {
-        puntosRiesgo += 2;
-        factores.push(`minuto temprano (${min}') con muestra corta`);
-    } else if (min >= 78) {
-        puntosRiesgo += 2;
-        factores.push(`tramo final (${min}') con poco margen de tiempo`);
-    }
-    if (estado.rojasL !== estado.rojasV) {
-        puntosRiesgo += 1;
-        factores.push('expulsión en cancha altera el guion');
-    }
-    if (estado.muroDefensivoContraL || estado.muroDefensivoContraV) {
-        puntosRiesgo += 2;
-        factores.push('muro defensivo rival (muchos despejes y tiros bloqueados)');
-    }
-    if (estado.posesionEsterilL || estado.posesionEsterilV) {
-        puntosRiesgo += 1;
-        factores.push('posesión estéril sin profundidad');
-    }
-    if (info.contextoVivo?.porteroSalioL || info.contextoVivo?.porteroSalioV || info.contextoVivo?.lesionPorteroL || info.contextoVivo?.lesionPorteroV) {
-        puntosRiesgo += 1;
-        factores.push('incidencia en portería (lesión o cambio de arquero)');
-    }
-    if (info.eliminatoria?.ventajaGlobalDecidida) {
-        puntosRiesgo += 1;
-        factores.push(`eliminatoria vuelta ya inclinada (${info.eliminatoria.notaTexto || 'ventaja global amplia'})`);
-    }
-    if (info.eliminatoria?.esAmistoso && min >= 45) {
-        puntosRiesgo += 1;
-        factores.push('amistoso en 2do tiempo (rotaciones masivas)');
-    }
-    if (seleccion?.operar && seleccion?.jugada) {
-        const probSel = obtenerProbTesis(seleccion.jugada.clave, estado);
-        if (Number.isFinite(probSel) && probSel >= 0.80) puntosRiesgo -= 1;
+
+    const clave = String(seleccion?.jugada?.clave || seleccion?.inclinacion?.clave || '').toUpperCase();
+    const probSel = clave ? obtenerProbTesis(clave, estado) : null;
+    const pFallo = Number.isFinite(probSel) ? U.clamp(1 - probSel, 0.02, 0.85) : 0.48;
+
+    // 1. Fragilidad matemática ante 1 solo gol adverso (0 para mercados de gol a favor; alta cuando 1 gol rival destruye la jugada sin tiempo de respuesta)
+    const pGolLRest = 1 - Math.exp(-Math.max(lamRemL, 0.01));
+    const pGolVRest = 1 - Math.exp(-Math.max(lamRemV, 0.01));
+    const pGolTotRest = 1 - Math.exp(-Math.max(lamRemL + lamRemV, 0.01));
+    const faltaTiempoResp = 1 - U.clamp(rem * 1.25, 0.05, 0.80); // 0.20 en min 25, ~0.85 en min 80
+
+    let fragilidadUnGol = 0;
+    if (/^(OVER|HT_OVER|PROX_GOL|BTTS_SI)/.test(clave)) {
+        // Para Over, el peligro no es un gol sino la sequía (pSinGol ya está en pFallo) + poco tiempo restante
+        fragilidadUnGol = U.clamp((1 - rem) * 0.22, 0, 0.22);
+    } else if (/^(UNDER|HT_UNDER)/.test(clave) || clave === 'E' || clave === 'HT_E') {
+        fragilidadUnGol = U.clamp(pGolTotRest * (0.55 + 0.45 * faltaTiempoResp), 0, 1);
+    } else if (clave === 'L' || clave === '1X' || clave === 'DNB_L' || clave === 'HT_L') {
+        // Si anota el visitante: impacto proporcional a la falta de tiempo de reacción y probabilidad de gol rival
+        const pesoDef = (clave === '1X') ? 0.85 : 1.0;
+        fragilidadUnGol = U.clamp((0.40 * pGolVRest + 0.60 * Math.sqrt(pGolVRest)) * faltaTiempoResp * pesoDef, 0, 1);
+    } else if (clave === 'V' || clave === 'X2' || clave === 'DNB_V' || clave === 'HT_V') {
+        const pesoDef = (clave === 'X2') ? 0.85 : 1.0;
+        fragilidadUnGol = U.clamp((0.40 * pGolLRest + 0.60 * Math.sqrt(pGolLRest)) * faltaTiempoResp * pesoDef, 0, 1);
     } else {
-        puntosRiesgo += 1;
-        if (sotTotal <= 2) factores.push('muy pocas llegadas claras al arco');
+        fragilidadUnGol = 0.40;
     }
 
-    const nivel = puntosRiesgo <= 1 ? 'BAJO' : (puntosRiesgo <= 3 ? 'MEDIO' : 'ALTO');
-    const nivelReal = nivel;
-    const motivoRiesgo = factores.length ? factores.slice(0, 2).join('; ') : 'ritmo estable y respaldo previo + cancha coherentes';
+    // 2. Presión RELATIVA en contra (proporción real vs el rival: ej. 1 tiro propio vs 10 del rival = 91% de presión en contra)
+    const pelL = 3.0 * (estado.sotL || 0) + 1.0 * (estado.shotsL || 0) + 1.5 * (estado.corL || 0);
+    const pelV = 3.0 * (estado.sotV || 0) + 1.0 * (estado.shotsV || 0) + 1.5 * (estado.corV || 0);
+    const shareAcumL = (pelL + 2.0) / (pelL + pelV + 4.0);
+    const shareRecL = (estado.eventosRec10Total >= 3 && Number.isFinite(estado.sharePresionRec10L))
+        ? estado.sharePresionRec10L
+        : shareAcumL;
+    // Combina presión reciente (60%) y acumulada (40%) en una proporción continua 0..1
+    const shareL = 0.60 * shareRecL + 0.40 * shareAcumL;
+    const shareV = 1 - shareL;
+
+    let contraPresionRelativa = 0.25;
+    if (clave === 'L' || clave === '1X' || clave === 'DNB_L' || clave === 'HT_L' || clave === 'PROX_GOL_L') {
+        contraPresionRelativa = U.clamp(shareV + 0.25 * (estado.desgasteDefL || 0), 0, 1);
+    } else if (clave === 'V' || clave === 'X2' || clave === 'DNB_V' || clave === 'HT_V' || clave === 'PROX_GOL_V') {
+        contraPresionRelativa = U.clamp(shareL + 0.25 * (estado.desgasteDefV || 0), 0, 1);
+    } else if (/^(OVER|HT_OVER|BTTS_SI)/.test(clave)) {
+        const xgTot = (estado.xgVivoL || 0) + (estado.xgVivoV || 0);
+        const xgEsp = Math.max((min / 90) * 2.2, 0.65);
+        contraPresionRelativa = U.clamp(1 - (xgTot / (xgEsp * 1.45)), 0, 1);
+        if (estado.muroDefensivoContraL || estado.muroDefensivoContraV) contraPresionRelativa = U.clamp(contraPresionRelativa + 0.25, 0, 1);
+    } else if (/^(UNDER|HT_UNDER)/.test(clave) || clave === 'E' || clave === 'HT_E') {
+        const xgTot = (estado.xgVivoL || 0) + (estado.xgVivoV || 0);
+        const xgEsp = Math.max((min / 90) * 2.4, 0.70);
+        contraPresionRelativa = U.clamp(xgTot / (xgEsp * 1.35), 0, 1);
+    }
+
+    // 3. Incertidumbre de información / disrupciones reales del partido (continua)
+    let incertidumbre = 0;
+    if (min < 15) incertidumbre += U.clamp((15 - min) / 30, 0.05, 0.35);
+    if (info.calidadDatos === 'MEDIA') incertidumbre += 0.08;
+    if (estado.rojasL !== estado.rojasV) incertidumbre += 0.14;
+    if (estado.posesionEsterilL || estado.posesionEsterilV) incertidumbre += 0.10;
+    if (info.contextoVivo?.porteroSalioL || info.contextoVivo?.porteroSalioV || info.contextoVivo?.lesionPorteroL || info.contextoVivo?.lesionPorteroV) incertidumbre += 0.14;
+    if (info.eliminatoria?.ventajaGlobalDecidida) incertidumbre += 0.12;
+    if (info.eliminatoria?.esAmistoso && min >= 45) incertidumbre += 0.16;
+    incertidumbre = U.clamp(incertidumbre, 0, 0.50);
+
+    // Índice matemático continuo de riesgo (0.00 = riesgo mínimo, 1.00 = riesgo máximo)
+    const indiceRiesgo = +U.clamp(
+        0.42 * pFallo +
+        0.33 * fragilidadUnGol +
+        0.20 * contraPresionRelativa +
+        0.25 * incertidumbre +
+        (seleccion?.operar ? 0 : 0.18),
+        0, 1
+    ).toFixed(3);
+
+    if (fragilidadUnGol >= 0.35) factores.push('alta sensibilidad a un gol aislado en este tramo');
+    if (contraPresionRelativa >= 0.55) factores.push('presión relativa rival elevada frente a esta lectura');
+    if (estado.muroDefensivoContraL || estado.muroDefensivoContraV) factores.push('muro defensivo rival (despejes y bloqueos altos)');
+    if (estado.rojasL !== estado.rojasV) factores.push('expulsión en cancha altera el guion');
+    if (info.contextoVivo?.porteroSalioL || info.contextoVivo?.porteroSalioV) factores.push('incidencia en portería');
+    if (min < 15) factores.push(`muestra temprana (${min}')`);
+
+    const nivel = indiceRiesgo < 0.27 ? 'BAJO' : (indiceRiesgo <= 0.48 ? 'MEDIO' : 'ALTO');
+    const motivoRiesgo = factores.length ? factores.slice(0, 2).join('; ') : 'probabilidad alta y presión relativa favorable';
 
     if (seleccion?.operar && seleccion?.jugada) {
-        const sug = nivelReal === 'BAJO'
-            ? `Sí conviene entrar en ${seleccion.jugada.jugadaLimpia} (respaldo sólido entre estudio previo, cancha y cuota).`
-            : (nivelReal === 'MEDIO'
-                ? `Se puede operar con prudencia en ${seleccion.jugada.jugadaLimpia}${seleccion.alternativa ? `, o cubrirte con ${seleccion.alternativa.jugadaLimpia}` : ''}.`
-                : `Entrada especulativa: solo para arriesgar suave en ${seleccion.jugada.jugadaLimpia}.`);
-        return { nivel: nivelReal, resumen: `Riesgo ${nivelReal} (${motivoRiesgo}).`, sugerencia: sug };
+        const sug = nivel === 'BAJO'
+            ? `Respaldo sólido en ${seleccion.jugada.jugadaLimpia} (${motivoRiesgo}).`
+            : (nivel === 'MEDIO'
+                ? `Entrada moderada en ${seleccion.jugada.jugadaLimpia} (${motivoRiesgo}).`
+                : `Entrada especulativa en ${seleccion.jugada.jugadaLimpia} (${motivoRiesgo}).`);
+        return { nivel, indiceRiesgo, resumen: `Riesgo ${nivel} (${motivoRiesgo}).`, sugerencia: sug };
     }
 
     // No opera de forma segura: medir si vale la pena arriesgar o pasar
@@ -3407,7 +3589,7 @@ function evaluarRiesgoYSugerencia(analisis) {
         sugNoOp = `Partido recién arrancado: espera 10-15 minutos para confirmar si el ritmo de tiros acompaña al estudio previo.`;
     }
 
-    return { nivel, resumen: `Riesgo ${nivel} (${motivoRiesgo}).`, sugerencia: sugNoOp };
+    return { nivel, indiceRiesgo, resumen: `Riesgo ${nivel} (${motivoRiesgo}).`, sugerencia: sugNoOp };
 }
 
 function resumirIncidenciasVivas(info) {
@@ -3435,6 +3617,14 @@ function resumirIncidenciasVivas(info) {
         if (cv.ocasionClaraL >= 2) claras.push(`${loc} ${cv.ocasionClaraL}`);
         if (cv.ocasionClaraV >= 2) claras.push(`${vis} ${cv.ocasionClaraV}`);
         if (claras.length) partes.push(`ocasiones muy claras (${claras.join(' · ')})`);
+        if (cv.balanceCambiosL >= 1) partes.push(`cambios ofensivos ${loc}`);
+        else if (cv.balanceCambiosL <= -1) partes.push(`cambios defensivos ${loc}`);
+        if (cv.balanceCambiosV >= 1) partes.push(`cambios ofensivos ${vis}`);
+        else if (cv.balanceCambiosV <= -1) partes.push(`cambios defensivos ${vis}`);
+        if (cv.eventosRec10Total >= 3 && Math.abs((cv.sharePresionRec10L ?? 0.5) - 0.5) >= 0.22) {
+            const empuja = cv.sharePresionRec10L > 0.5 ? loc : vis;
+            partes.push(`presión reciente últimos 10 min de ${empuja}`);
+        }
     }
     if (info.alineaciones?.disponible) {
         if (info.alineaciones.rotacionFuerteL) partes.push(`rotación fuerte ${loc} (${info.alineaciones.cambiosL} cambios)`);
@@ -4200,6 +4390,7 @@ module.exports = {
     resolverCuotaRealParaMercado,
     evaluarEVJugada,
     describirTendenciaModelo,
+    evaluarRiesgoYSugerencia,
     formatearListaEnVivo,
     esPreguntaConversacionalSinEquipo,
     esLigaUniversitaria,

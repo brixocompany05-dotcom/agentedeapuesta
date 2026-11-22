@@ -2365,6 +2365,80 @@ test('45. Cero maquillaje: bloquea L/V sobre 1-0, bloquea 1X/DNB en súper-favor
     assert.equal(sLeon.golesRestReal, 2, 'De 0-1 a 1-2 cayeron 2 goles restantes, no 3');
 });
 
+test('46. Dirección táctica de cambios, presión relativa últimos 10 min y riesgo matemático continuo (sin reglas fijas)', () => {
+    // 1. Cambios ofensivos (entra delantero por defensa) vs defensivos + presión en los últimos 10 min
+    const payloadTac = {
+        rosters: [
+            {
+                homeAway: 'home',
+                roster: [
+                    { starter: true, athlete: { displayName: 'Def Local' }, position: { abbreviation: 'CB' } },
+                    { starter: false, athlete: { displayName: 'Delantero Local' }, position: { abbreviation: 'ST' } }
+                ]
+            },
+            {
+                homeAway: 'away',
+                roster: [
+                    { starter: true, athlete: { displayName: 'Delantero Visita' }, position: { abbreviation: 'CF' } },
+                    { starter: false, athlete: { displayName: 'Central Visita' }, position: { abbreviation: 'CB' } }
+                ]
+            }
+        ],
+        keyEvents: [
+            { clock: { displayValue: "70'" }, type: { text: 'Substitution' }, team: { displayName: 'Tigres' }, text: 'Substitution, Tigres. Delantero Local replaces Def Local.' },
+            { clock: { displayValue: "72'" }, type: { text: 'Substitution' }, team: { displayName: 'America' }, text: 'Substitution, America. Central Visita replaces Delantero Visita.' }
+        ],
+        commentary: [
+            { time: { displayValue: "71'" }, text: 'Corner, Tigres. Conceded by Central Visita.' },
+            { time: { displayValue: "74'" }, text: 'Attempt saved. Delantero Local (Tigres) header from the centre of the box is saved.' },
+            { time: { displayValue: "77'" }, text: 'Delantero Local (Tigres) wins a free kick in the attacking half.' },
+            { time: { displayValue: "79'" }, text: 'Attempt missed. Delantero Local (Tigres) right footed shot from the centre of the box.' }
+        ]
+    };
+
+    const cv = VIVO.extraerContextoVivoESPN(payloadTac, 'Tigres', 'America', 79);
+    assert.equal(cv.balanceCambiosL, 1, 'Debe detectar +1 cambio ofensivo del local');
+    assert.equal(cv.balanceCambiosV, -1, 'Debe detectar -1 cambio defensivo de la visita');
+    assert.ok(cv.eventosRec10Total >= 4 && cv.sharePresionRec10L > 0.75, 'Debe capturar presión relativa dominante del local en los últimos 10 min');
+
+    // 2. Riesgo matemático continuo:
+    //    Caso A: 1 tiro propio vs 10 del rival -> contraPresionRelativa alta -> riesgo MAYOR que cuando nosotros dominamos 10 vs 1
+    const estContra = VIVO.calcularEstadoEnVivo({
+        minuto: 55, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 1, wonCorners: 0, possessionPct: 35 },
+        statsV: { shotsOnTarget: 6, totalShots: 10, wonCorners: 6, possessionPct: 65 },
+        telemetriaDisponible: true, lambdaBaseL: 1.2, lambdaBaseV: 1.5, rho: -0.04
+    });
+    const estFavor = VIVO.calcularEstadoEnVivo({
+        minuto: 55, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 6, totalShots: 10, wonCorners: 6, possessionPct: 65 },
+        statsV: { shotsOnTarget: 1, totalShots: 1, wonCorners: 0, possessionPct: 35 },
+        telemetriaDisponible: true, lambdaBaseL: 1.8, lambdaBaseV: 0.7, rho: -0.04
+    });
+    const infoBase = {
+        partidoId: 'R_CMP', telemetriaDisponible: true, calidadDatos: 'ALTA',
+        local: { nombre: 'Loc', goles: 0 }, visitante: { nombre: 'Vis', goles: 0 }
+    };
+    const rContra = VIVO.evaluarRiesgoYSugerencia({ info: infoBase, estado: estContra, seleccion: { operar: true, jugada: { clave: '1X', jugadaLimpia: 'Loc o Empate' } } });
+    const rFavor = VIVO.evaluarRiesgoYSugerencia({ info: infoBase, estado: estFavor, seleccion: { operar: true, jugada: { clave: '1X', jugadaLimpia: 'Loc o Empate' } } });
+    assert.ok(rContra.indiceRiesgo > rFavor.indiceRiesgo + 0.15, 'Riesgo debe subir matemáticamente cuando el rival patea 10 vs 1');
+
+    //    Caso B: 0-0 al min 79 con Tigres apretando en los últimos 10 min + América con desgaste -> X2 sale MEDIO/ALTO por cálculo matemático (sin if fijo)
+    const estTigres79 = VIVO.calcularEstadoEnVivo({
+        minuto: 79, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 2, totalShots: 8, wonCorners: 3, possessionPct: 52, effectiveClearance: 10, yellowCards: 1, totalCrosses: 16 },
+        statsV: { shotsOnTarget: 4, totalShots: 9, wonCorners: 4, possessionPct: 48, effectiveClearance: 21, yellowCards: 3, totalCrosses: 11 },
+        telemetriaDisponible: true, lambdaBaseL: 1.53, lambdaBaseV: 1.94, rho: -0.04,
+        contextoVivo: cv
+    });
+    const rTigres = VIVO.evaluarRiesgoYSugerencia({
+        info: { ...infoBase, local: { nombre: 'Tigres', goles: 0 }, visitante: { nombre: 'America', goles: 0 }, contextoVivo: cv },
+        estado: estTigres79,
+        seleccion: { operar: true, jugada: { clave: 'X2', jugadaLimpia: 'America o Empate (X2)' } }
+    });
+    assert.notEqual(rTigres.nivel, 'BAJO', 'Por cálculo continuo de fragilidad + presión rival reciente + desgaste, X2 al min 79 NO debe salir Riesgo BAJO');
+});
+
 
 
 
