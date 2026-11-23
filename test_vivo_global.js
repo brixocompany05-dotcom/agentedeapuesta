@@ -2614,6 +2614,104 @@ test('49. Arquitectura Cuantitativa Robusta: Offset Boosting 1X2 + Pesos 1/N_p, 
     assert.ok(fTop.lambdaBaseL > fBot.lambdaBaseL + 0.15, 'Strength of Schedule por tabla debe premiar al 2.º de la tabla frente al 16.º con mismo gfMedio');
 });
 
+test('50. Razonamiento conversacional: repreguntas sin pérdida de contexto (Previa/Vivo), cruce "entre X y Y" y prioridad de ligas reales en /hoy', async () => {
+    // 1. Parseo de "entre X y Y" y detección de repreguntas puras de mercado/seguimiento
+    const parInter = VIVO.separarEquiposConsulta('Quien gana hoy entre Inter y Milan?');
+    assert.equal(parInter.esPar, true);
+    assert.equal(parInter.equipoA, 'inter');
+    assert.equal(parInter.equipoB, 'milan');
+
+    for (const qSeg of [
+        'Por que recomiendas esa jugada?',
+        'Y ambos marcan?',
+        'Y en el primer tiempo como queda?',
+        'Quien mete el proximo gol?',
+        'Vale la pena entrar o mucho riesgo?'
+    ]) {
+        assert.equal(VIVO.esConsultaSoloMercadoOSeguimiento(qSeg), true, `Debe reconocer "${qSeg}" como repregunta sin equipo`);
+        const b = await VIVO.buscarPartidoEnVivoGlobal(qSeg);
+        assert.equal(b.encontrado, false, `No debe buscar "${qSeg}" en ESPN como si fuera un club`);
+    }
+    assert.equal(VIVO.esConsultaSoloMercadoOSeguimiento('Arsenal ambos marcan?'), false, 'Si incluye nombre de club real sí debe buscarlo');
+
+    // 2. Prioridad de ligas en /hoy y bloqueo de previa cuando un equipo tiene 0 PJ sin cuotas
+    assert.equal(VIVO.prioridadLigaPrevia('eng.1', 'Premier League'), 1);
+    assert.equal(VIVO.prioridadLigaPrevia('ita.1', 'Serie A'), 1);
+    assert.equal(VIVO.prioridadLigaPrevia('fifa.world.u17', 'FIFA Under-17 World Cup'), 3);
+    assert.equal(VIVO.prioridadLigaPrevia('usa.ncaa.m.1', 'NCAA Men'), 4);
+
+    const estU17 = VIVO.calcularEstadoEnVivo({
+        minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+        lambdaBaseL: 1.5, lambdaBaseV: 0.9, rho: -0.04
+    });
+    const selFijiSinDatos = VIVO.seleccionarJugadaPrevia({
+        info: { partidoId: 'U17_1', local: { nombre: 'Belgium U17' }, visitante: { nombre: 'Fiji U17' }, cuotas: null },
+        estado: estU17,
+        formaL: { pj: 6, gfMedio: 2.0, gcMedio: 1.0 },
+        formaV: { pj: 0, gfMedio: null, gcMedio: null }
+    });
+    assert.equal(selFijiSinDatos.operar, false, 'Si un equipo tiene 0 PJ y no hay cuotas reales, no debe inventar jugada pre-partido');
+    assert.match(selFijiSinDatos.decision, /SIN DATOS PREVIOS/);
+
+    // 3. Seguimiento inteligente en Pre-partido y En Vivo responde específicamente cada repregunta
+    const formaL = { pj: 10, gfMedio: 1.85, gcMedio: 0.80 };
+    const formaV = { pj: 10, gfMedio: 1.35, gcMedio: 1.55 };
+    const estPrev = VIVO.calcularEstadoEnVivo({
+        minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+        lambdaBaseL: 1.75, lambdaBaseV: 1.05, rho: -0.04, formaL, formaV
+    });
+    estPrev.lambdaBaseL = 1.75;
+    estPrev.lambdaBaseV = 1.05;
+    const infoPrev = {
+        partidoId: 'PREV_ARS_CHE', ligaId: 'eng.1', ligaNombre: 'Premier League',
+        estado: 'Previa antes del partido', esEnVivo: false, esFinal: false, esPrevia: true,
+        local: { nombre: 'Arsenal', goles: 0 }, visitante: { nombre: 'Chelsea', goles: 0 },
+        cuotas: { H: 1.75, D: 3.70, A: 4.50 }
+    };
+    const selPrev = VIVO.seleccionarJugadaPrevia({ info: infoPrev, estado: estPrev, formaL, formaV });
+    const analisisPrev = { esPrevia: true, info: infoPrev, formaL, formaV, estado: estPrev, seleccion: selPrev };
+
+    const respPrevPorQue = VIVO.formatearSeguimientoPartido('Por que recomiendas esa jugada?', analisisPrev);
+    const respPrevBtts = VIVO.formatearSeguimientoPartido('Y ambos marcan?', analisisPrev);
+    const respPrev1T = VIVO.formatearSeguimientoPartido('Y en el primer tiempo como queda?', analisisPrev);
+    assert.match(respPrevPorQue, /Por qué:/);
+    assert.match(respPrevBtts, /Sobre Ambos Marcan \(BTTS\):/);
+    assert.match(respPrev1T, /Sobre el 1er Tiempo \(1T\):/);
+    assert.notEqual(respPrevPorQue, respPrevBtts, 'No debe repetir la misma tarjeta en repreguntas distintas');
+
+    const estVivo = VIVO.calcularEstadoEnVivo({
+        minuto: 34, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 9, wonCorners: 5, possessionPct: 61, effectiveClearance: 5 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 39, effectiveClearance: 11 },
+        telemetriaDisponible: true, lambdaBaseL: 1.85, lambdaBaseV: 0.90, rho: -0.04
+    });
+    const infoVivo = {
+        partidoId: 'VIVO_LIV_EVE', ligaId: 'eng.1', ligaNombre: 'Premier League',
+        minuto: 34, estado: "34'", esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+        local: { nombre: 'Liverpool', goles: 0 }, visitante: { nombre: 'Everton', goles: 0 }
+    };
+    const selVivo = VIVO.seleccionarJugadaEnVivo({ info: infoVivo, estado: estVivo });
+    const analisisVivo = { info: infoVivo, estado: estVivo, seleccion: selVivo };
+
+    const respVivoPorQue = VIVO.formatearSeguimientoPartido('Por que recomiendas esa jugada?', analisisVivo);
+    const respVivoBtts = VIVO.formatearSeguimientoPartido('Y ambos marcan?', analisisVivo);
+    const respVivo1T = VIVO.formatearSeguimientoPartido('Y en el primer tiempo como queda?', analisisVivo);
+    const respVivoGol = VIVO.formatearSeguimientoPartido('Quien mete el proximo gol?', analisisVivo);
+    const respVivoRiesgo = VIVO.formatearSeguimientoPartido('Vale la pena entrar o mucho riesgo?', analisisVivo);
+
+    assert.match(respVivoPorQue, /Por qué:/);
+    assert.match(respVivoBtts, /Sobre Ambos Marcan \(BTTS\):/);
+    assert.match(respVivo1T, /Sobre el 1er Tiempo \(1T\):/);
+    assert.match(respVivoGol, /Sobre Goles \/ Próximo Gol:/);
+    assert.match(respVivoRiesgo, /Riesgo y Decisión:/);
+    for (const txt of [respPrevPorQue, respPrevBtts, respPrev1T, respVivoPorQue, respVivoBtts, respVivo1T, respVivoGol, respVivoRiesgo]) {
+        assert.equal(txt.includes('%'), false);
+        assert.equal(/@\d/.test(txt), false);
+        assert.equal(/1\.er/i.test(txt), false);
+    }
+});
+
+
 
 
 
