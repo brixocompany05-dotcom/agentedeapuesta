@@ -76,10 +76,28 @@ function bucketMercadoPrevia(clave) {
     return c;
 }
 
+function obtenerPronosticoPreviaOficial(partidoId, dbOverride = null) {
+    if (!partidoId) return null;
+    try {
+        const db = asegurarTablaPrevia(dbOverride);
+        const row = db.prepare(`
+            SELECT * FROM predicciones_previa
+            WHERE partido_id = ? AND clave_jugada IS NOT NULL AND mercado IS NOT NULL
+            LIMIT 1
+        `).get(String(partidoId));
+        return row || null;
+    } catch (e) {
+        return null;
+    }
+}
+
 function registrarPronosticoPrevia(analisis, dbOverride = null) {
     if (!analisis?.info?.partidoId || analisis.info.esPreviaDirecta) return null;
     const { info, estado, seleccion } = analisis;
     const j = (seleccion?.operar && seleccion?.jugada) ? seleccion.jugada : null;
+    // Regla estricta: solo guardar en predicciones_previa cuando hay un pronóstico oficial aprobado (nunca filas vacías NULL que bloqueen el partido)
+    if (!j || !j.clave) return null;
+
     const p = estado?.probs || {};
     const h = estado?.ht || null;
 
@@ -95,23 +113,30 @@ function registrarPronosticoPrevia(analisis, dbOverride = null) {
 
     let predHT = 'E';
     if (h) {
-        if (h.pL >= h.pV && h.pL >= h.pE) predHT = 'L';
-        else if (h.pV >= h.pL && h.pV >= h.pE) predHT = 'V';
+        const pGolHT = Number.isFinite(h.pGolAntesDescanso) ? h.pGolAntesDescanso : (1 - (h.pE || 0) + 0.05);
+        if ((h.pL - h.pV) >= 0.12 && pGolHT >= 0.68) predHT = 'L';
+        else if ((h.pV - h.pL) >= 0.12 && pGolHT >= 0.68) predHT = 'V';
     }
 
     try {
         const db = asegurarTablaPrevia(dbOverride);
+        const pid = String(info.partidoId);
+        const existente = db.prepare(`SELECT * FROM predicciones_previa WHERE partido_id = ?`).get(pid);
+        if (existente && existente.clave_jugada && existente.mercado) {
+            return existente;
+        }
+
         const fila = {
-            partido_id: String(info.partidoId),
+            partido_id: pid,
             liga_id: String(info.ligaId || 'soccer'),
             liga_nombre: String(info.ligaNombre || 'Fútbol'),
             local: String(info.local?.nombre || 'Local'),
             visitante: String(info.visitante?.nombre || 'Visita'),
             fecha: info.fecha instanceof Date ? info.fecha.toISOString() : String(info.fecha || new Date().toISOString()),
-            clave_jugada: j ? j.clave : null,
-            mercado: j ? (j.mercado || j.jugadaLimpia) : null,
-            cuota: j && Number.isFinite(Number(j.cuotaMercado)) ? Number(j.cuotaMercado) : null,
-            prob_modelo: j && Number.isFinite(Number(j.prob)) ? Number(j.prob) : null,
+            clave_jugada: j.clave,
+            mercado: j.mercado || j.jugadaLimpia,
+            cuota: Number.isFinite(Number(j.cuotaMercado)) ? Number(j.cuotaMercado) : null,
+            prob_modelo: Number.isFinite(Number(j.prob)) ? Number(j.prob) : null,
             pred_ft: predFT,
             pred_btts: predBTTS,
             pred_ht: predHT,
@@ -128,20 +153,31 @@ function registrarPronosticoPrevia(analisis, dbOverride = null) {
             cerrado_el: null
         };
 
-        const infoSql = db.prepare(`
-            INSERT OR IGNORE INTO predicciones_previa (
-                partido_id, liga_id, liga_nombre, local, visitante, fecha,
-                clave_jugada, mercado, cuota, prob_modelo, pred_ft, pred_btts, pred_ht,
-                cerrado, creado_el
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
-        `).run(
-            fila.partido_id, fila.liga_id, fila.liga_nombre, fila.local, fila.visitante, fila.fecha,
-            fila.clave_jugada, fila.mercado, fila.cuota, fila.prob_modelo, fila.pred_ft, fila.pred_btts, fila.pred_ht,
-            fila.creado_el
-        );
+        let cambios = 0;
+        if (existente && !existente.clave_jugada && existente.cerrado === 0) {
+            const up = db.prepare(`
+                UPDATE predicciones_previa
+                SET clave_jugada = ?, mercado = ?, cuota = ?, prob_modelo = ?, pred_ft = ?, pred_btts = ?, pred_ht = ?, creado_el = ?
+                WHERE partido_id = ? AND cerrado = 0
+            `).run(fila.clave_jugada, fila.mercado, fila.cuota, fila.prob_modelo, fila.pred_ft, fila.pred_btts, fila.pred_ht, fila.creado_el, pid);
+            cambios = up.changes;
+        } else {
+            const infoSql = db.prepare(`
+                INSERT OR IGNORE INTO predicciones_previa (
+                    partido_id, liga_id, liga_nombre, local, visitante, fecha,
+                    clave_jugada, mercado, cuota, prob_modelo, pred_ft, pred_btts, pred_ht,
+                    cerrado, creado_el
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            `).run(
+                fila.partido_id, fila.liga_id, fila.liga_nombre, fila.local, fila.visitante, fila.fecha,
+                fila.clave_jugada, fila.mercado, fila.cuota, fila.prob_modelo, fila.pred_ft, fila.pred_btts, fila.pred_ht,
+                fila.creado_el
+            );
+            cambios = infoSql.changes;
+        }
 
         const esDbPrincipal = !dbOverride || dbOverride === obtenerDB();
-        if (infoSql.changes > 0 && esDbPrincipal) {
+        if (cambios > 0 && esDbPrincipal) {
             tursoSync()?.upsertFilas('predicciones_previa', [fila], db).catch(() => {});
         }
         return fila;
@@ -248,33 +284,46 @@ function resumenPreviaAuditoria(limite = 8, dbOverride = null) {
                    SUM(CASE WHEN acierto_jugada = 1 THEN 1 ELSE 0 END) AS g,
                    SUM(CASE WHEN acierto_jugada = 0 THEN 1 ELSE 0 END) AS p,
                    SUM(CASE WHEN acierto_btts = 1 THEN 1 ELSE 0 END) AS bg,
-                   SUM(CASE WHEN acierto_btts = 0 THEN 1 ELSE 0 END) AS bp
+                   SUM(CASE WHEN acierto_btts = 0 THEN 1 ELSE 0 END) AS bp,
+                   SUM(CASE WHEN acierto_ht = 1 THEN 1 ELSE 0 END) AS hg,
+                   SUM(CASE WHEN acierto_ht = 0 THEN 1 ELSE 0 END) AS hp
             FROM predicciones_previa
             WHERE cerrado = 1
         `).get();
         const ult = db.prepare(`
-            SELECT local, visitante, mercado, goles_l, goles_v, acierto_jugada
+            SELECT local, visitante, mercado, cuota, goles_l, goles_v, acierto_jugada, fecha
             FROM predicciones_previa
             WHERE cerrado = 1 AND mercado IS NOT NULL AND acierto_jugada IN (0, 1)
-            ORDER BY cerrado_el DESC
+            ORDER BY fecha DESC, cerrado_el DESC
             LIMIT ?
         `).all(limite);
+        const pend = db.prepare(`
+            SELECT local, visitante, mercado, cuota, fecha
+            FROM predicciones_previa
+            WHERE cerrado = 0 AND clave_jugada IS NOT NULL AND mercado IS NOT NULL
+            ORDER BY fecha ASC
+            LIMIT 6
+        `).all();
         return {
             cerrados: tot?.n || 0,
             jugadaG: tot?.g || 0,
             jugadaP: tot?.p || 0,
             bttsG: tot?.bg || 0,
             bttsP: tot?.bp || 0,
-            ultimos: ult || []
+            htG: tot?.hg || 0,
+            htP: tot?.hp || 0,
+            ultimos: ult || [],
+            pendientes: pend || []
         };
     } catch (e) {
-        return { cerrados: 0, jugadaG: 0, jugadaP: 0, bttsG: 0, bttsP: 0, ultimos: [] };
+        return { cerrados: 0, jugadaG: 0, jugadaP: 0, bttsG: 0, bttsP: 0, htG: 0, htP: 0, ultimos: [], pendientes: [] };
     }
 }
 
 module.exports = {
     asegurarTablaPrevia,
     bucketMercadoPrevia,
+    obtenerPronosticoPreviaOficial,
     registrarPronosticoPrevia,
     cerrarPronosticoPrevia,
     obtenerBonosMercadoPrevia,

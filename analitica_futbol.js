@@ -843,10 +843,20 @@ async function procesarConsulta(mensaje, partidos) {
         let out = BT.formatearHistorialTexto(BT.obtenerHistorialReciente(15));
         try {
             const PREV_AP = require('./ia/previa_aprendizaje');
-            const rp = PREV_AP.resumenPreviaAuditoria(6);
-            if (rp.cerrados > 0) {
-                const det = rp.ultimos.map(u => `${u.acierto_jugada === 1 ? 'GANADA' : 'PERDIDA'} | ${u.local} ${u.goles_l}-${u.goles_v} ${u.visitante} (${u.mercado})`).join('\n');
-                out += `\n\n<b>PRE-PARTIDO (/hoy) AUDITADO</b>\nJugadas: ${rp.jugadaG}G / ${rp.jugadaP}P | BTTS: ${rp.bttsG}G / ${rp.bttsP}P` + (det ? `\n${det}` : '');
+            const rp = PREV_AP.resumenPreviaAuditoria(8);
+            if (rp.cerrados > 0 || (rp.pendientes && rp.pendientes.length > 0)) {
+                const det = (rp.ultimos || []).map(u => {
+                    const icon = u.acierto_jugada === 1 ? '✅ GANADA' : '❌ PERDIDA';
+                    const cTxt = Number.isFinite(Number(u.cuota)) && Number(u.cuota) > 1 ? ` · Ref. ${Number(u.cuota).toFixed(2)}` : '';
+                    return `${icon} | ${u.local} ${u.goles_l}-${u.goles_v} ${u.visitante} (${u.mercado}${cTxt})`;
+                }).join('\n');
+                const pend = (rp.pendientes || []).map(p => {
+                    const cTxt = Number.isFinite(Number(p.cuota)) && Number(p.cuota) > 1 ? ` · Ref. ${Number(p.cuota).toFixed(2)}` : '';
+                    return `⏳ PENDIENTE | ${p.local} vs ${p.visitante} (${p.mercado}${cTxt})`;
+                }).join('\n');
+                out += `\n\n<b>PRE-PARTIDO (/hoy) AUDITADO</b>\nJugadas: ${rp.jugadaG}G / ${rp.jugadaP}P | BTTS: ${rp.bttsG}G / ${rp.bttsP}P | 1T: ${rp.htG || 0}G / ${rp.htP || 0}P`
+                    + (det ? `\n${det}` : '')
+                    + (pend ? `\n<b>Pendientes /hoy:</b>\n${pend}` : '');
             }
         } catch (e) {}
         return out;

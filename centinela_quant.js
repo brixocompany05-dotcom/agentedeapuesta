@@ -404,24 +404,10 @@ async function cicloCentinela() {
             );
         }
 
-        // 1B) Capturar pronósticos pre-partido próximos (< 3h) para auditoría y auto-calibración de /hoy
+        // 1B) predicciones_previa registra exclusivamente los pronósticos oficiales emitidos en /hoy o consultas previas del usuario
         try {
             const PREV_AP = require('./ia/previa_aprendizaje');
             PREV_AP.asegurarTablaPrevia(db);
-            const yaGuardados = new Set(
-                db.prepare(`SELECT partido_id FROM predicciones_previa WHERE cerrado = 0`).all().map(r => String(r.partido_id))
-            );
-            const ahoraMs = Date.now();
-            const proximos = globales
-                .filter(p => p && !p.esEnVivo && !p.esFinal && p.id && !yaGuardados.has(String(p.id)) && !VIVO.esLigaUniversitaria(p.ligaId, p.ligaNombre))
-                .filter(p => {
-                    const tMs = p.fecha instanceof Date ? p.fecha.getTime() : Date.parse(p.fecha);
-                    return Number.isFinite(tMs) && tMs > ahoraMs && (tMs - ahoraMs) <= 3 * 60 * 60 * 1000;
-                })
-                .slice(0, 4);
-            for (const pp of proximos) {
-                await VIVO.analizarPartidoPrevia(pp, { silencioso: true }).catch(() => null);
-            }
         } catch (e) {}
 
         // 2) Verificar partidos finalizados (en scoreboard actual + pendientes en BD / observaciones_vivo / predicciones_previa)
