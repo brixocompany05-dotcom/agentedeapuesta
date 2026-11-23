@@ -2551,6 +2551,69 @@ test('48. Capas estratégicas sobre Dixon-Coles: Markov (Efecto Guion), Hawkes (
     assert.equal(/^UNDER_/.test(selFest70.jugada?.clave || ''), false, 'En un partido con 5 goles ya anotados no debe recomendar Under al min 70');
 });
 
+test('49. Arquitectura Cuantitativa Robusta: Offset Boosting 1X2 + Pesos 1/N_p, Auto-Gating Beta-Binomial, Lift Táctico y Fuerza Winsorizada/SoS', () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const GBM = require('./ia/ml_gbm');
+    const CAL = require('./ia/calibrador_vivo');
+
+    // 1. Offset Boosting 1X2 + Cluster Weighting en ml_gbm
+    const X = [[0.2, 1], [0.3, 1.2], [0.7, -1], [0.8, -1.2], [0.5, 0], [0.5, 0.1]];
+    const y = [0, 0, 2, 2, 1, 1];
+    const pesos = [0.5, 0.5, 1.5, 1.5, 1.0, 1.0];
+    const priors = [
+        [0.65, 0.22, 0.13], [0.68, 0.20, 0.12],
+        [0.12, 0.20, 0.68], [0.10, 0.20, 0.70],
+        [0.25, 0.50, 0.25], [0.24, 0.52, 0.24]
+    ];
+    const initLogits = priors.map(p => p.map(v => Math.log(v)));
+    const mod1X2 = GBM.entrenarMulticlase({ X, y, pesos, initLogits, nArboles: 6, maxDepth: 2, lr: 0.05, minHojas: 1, l2: 2.0 });
+    assert.equal(mod1X2.usaOffset, true);
+    const pred0 = GBM.predecirMulticlase(mod1X2, [0.25, 1.1], [0.66, 0.21, 0.13]);
+    assert.ok(pred0[0] > 0.65, 'Offset Boosting 1X2 debe preservar y afinar el prior de Poisson');
+
+    // 2. Auto-Gating Beta-Binomial por [Mercado x Franja de Minuto]
+    const dbMem = new DatabaseSync(':memory:');
+    dbMem.exec(`
+        CREATE TABLE predicciones_ia (
+            id TEXT PRIMARY KEY, partido_id TEXT, minuto INTEGER, mercado TEXT,
+            aprobado INTEGER, y_real INTEGER, acierto INTEGER, metadata_json TEXT,
+            fecha TEXT, fecha_analisis TEXT
+        );
+    `);
+    for (let i = 0; i < 10; i++) {
+        dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
+            `AG_FAIL_${i}`, `PID_F_${i}`, 62, 'Equipo (Apuesta Sin Empate - DNB)',
+            1, 2, i < 2 ? 1 : 0, JSON.stringify({ claveJugada: 'DNB_L' }),
+            '2026-11-22', '2026-11-22T12:00:00Z'
+        );
+        dbMem.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
+            `AG_WIN_${i}`, `PID_W_${i}`, 28, 'Más de 1.5 Goles',
+            1, 2, 1, JSON.stringify({ claveJugada: 'OVER_1.5' }),
+            '2026-11-22', '2026-11-22T12:00:00Z'
+        );
+    }
+    const ag = CAL.obtenerAutoGatingMercadoMinuto(dbMem);
+    const evFail = ag.evaluar('DNB_L', 62);
+    const evWin = ag.evaluar('OVER_1.5', 28);
+    assert.equal(evFail.vetado, true, 'Celda DNB en F50_69 con 2/10 aciertos debe quedar auto-vetada por Beta-Binomial');
+    assert.ok(evWin.bonoScore > 0, 'Celda OVER en F22_34 con 10/10 aciertos debe recibir bono positivo');
+
+    // 3. Fuerza Base Winsorizada + Strength of Schedule (posición en tabla)
+    const fTop = VIVO.estimarFuerzaBase({
+        ligaId: 'copa.test', local: 'EqA', visita: 'EqB',
+        formaL: { pj: 8, gfMedio: 3.8, gcMedio: 0.9 },
+        formaV: { pj: 8, gfMedio: 1.4, gcMedio: 1.4 },
+        tabla: { local: { rank: 2 }, visita: { rank: 16 } }
+    });
+    const fBot = VIVO.estimarFuerzaBase({
+        ligaId: 'copa.test', local: 'EqA', visita: 'EqB',
+        formaL: { pj: 8, gfMedio: 3.8, gcMedio: 0.9 },
+        formaV: { pj: 8, gfMedio: 1.4, gcMedio: 1.4 },
+        tabla: { local: { rank: 16 }, visita: { rank: 2 } }
+    });
+    assert.ok(fTop.lambdaBaseL > fBot.lambdaBaseL + 0.15, 'Strength of Schedule por tabla debe premiar al 2.º de la tabla frente al 16.º con mismo gfMedio');
+});
+
 
 
 

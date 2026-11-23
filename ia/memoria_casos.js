@@ -515,6 +515,73 @@ function ajustarLogRegL2(X, y, lr = 0.22, l2 = 0.015, epocas = 240) {
  * - `pBaseGol(r)`: probabilidad de >=1 gol restante según minuto (Poisson temporal).
  * - `pBase1X2(r)`: distribución 1X2 según marcador actual, tiempo restante y cuota pre-partido (si existe).
  */
+function calcularPrior1X2Offset(r, lamL90 = 1.45, lamV90 = 1.20, usarLiveOdds = true) {
+    const left = fracRestante(r);
+    let mL = lamL90 * left;
+    let mV = lamV90 * left;
+    const ph = Number(r.pre_h), pa = Number(r.pre_a);
+    if (ph > 1.01 && pa > 1.01) {
+        const iH = 1 / ph, iA = 1 / pa;
+        const sh = iH / (iH + iA);
+        const tot = (lamL90 + lamV90) * left;
+        mL = tot * (0.25 + 0.50 * sh);
+        mV = tot - mL;
+    }
+    const gl = Number(r.goles_l) || 0, gv = Number(r.goles_v) || 0;
+    const pB = [0, 0, 0];
+    for (let a = 0; a <= 8; a++) {
+        const pa2 = pois(a, mL);
+        for (let b = 0; b <= 8; b++) {
+            const pr = pa2 * pois(b, mV);
+            const fl = gl + a, fv = gv + b;
+            pB[fl > fv ? 0 : (fl === fv ? 1 : 2)] += pr;
+        }
+    }
+    const sb = pB[0] + pB[1] + pB[2] || 1;
+    const base3 = [U.clamp(pB[0] / sb, 0.01, 0.98), U.clamp(pB[1] / sb, 0.01, 0.98), U.clamp(pB[2] / sb, 0.01, 0.98)];
+
+    const lVivoL = Number(r.lambda_vivo_l);
+    const lVivoV = Number(r.lambda_vivo_v);
+    let pMix = base3;
+    if (Number.isFinite(lVivoL) && Number.isFinite(lVivoV) && lVivoL > 0.05 && lVivoV > 0.05) {
+        const vL = lVivoL * left, vV = lVivoV * left;
+        const pV = [0, 0, 0];
+        for (let a = 0; a <= 7; a++) {
+            const pa2 = pois(a, vL);
+            for (let b = 0; b <= 7; b++) {
+                const pr = pa2 * pois(b, vV);
+                const fl = gl + a, fv = gv + b;
+                pV[fl > fv ? 0 : (fl === fv ? 1 : 2)] += pr;
+            }
+        }
+        const sv = pV[0] + pV[1] + pV[2] || 1;
+        const wBase = (ph > 1.01 && pa > 1.01) ? 0.40 : 0.12;
+        pMix = [0, 1, 2].map(k => U.clamp(wBase * base3[k] + (1 - wBase) * (pV[k] / sv), 0.01, 0.98));
+    }
+
+    if (usarLiveOdds) {
+        const lh = Number(r.live_h), ld = Number(r.live_d), la = Number(r.live_a);
+        if (lh > 1.01 && ld > 1.01 && la > 1.01) {
+            const inv = [1 / lh, 1 / ld, 1 / la];
+            const tot = inv[0] + inv[1] + inv[2] || 1;
+            pMix = [0, 1, 2].map(k => U.clamp(0.35 * pMix[k] + 0.65 * (inv[k] / tot), 0.01, 0.98));
+        }
+    }
+    const sm = pMix[0] + pMix[1] + pMix[2] || 1;
+    return pMix.map(v => U.clamp(v / sm, 0.01, 0.98));
+}
+
+function calcularPesosPorPartido(filas) {
+    const conteo = new Map();
+    for (const r of filas) {
+        const pid = String(r.partido_id || '');
+        conteo.set(pid, (conteo.get(pid) || 0) + 1);
+    }
+    const raw = filas.map(r => 1 / Math.max(conteo.get(String(r.partido_id || '')) || 1, 1));
+    const media = raw.reduce((a, b) => a + b, 0) / Math.max(raw.length, 1);
+    return raw.map(w => +(w / Math.max(media, 1e-6)).toFixed(4));
+}
+
 function calcularBaselinesJustos(train) {
     const sumLeft = train.reduce((s, r) => s + fracRestante(r), 0);
     const sumRemL = train.reduce((s, r) => s + (Number(r.goles_restantes_l) || 0), 0);
@@ -549,8 +616,11 @@ function calcularBaselinesJustos(train) {
         const s = p[0] + p[1] + p[2] || 1;
         return [U.clamp(p[0] / s, 0.01, 0.98), U.clamp(p[1] / s, 0.01, 0.98), U.clamp(p[2] / s, 0.01, 0.98)];
     };
+    const setLiveHTrain = new Set(train.map(r => Number(r.live_h)).filter(v => Number.isFinite(v) && v > 1.01));
+    const usarLiveOddsPrior = setLiveHTrain.size >= 5;
+    const pPrior1X2 = r => calcularPrior1X2Offset(r, lamL90, lamV90, usarLiveOddsPrior);
 
-    return { lamTot90, lamL90, lamV90, pBaseGol, pBase1X2 };
+    return { lamTot90, lamL90, lamV90, usarLiveOddsPrior, pBaseGol, pBase1X2, pPrior1X2 };
 }
 
 /**
@@ -711,13 +781,22 @@ function entrenarWalkForward(dbOverride = null) {
             : true;
         const validado = llOutOfSample < (llBase - 0.003) && superaMercadoGol;
 
-        // 3) Modelo multiclase 1X2 (L / E / V en vivo) con GBDT vs baseline justo (Poisson + marcador + cuota pre) y cuota live 1X2
+        // 3) Modelo multiclase 1X2 (L / E / V en vivo) con Residual Offset Boosting desde Poisson/Dixon-Coles + Cluster Weighting por partido (1/N_p)
         const yRes = r => Number(r.final_l) > Number(r.final_v) ? 0 : (Number(r.final_l) === Number(r.final_v) ? 1 : 2);
         const yTrain3 = train.map(yRes);
         const yTest3 = test.map(yRes);
+        const pesosTrain = calcularPesosPorPartido(train);
+        const initLogitsTrain = train.map(r => bases.pPrior1X2(r).map(p => Math.log(Math.max(p, 0.01))));
         const gbm1X2 = GBM.entrenarMulticlase({
-            X: xTrainTree, y: yTrain3,
-            nArboles: 18, maxDepth: 2, lr: 0.08, minHojas: 10, l2: 3.5
+            X: xTrainTree,
+            y: yTrain3,
+            pesos: pesosTrain,
+            initLogits: initLogitsTrain,
+            nArboles: 12,
+            maxDepth: 2,
+            lr: 0.015,
+            minHojas: 12,
+            l2: 12.0
         });
 
         let ll1X2 = Infinity, ll1X2Base = Infinity;
@@ -727,7 +806,8 @@ function entrenarWalkForward(dbOverride = null) {
             let sG = 0, sB = 0;
             for (let i = 0; i < test.length; i++) {
                 const pBase3 = bases.pBase1X2(test[i]);
-                const p3 = GBM.predecirMulticlase(gbm1X2, xTestTree[i]) || pBase3;
+                const pPrior3 = bases.pPrior1X2(test[i]);
+                const p3 = GBM.predecirMulticlase(gbm1X2, xTestTree[i], pPrior3) || pPrior3;
                 const y = yTest3[i];
                 sG += -Math.log(Math.max(p3[y], 1e-6));
                 sB += -Math.log(Math.max(pBase3[y], 1e-6));
@@ -771,6 +851,8 @@ function entrenarWalkForward(dbOverride = null) {
             logLossGolModeloEnMuestraLive: llGolModeloEnMuestraLive,
             validadoWalkForward: validado,
             lamTot90: +bases.lamTot90.toFixed(4),
+            lamL90: +bases.lamL90.toFixed(4),
+            lamV90: +bases.lamV90.toFixed(4),
             pesosGolAdicional: validado ? w.map(v => +v.toFixed(6)) : null,
             gbmGol: (validado && (tipoElegido === 'GBDT' || tipoElegido === 'ENSEMBLE')) ? gbmGol : null,
             plattGol: (validado && (tipoElegido === 'GBDT' || tipoElegido === 'ENSEMBLE')) ? plattGol : null,
@@ -838,7 +920,10 @@ function predecir1X2ML(obs) {
     const xFull = extraerVectorML(obs);
     if (m.numFeatures && m.numFeatures !== xFull.length) return null;
     const xTree = xFull.slice(1);
-    return GBM.predecirMulticlase(m.gbm1X2, xTree);
+    const prior3 = m.gbm1X2.usaOffset
+        ? calcularPrior1X2Offset(obs, Number(m.lamL90) || 1.45, Number(m.lamV90) || 1.20)
+        : null;
+    return GBM.predecirMulticlase(m.gbm1X2, xTree, prior3);
 }
 
 function resumenObservaciones(dbOverride = null) {

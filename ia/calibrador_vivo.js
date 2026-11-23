@@ -404,6 +404,148 @@ function obtenerPesosActivos() {
     return { ...PESOS_DEFAULT, calibrado: false };
 }
 
+let cacheAutoGating = { ts: 0, data: null };
+
+function bucketMercadoVivo(clave, mercadoTxt = '') {
+    const c = String(clave || '').toUpperCase().trim();
+    if (c) {
+        if (c.startsWith('HT_OVER')) return 'HT_OVER';
+        if (c.startsWith('HT_')) return 'HT_1X2';
+        if (c.startsWith('OVER_')) return 'OVER';
+        if (c.startsWith('UNDER_')) return 'UNDER';
+        if (c === '1X' || c === 'X2') return 'DOBLE_OP';
+        if (c.startsWith('DNB_')) return 'DNB';
+        if (c === 'E') return 'EMPATE';
+        if (c === 'L' || c === 'V') return '1X2';
+        if (c.startsWith('BTTS')) return 'BTTS';
+        if (c.startsWith('PROX_GOL')) return 'PROX_GOL';
+    }
+    const m = String(mercadoTxt || '').toLowerCase();
+    if (!m) return null;
+    if (m.includes('1er tiempo') || m.includes('(1t)')) return m.includes('más de') ? 'HT_OVER' : 'HT_1X2';
+    if (m.includes('más de')) return 'OVER';
+    if (m.includes('menos de')) return 'UNDER';
+    if (m.includes('doble oportunidad') || m.includes('1x') || m.includes('x2')) return 'DOBLE_OP';
+    if (m.includes('sin empate') || m.includes('dnb')) return 'DNB';
+    if (m.startsWith('empate')) return 'EMPATE';
+    if (m.includes('ambos')) return 'BTTS';
+    if (m.includes('próximo gol')) return 'PROX_GOL';
+    if (m.includes('1x2') || m.includes('ganador')) return '1X2';
+    return null;
+}
+
+function franjaMinutoVivo(minuto) {
+    const m = Number(minuto) || 0;
+    if (m < 22) return 'F15_21';
+    if (m < 35) return 'F22_34';
+    if (m < 50) return 'F35_49';
+    if (m < 70) return 'F50_69';
+    return 'F70_89';
+}
+
+function obtenerAutoGatingMercadoMinuto(dbOverride = null) {
+    const neutro = {
+        celdas: {},
+        evaluar: () => ({ deltaUmbral: 0, bonoScore: 0, vetado: false, tasaBayes: 0.72, n: 0 })
+    };
+    if (process.env.NODE_TEST_CONTEXT && !dbOverride) return neutro;
+    if (!dbOverride && cacheAutoGating.data && (Date.now() - cacheAutoGating.ts) < 60 * 1000) {
+        return cacheAutoGating.data;
+    }
+
+    let db = dbOverride;
+    if (!db) {
+        try { db = require('../base_datos_quant').obtenerDB(); } catch (_) { return neutro; }
+    }
+    if (!db) return neutro;
+
+    const vistos = new Set();
+    const celdasRaw = {};
+    const registrarMuestra = (pid, bucket, franja, gano) => {
+        if (!pid || !bucket || !franja) return;
+        const kUnico = `${pid}|${bucket}|${franja}`;
+        if (vistos.has(kUnico)) return;
+        vistos.add(kUnico);
+        const kCelda = `${bucket}|${franja}`;
+        if (!celdasRaw[kCelda]) celdasRaw[kCelda] = { g: 0, n: 0 };
+        celdasRaw[kCelda].n += 1;
+        celdasRaw[kCelda].g += gano ? 1 : 0;
+    };
+
+    try {
+        const rowsIa = db.prepare(`
+            SELECT partido_id, minuto, mercado, acierto, metadata_json
+            FROM predicciones_ia
+            WHERE y_real IS NOT NULL AND aprobado = 1 AND acierto IN (0, 1) AND mercado IS NOT NULL
+            ORDER BY COALESCE(fecha_analisis, fecha) ASC, COALESCE(minuto, 0) ASC
+        `).all();
+        for (const r of rowsIa) {
+            let cl = null;
+            if (r.metadata_json) {
+                try { cl = JSON.parse(r.metadata_json)?.claveJugada || null; } catch (_) {}
+            }
+            const bucket = bucketMercadoVivo(cl, r.mercado);
+            const franja = franjaMinutoVivo(r.minuto);
+            registrarMuestra(String(r.partido_id), bucket, franja, Number(r.acierto) === 1);
+        }
+    } catch (_) {}
+
+    try {
+        const rowsObs = db.prepare(`
+            SELECT partido_id, minuto, jugada_clave, jugada_mercado, acierto_jugada
+            FROM observaciones_vivo
+            WHERE cerrado = 1 AND acierto_jugada IN (0, 1) AND (jugada_clave IS NOT NULL OR jugada_mercado IS NOT NULL)
+            ORDER BY fecha ASC, minuto ASC
+        `).all();
+        for (const r of rowsObs) {
+            const bucket = bucketMercadoVivo(r.jugada_clave, r.jugada_mercado);
+            const franja = franjaMinutoVivo(r.minuto);
+            registrarMuestra(String(r.partido_id), bucket, franja, Number(r.acierto_jugada) === 1);
+        }
+    } catch (_) {}
+
+    // Contracción Beta-Binomial (Empirical Bayes: prior m=6 alrededor de p0=0.72)
+    const mPrior = 6;
+    const p0 = 0.72;
+    const celdas = {};
+    for (const [k, st] of Object.entries(celdasRaw)) {
+        const pBayes = (st.g + mPrior * p0) / (st.n + mPrior);
+        const tasaEmp = st.g / Math.max(st.n, 1);
+        let deltaUmbral = 0;
+        if (st.n >= 4 && pBayes < 0.66) {
+            deltaUmbral = +clamp((0.68 - pBayes) * 0.35, 0.01, 0.06).toFixed(4);
+        } else if (st.n >= 6 && pBayes >= 0.76) {
+            deltaUmbral = -clamp((pBayes - 0.74) * 0.15, 0, 0.025).toFixed(4);
+        }
+        const bonoScore = st.n >= 4
+            ? +clamp((pBayes - p0) * 0.18, -0.045, 0.035).toFixed(4)
+            : 0;
+        const vetado = Boolean(st.n >= 8 && tasaEmp < 0.45 && pBayes < 0.55);
+        celdas[k] = {
+            n: st.n,
+            g: st.g,
+            tasaEmpirica: +tasaEmp.toFixed(4),
+            tasaBayes: +pBayes.toFixed(4),
+            deltaUmbral,
+            bonoScore,
+            vetado
+        };
+    }
+
+    const res = {
+        celdas,
+        evaluar(clave, minuto, mercadoTxt = '') {
+            const bucket = bucketMercadoVivo(clave, mercadoTxt);
+            const franja = franjaMinutoVivo(minuto);
+            const st = (bucket && franja) ? celdas[`${bucket}|${franja}`] : null;
+            if (!st) return { bucket, franja, deltaUmbral: 0, bonoScore: 0, vetado: false, tasaBayes: p0, n: 0 };
+            return { bucket, franja, ...st };
+        }
+    };
+    if (!dbOverride) cacheAutoGating = { ts: Date.now(), data: res };
+    return res;
+}
+
 if (require.main === module) {
     const res = calibrarPesosWalkForward(null, { guardarArchivo: true });
     console.log(JSON.stringify(res, null, 2));
@@ -417,5 +559,8 @@ module.exports = {
     extraerMuestrasCalibracion,
     calibrarPesosWalkForward,
     cargarCalibracionArchivo,
-    obtenerPesosActivos
+    obtenerPesosActivos,
+    bucketMercadoVivo,
+    franjaMinutoVivo,
+    obtenerAutoGatingMercadoMinuto
 };

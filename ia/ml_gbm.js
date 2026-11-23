@@ -102,6 +102,7 @@ function evaluarArbol(nodo, x) {
 function entrenarBinario({
     X,
     y,
+    pesos = null,
     nArboles = 24,
     maxDepth = 3,
     lr = 0.08,
@@ -111,7 +112,14 @@ function entrenarBinario({
 }) {
     if (!Array.isArray(X) || !X.length || X.length !== y.length) return null;
     const n = X.length;
-    const pBase = U.clamp(y.reduce((s, v) => s + (v ? 1 : 0), 0) / n, 0.02, 0.98);
+    const tienePesos = Array.isArray(pesos) && pesos.length === n;
+    let sumY = 0, sumW = 0;
+    for (let i = 0; i < n; i++) {
+        const wi = tienePesos ? (Number(pesos[i]) || 1) : 1;
+        sumY += wi * (y[i] ? 1 : 0);
+        sumW += wi;
+    }
+    const pBase = U.clamp(sumY / Math.max(sumW, 1e-6), 0.02, 0.98);
     const baseScore = +Math.log(pBase / (1 - pBase)).toFixed(6);
     const raw = new Array(n).fill(baseScore);
     const arboles = [];
@@ -122,9 +130,10 @@ function entrenarBinario({
         const grad = new Array(n);
         const hess = new Array(n);
         for (let i = 0; i < n; i++) {
+            const wi = tienePesos ? (Number(pesos[i]) || 1) : 1;
             const p = sigmoid(raw[i]);
-            grad[i] = p - (y[i] ? 1 : 0);
-            hess[i] = Math.max(p * (1 - p), 1e-4);
+            grad[i] = wi * (p - (y[i] ? 1 : 0));
+            hess[i] = wi * Math.max(p * (1 - p), 1e-4);
         }
         const arbol = construirArbol(X, grad, hess, todosIdx, 0, opts);
         if (arbol.hoja && Math.abs(arbol.v) < 1e-5) break;
@@ -161,6 +170,8 @@ function predecirBinario(modelo, x) {
 function entrenarMulticlase({
     X,
     y,
+    pesos = null,
+    initLogits = null,
     clases = 3,
     nArboles = 18,
     maxDepth = 2,
@@ -171,12 +182,22 @@ function entrenarMulticlase({
 }) {
     if (!Array.isArray(X) || !X.length || X.length !== y.length) return null;
     const n = X.length;
+    const tienePesos = Array.isArray(pesos) && pesos.length === n;
     const counts = new Array(clases).fill(1);
-    for (const yi of y) if (yi >= 0 && yi < clases) counts[yi]++;
+    for (let i = 0; i < n; i++) {
+        const yi = y[i];
+        const wi = tienePesos ? (Number(pesos[i]) || 1) : 1;
+        if (yi >= 0 && yi < clases) counts[yi] += wi;
+    }
     const tot = counts.reduce((s, c) => s + c, 0);
     const baseScores = counts.map(c => +Math.log(Math.max(c / tot, 0.01)).toFixed(6));
 
-    const logits = Array.from({ length: n }, () => baseScores.slice());
+    const usaOffset = Array.isArray(initLogits) && initLogits.length === n;
+    const logits = Array.from({ length: n }, (_, i) =>
+        (usaOffset && Array.isArray(initLogits[i]) && initLogits[i].length === clases)
+            ? initLogits[i].map(v => Number(v) || 0)
+            : baseScores.slice()
+    );
     const bloques = [];
     const todosIdx = Array.from({ length: n }, (_, i) => i);
     const opts = { maxDepth, minHojas, l2, lambdaSplit };
@@ -188,10 +209,11 @@ function entrenarMulticlase({
             const grad = new Array(n);
             const hess = new Array(n);
             for (let i = 0; i < n; i++) {
+                const wi = tienePesos ? (Number(pesos[i]) || 1) : 1;
                 const p = probs[i][k];
                 const yk = y[i] === k ? 1 : 0;
-                grad[i] = p - yk;
-                hess[i] = Math.max(2 * p * (1 - p), 1e-4);
+                grad[i] = wi * (p - yk);
+                hess[i] = wi * Math.max(2 * p * (1 - p), 1e-4);
             }
             const arbol = construirArbol(X, grad, hess, todosIdx, 0, opts);
             arbolesRonda.push(arbol);
@@ -206,6 +228,7 @@ function entrenarMulticlase({
         tipo: 'GBDT_MULTICLASE',
         clases,
         baseScores,
+        usaOffset,
         lr,
         numFeatures: X[0].length,
         nArboles: bloques.length,
@@ -213,10 +236,12 @@ function entrenarMulticlase({
     };
 }
 
-function predecirMulticlase(modelo, x) {
+function predecirMulticlase(modelo, x, baseProbs = null) {
     if (!modelo || !Array.isArray(modelo.bloques) || !Array.isArray(x)) return null;
     if (modelo.numFeatures && x.length !== modelo.numFeatures) return null;
-    const logits = (modelo.baseScores || [0, 0, 0]).slice();
+    const logits = (Array.isArray(baseProbs) && baseProbs.length === (modelo.clases || 3))
+        ? baseProbs.map(p => Math.log(Math.max(Number(p) || 0.01, 0.01)))
+        : (modelo.baseScores || [0, 0, 0]).slice();
     const lr = Number(modelo.lr) || 0.08;
     for (const ronda of modelo.bloques) {
         const trees = Array.isArray(ronda) ? ronda : ronda?.trees;
