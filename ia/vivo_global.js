@@ -1756,16 +1756,6 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 });
             }
         }
-        if (min <= 36 && estado.ht?.pGolAntesDescanso >= 0.60) {
-            candsPrevio.push({
-                clave: `HT_OVER_${lineaST}`, tipo: 'PRIMER_TIEMPO',
-                mercado: `Más de ${lineaST} Goles (1er Tiempo)`,
-                jugadaLimpia: `Más de ${lineaST} Goles en 1er Tiempo (1T)`,
-                score: +(estado.ht.pGolAntesDescanso - 0.05).toFixed(4),
-                explicacion: `Aciertas si cae al menos un gol antes del descanso (1T > ${lineaST}).`
-            });
-        }
-
         if (candsPrevio.length > 0) {
             candsPrevio.sort((a, b) => b.score - a.score);
             const principalST = candsPrevio[0];
@@ -2246,7 +2236,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 explicacion: `Aciertas si cae al menos un gol más antes del pitazo del descanso (1T > ${lineaInmediata}).`
             });
         }
-        if (gL === gV && min >= 31 && min <= 40 && (estado.lambdaVivoL + estado.lambdaVivoV) <= 1.65 && estado.sotL === estado.sotV && (estado.corL + estado.corV) <= 2 && h.pE >= 0.66 && sotTotal <= 3 && (estado.shotsL + estado.shotsV) <= 6) {
+        const tirosRealesConfirmadosHT = (estado.shotsL + estado.shotsV) >= 2 && (estado.clrL + estado.clrV + estado.sotL + estado.sotV) >= 2;
+        if (gL === gV && tirosRealesConfirmadosHT && min >= 36 && min <= 40 && (estado.lambdaVivoL + estado.lambdaVivoV) <= 1.65 && estado.sotL === estado.sotV && (estado.corL + estado.corV) <= 2 && h.pE >= 0.66 && sotTotal <= 3 && (estado.shotsL + estado.shotsV) <= 6) {
             candidatos.push({
                 clave: 'HT_E',
                 tipo: 'PRIMER_TIEMPO',
@@ -2277,7 +2268,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 });
             }
         }
-        if (min >= 31 && min <= 41 && (estado.lambdaVivoL + estado.lambdaVivoV) <= 1.65 && estado.sotL === estado.sotV && (estado.corL + estado.corV) <= 2 && ritmoBajo && !peligrososRealesUnder && (estado.shotsL + estado.shotsV) <= 6 && (1 - h.pGolAntesDescanso) >= 0.72) {
+        if (tirosRealesConfirmadosHT && min >= 36 && min <= 41 && (estado.lambdaVivoL + estado.lambdaVivoV) <= 1.65 && estado.sotL === estado.sotV && (estado.corL + estado.corV) <= 2 && ritmoBajo && !peligrososRealesUnder && (estado.shotsL + estado.shotsV) <= 6 && (1 - h.pGolAntesDescanso) >= 0.72) {
             candidatos.push({
                 clave: `HT_UNDER_${lineaInmediata}`,
                 tipo: 'PRIMER_TIEMPO',

@@ -17,7 +17,8 @@
     "prediccion": "node ia/mercados.js",
     "firebase:subir": "node ia/subir_firebase.js",
     "turso:migrar": "node ia/migrar_a_turso.js",
-    "calibrar:vivo": "node ia/calibrador_vivo.js"
+    "calibrar:vivo": "node ia/calibrador_vivo.js",
+    "validar:real": "node ia/validar_real.js"
   },
   "keywords": [
     "sports",
