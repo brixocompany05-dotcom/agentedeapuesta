@@ -1262,9 +1262,19 @@ function calcularEstadoEnVivo(ctx) {
     if (posesionEsterilL) multL *= 0.80;
     if (posesionEsterilV) multV *= 0.80;
 
-    // Muro defensivo rival: muchos despejes / bloqueos concediendo casi nada al arco
-    const muroDefensivoContraL = ctx.telemetriaDisponible && min >= 30 && ((clrV >= 14 && sotL <= 2) || (blkV >= 5 && clrV >= 6 && sotL <= 2 && shotsL >= 7));
-    const muroDefensivoContraV = ctx.telemetriaDisponible && min >= 30 && ((clrL >= 14 && sotV <= 2) || (blkL >= 5 && clrL >= 6 && sotV <= 2 && shotsV >= 7));
+    // Muro defensivo rival: muchos despejes / bloqueos concediendo casi nada al arco o cero ocasiones claras
+    const sinOcasionClaraL = !cv || !cv.tieneComentario || (Number(cv.ocasionClaraL) || 0) === 0;
+    const sinOcasionClaraV = !cv || !cv.tieneComentario || (Number(cv.ocasionClaraV) || 0) === 0;
+    const muroDefensivoContraL = ctx.telemetriaDisponible && min >= 30 && (
+        (clrV >= 14 && sotL <= 2) ||
+        (clrV >= 18 && sotL <= 3 && sinOcasionClaraL) ||
+        (blkV >= 5 && clrV >= 6 && sotL <= 2 && shotsL >= 7)
+    );
+    const muroDefensivoContraV = ctx.telemetriaDisponible && min >= 30 && (
+        (clrL >= 14 && sotV <= 2) ||
+        (clrL >= 18 && sotV <= 3 && sinOcasionClaraV) ||
+        (blkL >= 5 && clrL >= 6 && sotV <= 2 && shotsV >= 7)
+    );
     if (muroDefensivoContraL) multL *= 0.85;
     if (muroDefensivoContraV) multV *= 0.85;
 
@@ -1725,7 +1735,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 explicacion: `Ganas si gana ${visita}. Si termina empatado te reembolsan la apuesta.`
             });
         }
-        if (p.alMenosUnGolMas >= 0.82 && ((formaL?.gfMedio || 0) + (formaV?.gfMedio || 0)) >= 3.2) {
+        if (min >= 20 && p.alMenosUnGolMas >= 0.82 && ((formaL?.gfMedio || 0) + (formaV?.gfMedio || 0)) >= 3.2) {
             if (lineaST === 0.5 && min < 50) {
                 if (p.over15 >= 0.72) {
                     candsPrevio.push({
@@ -1985,8 +1995,14 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
 
     const umbralGanadorL = ((gL <= gV || min < 55) ? 0.74 : 0.76) + deltaCalidad;
     const umbralGanadorV = ((gV <= gL || min < 55) ? 0.74 : 0.76) + deltaCalidad;
-    const acorraladoDefendiendoL = gL - gV === 1 && min >= 45 && estado.clrL >= 16 && (estado.shotsL <= estado.shotsV + 2 || estado.clrL >= estado.clrV * 2);
-    const acorraladoDefendiendoV = gV - gL === 1 && min >= 45 && estado.clrV >= 16 && (estado.shotsV <= estado.shotsL + 2 || estado.clrV >= estado.clrL * 2);
+    const acorraladoDefendiendoL = min >= 45 && estado.clrL >= 16 && (
+        (gL - gV === 1 && (estado.shotsL <= estado.shotsV + 2 || estado.clrL >= estado.clrV * 2)) ||
+        (gL === gV && estado.clrL >= 20 && estado.clrL >= estado.clrV * 1.8 && estado.posV >= 51)
+    );
+    const acorraladoDefendiendoV = min >= 45 && estado.clrV >= 16 && (
+        (gV - gL === 1 && (estado.shotsV <= estado.shotsL + 2 || estado.clrV >= estado.clrL * 2)) ||
+        (gL === gV && estado.clrV >= 20 && estado.clrV >= estado.clrL * 1.8 && estado.posL >= 51)
+    );
 
     if (!vetadoL && !ventajaObviaL && !acorraladoDefendiendoL && !(estado.muroDefensivoContraL && gL <= gV) && dominaL && p.L >= umbralGanadorL) {
         candidatos.push({
@@ -2048,8 +2064,14 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const sinMuroBloqueante = !(estado.muroDefensivoContraL || estado.muroDefensivoContraV) || sotTotal >= 5;
     const ventajaComodaSinRespuesta = lineaInmediata >= 2.5 && diferenciaGoles >= 2 &&
         Math.min(estado.sotL, estado.sotV) < 2 && sotTotal < 7;
+    // Regresión a la media tras sobre-eficiencia temprana: ya cayeron >=2 goles con muy poco xG, pocos tiros (<=8) y casi sin córners (<=2)
+    const sobreEficienciaSinVolumen = estado.golesActuales >= 2 &&
+        (estado.golesActuales - (estado.xgVivoL + estado.xgVivoV)) >= 0.90 &&
+        (estado.shotsL + estado.shotsV) <= 8 &&
+        (estado.corL + estado.corV) <= 2 &&
+        (sotTotal - estado.golesActuales) <= 2;
 
-    if (!ventajaComodaSinRespuesta && !sequiaReciente && !perdedorSinAtaque && !despejesAltos && !partidoTrabado && !ambosMuros && sinMuroBloqueante && min <= 82 && presionAlta && p.alMenosUnGolMas >= umbralGol) {
+    if (!ventajaComodaSinRespuesta && !sobreEficienciaSinVolumen && !sequiaReciente && !perdedorSinAtaque && !despejesAltos && !partidoTrabado && !ambosMuros && sinMuroBloqueante && min <= 82 && presionAlta && p.alMenosUnGolMas >= umbralGol) {
         const dominadorClaroL = min >= 25 && gL <= gV && !vetadoL && !estado.muroDefensivoContraL && estado.sotL >= estado.sotV + 4 && estado.xgVivoL >= estado.xgVivoV * 2.0 && p.proxGolL >= 0.62;
         const dominadorClaroV = min >= 25 && gV <= gL && !vetadoV && !estado.muroDefensivoContraV && estado.sotV >= estado.sotL + 4 && estado.xgVivoV >= estado.xgVivoL * 2.0 && p.proxGolV >= 0.62;
 
@@ -2155,7 +2177,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const dominioTardioSuficienteV = min < 58 || gL !== gV || estado.shotsV >= estado.shotsL - 1 || estado.sotV >= estado.sotL + 3;
 
     // Evitar doble oportunidad / DNB triviales sobre súper-favoritos (p.L >= 0.65 ya se evalúa como Ganador Directo, nunca como 1X/DNB de cuota ~1.02)
-    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && gL <= gV && min >= 25 && dominaL && dominioTardioSuficienteL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.dnbL >= minDnbParaDoble && p.L < 0.65 && diferenciaGoles <= 1) {
+    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && !acorraladoDefendiendoL && !estado.muroDefensivoContraL && gL <= gV && min >= 25 && dominaL && dominioTardioSuficienteL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.dnbL >= minDnbParaDoble && p.L < 0.65 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: '1X',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -2165,7 +2187,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && gV <= gL && min >= 25 && dominaV && dominioTardioSuficienteV && estado.sotV >= 3 && p.X2 >= umbralDoble && p.dnbV >= minDnbParaDoble && p.V < 0.65 && diferenciaGoles <= 1) {
+    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && !acorraladoDefendiendoV && !estado.muroDefensivoContraV && gV <= gL && min >= 25 && dominaV && dominioTardioSuficienteV && estado.sotV >= 3 && p.X2 >= umbralDoble && p.dnbV >= minDnbParaDoble && p.V < 0.65 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: 'X2',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -2175,7 +2197,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${visita} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && !estado.muroDefensivoContraL && dominaL && dominioTardioSuficienteL && p.dnbL >= umbralDnb && p.L < 0.65 && gL <= gV) {
+    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && !acorraladoDefendiendoL && !estado.muroDefensivoContraL && dominaL && dominioTardioSuficienteL && p.dnbL >= umbralDnb && p.L < 0.65 && gL <= gV) {
         candidatos.push({
             clave: 'DNB_L',
             tipo: 'DNB',
@@ -2185,7 +2207,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.`
         });
     }
-    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && !estado.muroDefensivoContraV && dominaV && dominioTardioSuficienteV && p.dnbV >= umbralDnb && p.V < 0.65 && gV <= gL) {
+    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && !acorraladoDefendiendoV && !estado.muroDefensivoContraV && dominaV && dominioTardioSuficienteV && p.dnbV >= umbralDnb && p.V < 0.65 && gV <= gL) {
         candidatos.push({
             clave: 'DNB_V',
             tipo: 'DNB',
