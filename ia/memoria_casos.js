@@ -564,7 +564,7 @@ function calcularPrior1X2Offset(r, lamL90 = 1.45, lamV90 = 1.20, usarLiveOdds = 
         if (lh > 1.01 && ld > 1.01 && la > 1.01) {
             const inv = [1 / lh, 1 / ld, 1 / la];
             const tot = inv[0] + inv[1] + inv[2] || 1;
-            pMix = [0, 1, 2].map(k => U.clamp(0.35 * pMix[k] + 0.65 * (inv[k] / tot), 0.01, 0.98));
+            pMix = [0, 1, 2].map(k => U.clamp(0.25 * pMix[k] + 0.75 * (inv[k] / tot), 0.01, 0.98));
         }
     }
     const sm = pMix[0] + pMix[1] + pMix[2] || 1;
@@ -637,11 +637,26 @@ function entrenarWalkForward(dbOverride = null) {
         const db = dbOverride || obtenerDBPorDefecto();
         asegurarTablaObservaciones(db);
         backfillPreCuotasDesdePredicciones(db);
-        const filas = db.prepare(`
+        const filasCrudas = db.prepare(`
             SELECT * FROM observaciones_vivo
             WHERE cerrado = 1 AND minuto BETWEEN 10 AND 83
             ORDER BY fecha ASC, minuto ASC
         `).all();
+
+        let filas = filasCrudas;
+        if (filasCrudas.length > 1400) {
+            const porPid = new Map();
+            for (const f of filasCrudas) {
+                const pid = String(f.partido_id);
+                if (!porPid.has(pid)) porPid.set(pid, []);
+                porPid.get(pid).push(f);
+            }
+            filas = [];
+            for (const arr of porPid.values()) {
+                if (arr.length <= 3) filas.push(...arr);
+                else filas.push(arr[0], arr[Math.floor(arr.length / 2)], arr[arr.length - 1]);
+            }
+        }
 
         const partidosUnicos = new Set(filas.map(f => f.partido_id));
         if (filas.length < 60 || partidosUnicos.size < 25) {

@@ -428,6 +428,7 @@ async function hidratarDesdeTurso() {
     let restauradosFilas = 0;
     for (const { tabla } of TABLAS_SQLITE) {
         try {
+            await new Promise(resolve => setImmediate(resolve));
             const cols = dbSqlite.prepare(`PRAGMA table_info(${tabla})`).all().map(c => c.name);
             if (!cols.length) continue;
             const rTab = await ejecutarSql(`SELECT * FROM ${tabla}`);

@@ -371,7 +371,7 @@ async function configurarWebhookTelegram(urlPublica) {
  * Cero alertas no pedidas, cero tickets, cero consumo LLM.
  */
 let cicloCentinelaEnCurso = false;
-let ultimoEntrenamientoWfMs = 0;
+let ultimoEntrenamientoWfMs = Date.now();
 
 async function cicloCentinela() {
     if (cicloCentinelaEnCurso) return;
@@ -786,11 +786,11 @@ async function iniciarCentinela() {
             })
             .catch(() => {})
             .finally(() => {
-                cicloCentinela();
+                setTimeout(cicloCentinela, 8000);
             });
     } catch (e) {
         promesaHidratacion = Promise.resolve();
-        cicloCentinela();
+        setTimeout(cicloCentinela, 8000);
     }
 
     const urlPublica = process.env.RENDER_EXTERNAL_URL || process.env.APP_URL;
@@ -801,6 +801,18 @@ async function iniciarCentinela() {
             setInterval(escucharMensajesTelegram, 2500);
         }
     } else {
+        try {
+            const conf = obtenerConfigTelegram();
+            if (conf.activo && conf.botToken && conf.botToken !== 'TU_BOT_TOKEN_AQUI') {
+                await fetch(`https://api.telegram.org/bot${conf.botToken}/deleteWebhook`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ drop_pending_updates: false }),
+                    signal: AbortSignal.timeout(8000)
+                });
+                registrarLog('🔄 Webhook liberado para escucha directa (polling) en local.');
+            }
+        } catch (e) {}
         escucharMensajesTelegram();
         setInterval(escucharMensajesTelegram, 2500);
     }
