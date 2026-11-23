@@ -1385,11 +1385,11 @@ function calcularEstadoEnVivo(ctx) {
             multV *= 1.10;
             multL *= 1.04;
             guionMarkov = 'FAVORITO_REMONTANDO';
-        } else if (min >= 30 && diffGoles === 1 && sotV <= 1 && shotsV <= maxShotsPasivo && (delta?.deltaSotV || 0) === 0 && presionRec10V <= 2) {
+        } else if (min >= 30 && diffGoles === 1 && sotV <= 1 && shotsV <= 3 && (sotL + sotV) <= 4 && shotsL <= 6 && (delta?.deltaSotV || 0) === 0 && presionRec10V <= 2) {
             multL *= 0.88;
             multV *= 0.84;
             guionMarkov = 'VENTAJA_CONGELADA';
-        } else if (min >= 30 && diffGoles === -1 && sotL <= 1 && shotsL <= maxShotsPasivo && (delta?.deltaSotL || 0) === 0 && presionRec10L <= 2) {
+        } else if (min >= 30 && diffGoles === -1 && sotL <= 1 && shotsL <= 3 && (sotL + sotV) <= 4 && shotsV <= 6 && (delta?.deltaSotL || 0) === 0 && presionRec10L <= 2) {
             multV *= 0.88;
             multL *= 0.84;
             guionMarkov = 'VENTAJA_CONGELADA';
@@ -2150,9 +2150,9 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
 
     const umbralDoble = 0.80 + deltaCalidad;
     const umbralDnb = 0.72 + deltaCalidad;
-    const minDnbParaDoble = (min >= 58 && gL === gV) ? 0.62 : 0.56;
-    const dominioTardioSuficienteL = min < 58 || gL !== gV || estado.sotL >= estado.sotV + 3 || (estado.hawkesL || 0) >= (estado.hawkesV || 0) + 0.15;
-    const dominioTardioSuficienteV = min < 58 || gL !== gV || estado.sotV >= estado.sotL + 3 || (estado.hawkesV || 0) >= (estado.hawkesL || 0) + 0.15;
+    const minDnbParaDoble = (min >= 58 && gL === gV) ? 0.52 : 0.50;
+    const dominioTardioSuficienteL = min < 58 || gL !== gV || estado.shotsL >= estado.shotsV - 1 || estado.sotL >= estado.sotV + 3;
+    const dominioTardioSuficienteV = min < 58 || gL !== gV || estado.shotsV >= estado.shotsL - 1 || estado.sotV >= estado.sotL + 3;
 
     // Evitar doble oportunidad / DNB triviales sobre súper-favoritos (p.L >= 0.65 ya se evalúa como Ganador Directo, nunca como 1X/DNB de cuota ~1.02)
     if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && gL <= gV && min >= 25 && dominaL && dominioTardioSuficienteL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.dnbL >= minDnbParaDoble && p.L < 0.65 && diferenciaGoles <= 1) {
