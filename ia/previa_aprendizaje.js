@@ -140,7 +140,8 @@ function registrarPronosticoPrevia(analisis, dbOverride = null) {
             fila.creado_el
         );
 
-        if (infoSql.changes > 0 && !dbOverride) {
+        const esDbPrincipal = !dbOverride || dbOverride === obtenerDB();
+        if (infoSql.changes > 0 && esDbPrincipal) {
             tursoSync()?.upsertFilas('predicciones_previa', [fila], db).catch(() => {});
         }
         return fila;
@@ -199,7 +200,8 @@ function cerrarPronosticoPrevia(partidoId, { gL, gV, gL_HT = null, gV_HT = null 
         );
 
         const actualizada = db.prepare(`SELECT * FROM predicciones_previa WHERE partido_id = ?`).get(String(partidoId));
-        if (actualizada && !dbOverride) {
+        const esDbPrincipal = !dbOverride || dbOverride === obtenerDB();
+        if (actualizada && esDbPrincipal) {
             tursoSync()?.upsertFilas('predicciones_previa', [actualizada], db).catch(() => {});
         }
         return actualizada;

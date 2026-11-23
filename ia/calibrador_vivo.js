@@ -186,6 +186,48 @@ function extraerMuestrasCalibracion(dbOverride = null) {
             y1X2: fgL > fgV ? 0 : (fgL === fgV ? 1 : 2)
         });
     }
+
+    try {
+        const obsRows = db.prepare(`
+            SELECT partido_id, liga_id, minuto, goles_l, goles_v, final_l, final_v,
+                   sot_l, sot_v, shots_l, shots_v, cor_l, cor_v
+            FROM observaciones_vivo
+            WHERE cerrado = 1 AND minuto BETWEEN 12 AND 82
+            ORDER BY fecha ASC, minuto ASC
+        `).all();
+        for (const r of obsRows) {
+            const pid = String(r.partido_id || '');
+            if (!pid || vistos.has(pid)) continue;
+            const shotsL = Number(r.shots_l) || 0, shotsV = Number(r.shots_v) || 0;
+            const sotL = Number(r.sot_l) || 0, sotV = Number(r.sot_v) || 0;
+            if (shotsL + shotsV + sotL + sotV === 0) continue;
+            const fgL = Number(r.final_l), fgV = Number(r.final_v);
+            if (!Number.isFinite(fgL) || !Number.isFinite(fgV)) continue;
+            const gL = Number(r.goles_l) || 0, gV = Number(r.goles_v) || 0;
+            const golesRestReal = Math.max(0, (fgL + fgV) - (gL + gV));
+            vistos.add(pid);
+            muestras.push({
+                partidoId: pid,
+                liga: String(r.liga_id || 'global'),
+                min: Number(r.minuto),
+                gL,
+                gV,
+                sotL,
+                sotV,
+                shotsL,
+                shotsV,
+                corL: Number(r.cor_l) || 0,
+                corV: Number(r.cor_v) || 0,
+                lamBaseL: 1.35,
+                lamBaseV: 1.15,
+                tieneLamBaseReal: false,
+                golesRestReal,
+                yMasGol: golesRestReal > 0 ? 1 : 0,
+                y1X2: fgL > fgV ? 0 : (fgL === fgV ? 1 : 2)
+            });
+        }
+    } catch (_) {}
+
     return muestras;
 }
 
@@ -319,8 +361,15 @@ function calibrarPesosWalkForward(dbOverride = null, opts = {}) {
 
 function guardarCalibracionArchivo(obj) {
     try {
+        if (!obj?.validadoWalkForward) {
+            const previo = cargarCalibracionArchivo();
+            if (previo?.validadoWalkForward) return;
+        }
         fs.writeFileSync(RUTA_CALIBRACION, JSON.stringify(obj, null, 2), 'utf8');
         cacheArchivo = { ts: Date.now(), data: obj };
+        if (!process.env.NODE_TEST_CONTEXT) {
+            try { require('./firebase_sync').syncSistema('calibracion_vivo', obj); } catch (_) {}
+        }
     } catch (e) {}
 }
 

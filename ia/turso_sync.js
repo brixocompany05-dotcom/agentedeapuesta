@@ -17,6 +17,7 @@ const RAIZ = path.resolve(__dirname, '..');
 const RUTAS_JSON_SISTEMA = [
     { docId: 'conocimiento_vivo', ruta: path.join(__dirname, 'conocimiento_vivo.json') },
     { docId: 'modelo_vivo_aprendido', ruta: path.join(__dirname, 'modelo_vivo_aprendido.json') },
+    { docId: 'calibracion_vivo', ruta: path.join(__dirname, 'calibracion_vivo.json') },
     { docId: 'parametros_candidato', ruta: path.join(__dirname, 'parametros_candidato.json') },
     { docId: 'analisis_calibracion', ruta: path.join(__dirname, 'analisis_calibracion.json') },
     { docId: 'ratings', ruta: path.join(RAIZ, 'ratings.json') },
@@ -433,7 +434,7 @@ async function hidratarDesdeTurso() {
             if (!rTab.ok || !rTab.rows.length) continue;
 
             const placeholders = cols.map(() => '?').join(',');
-            const stmt = dbSqlite.prepare(`INSERT OR IGNORE INTO ${tabla} (${cols.join(',')}) VALUES (${placeholders})`);
+            const stmt = dbSqlite.prepare(`INSERT OR REPLACE INTO ${tabla} (${cols.join(',')}) VALUES (${placeholders})`);
             dbSqlite.exec('BEGIN');
             try {
                 for (const data of rTab.rows) {

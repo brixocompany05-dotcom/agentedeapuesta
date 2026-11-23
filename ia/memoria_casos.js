@@ -492,8 +492,10 @@ const fact = k => { let f = 1; for (let i = 2; i <= k; i++) f *= i; return f; };
 const pois = (k, m) => Math.exp(-m) * (m ** k) / fact(k);
 const fracRestante = r => Math.max(1, 95 - (Number(r.minuto) || 0)) / 90;
 
-function ajustarLogRegL2(X, y, lr = 0.08, l2 = 0.02, epocas = 180) {
+function ajustarLogRegL2(X, y, lr = 0.22, l2 = 0.015, epocas = 240) {
     const w = new Array(X[0].length).fill(0);
+    const p0 = U.clamp(y.reduce((a, b) => a + b, 0) / Math.max(y.length, 1), 0.05, 0.95);
+    w[0] = Math.log(p0 / (1 - p0));
     for (let ep = 0; ep < epocas; ep++) {
         const grad = new Array(w.length).fill(0);
         for (let i = 0; i < X.length; i++) {
@@ -618,21 +620,24 @@ function entrenarWalkForward(dbOverride = null) {
         if (trainPartidos.length >= 9 && train.length >= 40) {
             const foldDe = new Map();
             trainPartidos.forEach((pid, idx) => foldDe.set(pid, idx % 3));
-            const oofLR = [], oofGB = [], oofY = [];
+            const oofLR = [], oofGB = [], oofBase = [], oofY = [];
             for (let f = 0; f < 3; f++) {
-                const subXFull = [], subXTree = [], subY = [], valXFull = [], valXTree = [], valY = [];
+                const subTrainRows = [], subXFull = [], subXTree = [], subY = [], valRows = [], valXFull = [], valXTree = [], valY = [];
                 for (let i = 0; i < train.length; i++) {
                     if (foldDe.get(train[i].partido_id) === f) {
+                        valRows.push(train[i]);
                         valXFull.push(xTrainFull[i]);
                         valXTree.push(xTrainTree[i]);
                         valY.push(yTrain[i]);
                     } else {
+                        subTrainRows.push(train[i]);
                         subXFull.push(xTrainFull[i]);
                         subXTree.push(xTrainTree[i]);
                         subY.push(yTrain[i]);
                     }
                 }
                 if (subXFull.length >= 20 && valXFull.length >= 8) {
+                    const basesFold = calcularBaselinesJustos(subTrainRows);
                     const wFold = ajustarLogRegL2(subXFull, subY);
                     const modFold = GBM.entrenarBinario({ X: subXTree, y: subY, nArboles: 24, maxDepth: 3, lr: 0.08, minHojas: 8, l2: 2.5 });
                     for (let k = 0; k < valXFull.length; k++) {
@@ -640,6 +645,7 @@ function entrenarWalkForward(dbOverride = null) {
                         const pG = modFold ? GBM.predecirBinario(modFold, valXTree[k]) : pL;
                         oofLR.push(pL);
                         oofGB.push(pG);
+                        oofBase.push(basesFold.pBaseGol(valRows[k]));
                         oofY.push(valY[k]);
                     }
                 }
@@ -654,7 +660,7 @@ function entrenarWalkForward(dbOverride = null) {
                         oofGBFinal = oofCal;
                     }
                 }
-                const oofEns = oofLR.map((p, i) => 0.4 * p + 0.6 * oofGBFinal[i]);
+                const oofEns = oofGBFinal.map((p, i) => 0.55 * p + 0.45 * oofBase[i]);
                 const opcionesOOF = [
                     { tipo: 'GBDT', ll: llArr(oofGBFinal, oofY) },
                     { tipo: 'ENSEMBLE', ll: llArr(oofEns, oofY) },
@@ -664,12 +670,13 @@ function entrenarWalkForward(dbOverride = null) {
             }
         }
 
+        const pBaseTestArr = test.map(bases.pBaseGol);
         const predsLR = xTestFull.map(x => sigmoid(dot(w, x)));
         const predsGBDT = gbmGol ? xTestTree.map(x => GBM.predecirBinario(gbmGol, x)) : predsLR;
         const predsGBDTFinal = plattGol ? predsGBDT.map(p => GBM.aplicarPlatt(p, plattGol)) : predsGBDT;
-        const predsEnsFinal = predsLR.map((p, i) => 0.4 * p + 0.6 * predsGBDTFinal[i]);
+        const predsEnsFinal = predsGBDTFinal.map((p, i) => 0.55 * p + 0.45 * pBaseTestArr[i]);
 
-        const llBase = llArr(test.map(bases.pBaseGol), yTest);
+        const llBase = llArr(pBaseTestArr, yTest);
         const llLR = llArr(predsLR, yTest);
         const llGBDT = llArr(predsGBDTFinal, yTest);
         const llEns = llArr(predsEnsFinal, yTest);
@@ -763,6 +770,7 @@ function entrenarWalkForward(dbOverride = null) {
             logLossGolMercadoLive: llGolMercadoLive,
             logLossGolModeloEnMuestraLive: llGolModeloEnMuestraLive,
             validadoWalkForward: validado,
+            lamTot90: +bases.lamTot90.toFixed(4),
             pesosGolAdicional: validado ? w.map(v => +v.toFixed(6)) : null,
             gbmGol: (validado && (tipoElegido === 'GBDT' || tipoElegido === 'ENSEMBLE')) ? gbmGol : null,
             plattGol: (validado && (tipoElegido === 'GBDT' || tipoElegido === 'ENSEMBLE')) ? plattGol : null,
@@ -774,7 +782,9 @@ function entrenarWalkForward(dbOverride = null) {
             logLoss1X2ModeloEnMuestraLive: ll1X2ModeloEnMuestraLive,
             gbm1X2: validado1X2 ? gbm1X2 : null
         };
-        if (validado || !dbOverride) {
+        const modeloPrevio = leerModeloAprendido();
+        const debeGuardar = validado || (!dbOverride && (!modeloPrevio || modeloPrevio.numFeatures !== xTrainFull[0].length));
+        if (debeGuardar) {
             fs.writeFileSync(RUTA_MODELO_VIVO, JSON.stringify(payload, null, 2), 'utf8');
             if (!dbOverride) fbSync()?.syncSistema('modelo_vivo_aprendido', payload);
         }
@@ -809,10 +819,13 @@ function predecirProbGolAdicionalML(obs) {
         : null;
     const pGBRaw = m.gbmGol ? GBM.predecirBinario(m.gbmGol, xTree) : null;
     const pGB = (Number.isFinite(pGBRaw) && m.plattGol) ? GBM.aplicarPlatt(pGBRaw, m.plattGol) : pGBRaw;
+    const lam90 = Number(m.lamTot90) > 0.3 ? Number(m.lamTot90) : 2.85;
+    const pBase = U.clamp(1 - Math.exp(-lam90 * fracRestante(obs)), 0.05, 0.95);
 
     let p = null;
     if (m.tipoGolGanador === 'GBDT' && Number.isFinite(pGB)) p = pGB;
-    else if (m.tipoGolGanador === 'ENSEMBLE' && Number.isFinite(pGB) && Number.isFinite(pLR)) p = 0.4 * pLR + 0.6 * pGB;
+    else if (m.tipoGolGanador === 'ENSEMBLE' && Number.isFinite(pGB)) p = 0.55 * pGB + 0.45 * pBase;
+    else if (m.tipoGolGanador === 'ENSEMBLE' && Number.isFinite(pLR)) p = 0.4 * pLR + 0.6 * pBase;
     else if (Number.isFinite(pGB)) p = pGB;
     else if (Number.isFinite(pLR)) p = pLR;
 

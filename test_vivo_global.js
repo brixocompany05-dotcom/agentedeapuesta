@@ -2457,6 +2457,100 @@ test('47. Fatiga real de calendario (días de descanso y congestión 14d) ajusta
     assert.ok(estFatigaL.lambdaVivoV > estNeutro.lambdaVivoV, 'Rival descansado (7 días) debe subir ligeramente en 2T frente a rival fatigado');
 });
 
+test('48. Capas estratégicas sobre Dixon-Coles: Markov (Efecto Guion), Hawkes (Ráfagas y filtro <22) y Weibull (Tramo final 65+)', () => {
+    // 1. CAPA MARKOV: Favorito abajo 0-1 con presión real (FAVORITO_REMONTANDO) vs 0-1 sin respuesta del perdedor (VENTAJA_CONGELADA)
+    const estFavRemontando = VIVO.calcularEstadoEnVivo({
+        minuto: 38, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 4, totalShots: 10, wonCorners: 5, possessionPct: 64 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 36 },
+        telemetriaDisponible: true, lambdaBaseL: 2.05, lambdaBaseV: 0.95, rho: -0.04
+    });
+    assert.equal(estFavRemontando.guionMarkov, 'FAVORITO_REMONTANDO');
+
+    const estCongelado = VIVO.calcularEstadoEnVivo({
+        minuto: 45, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 48 },
+        statsV: { shotsOnTarget: 3, totalShots: 6, wonCorners: 2, possessionPct: 52 },
+        telemetriaDisponible: true, lambdaBaseL: 1.35, lambdaBaseV: 1.45, rho: -0.04
+    });
+    assert.equal(estCongelado.guionMarkov, 'VENTAJA_CONGELADA');
+    const selCongelado = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'ROD_LOK_45', ligaNombre: 'RUS1', minuto: 45, estado: "45'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Rodina', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Lokomotiv', goles: 1, rojas: 0 }
+        },
+        estado: estCongelado
+    });
+    assert.notEqual(selCongelado.jugada?.clave, 'OVER_1.5', 'En 0-1 congelado al min 45 sin ataque del perdedor no debe disparar OVER_1.5');
+
+    // 2. CAPA HAWKES: ráfaga auto-excitada sube intensidad y filtro temprano (<22' en 0-0 sin ráfaga) bloquea OVER_1.5 frío
+    const estFrio18 = VIVO.calcularEstadoEnVivo({
+        minuto: 18, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 2, wonCorners: 1, possessionPct: 51 },
+        statsV: { shotsOnTarget: 1, totalShots: 2, wonCorners: 0, possessionPct: 49 },
+        telemetriaDisponible: true, lambdaBaseL: 1.45, lambdaBaseV: 1.30, rho: -0.04
+    });
+    const selFrio18 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'KAR_OSN_18', ligaNombre: 'GER2', minuto: 18, estado: "18'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Karlsruher', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Osnabruck', goles: 0, rojas: 0 }
+        },
+        estado: estFrio18,
+        formaL: { pj: 10, gfMedio: 1.3, gcMedio: 1.2 },
+        formaV: { pj: 10, gfMedio: 1.2, gcMedio: 1.3 }
+    });
+    assert.notEqual(selFrio18.jugada?.clave, 'OVER_1.5', 'En min 18 (0-0) con solo 2 tiros al arco y 4 tiros totales sin ráfaga Hawkes no debe forzar OVER_1.5');
+
+    const estRafaga = VIVO.calcularEstadoEnVivo({
+        minuto: 32, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 9, wonCorners: 5, possessionPct: 61 },
+        statsV: { shotsOnTarget: 1, totalShots: 2, wonCorners: 1, possessionPct: 39 },
+        delta: { disponible: true, deltaMin: 8, deltaSotL: 3, deltaSotV: 0, deltaCornersL: 2, deltaCornersV: 0 },
+        contextoVivo: { disponible: true, tieneComentario: true, palosL: 1, ocasionClaraL: 1, presionRec10L: 4, presionRec10V: 0, eventosRec10Total: 4, sharePresionRec10L: 1 },
+        telemetriaDisponible: true, lambdaBaseL: 1.5, lambdaBaseV: 1.1, rho: -0.04
+    });
+    assert.ok(estRafaga.hawkesL >= 0.60, 'Ráfaga reciente de tiros al arco, córners y palo debe activar excitación de Hawkes');
+
+    // 3. CAPA WEIBULL TARDÍA: bloquea X2 inflado solo por p.E en min 82 (Anderlecht vs OH Leuven) y bloquea Under en festival de goles (5-0 min 70)
+    const estAnd82 = VIVO.calcularEstadoEnVivo({
+        minuto: 82, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 7, wonCorners: 4, possessionPct: 58 },
+        statsV: { shotsOnTarget: 3, totalShots: 5, wonCorners: 2, possessionPct: 42 },
+        telemetriaDisponible: true, lambdaBaseL: 1.75, lambdaBaseV: 0.90, rho: -0.04
+    });
+    const selAnd82 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'AND_OHL_82', ligaNombre: 'BEL1', minuto: 82, estado: "82'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Anderlecht', goles: 0, rojas: 0 },
+            visitante: { nombre: 'OH Leuven', goles: 0, rojas: 0 }
+        },
+        estado: estAnd82
+    });
+    assert.notEqual(selAnd82.jugada?.clave, 'X2', 'No debe recomendar X2 al min 82 solo porque p.E es alta cuando el local tiene mayor o similar prob de ganar');
+
+    const estFest70 = VIVO.calcularEstadoEnVivo({
+        minuto: 70, golesLocal: 4, golesVisita: 1,
+        statsL: { shotsOnTarget: 5, totalShots: 7, wonCorners: 2, possessionPct: 54 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 46 },
+        telemetriaDisponible: true, lambdaBaseL: 1.1, lambdaBaseV: 0.8, rho: -0.04
+    });
+    const selFest70 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'SHE_DUR_70', ligaNombre: 'CUP', minuto: 70, estado: "70'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Sheffield', goles: 4, rojas: 0 },
+            visitante: { nombre: 'Durham', goles: 1, rojas: 0 }
+        },
+        estado: estFest70
+    });
+    assert.equal(/^UNDER_/.test(selFest70.jugada?.clave || ''), false, 'En un partido con 5 goles ya anotados no debe recomendar Under al min 70');
+});
+
 
 
 

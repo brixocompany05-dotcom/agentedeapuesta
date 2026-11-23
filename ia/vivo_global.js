@@ -1352,13 +1352,72 @@ function calcularEstadoEnVivo(ctx) {
         if (dSotV === 0 && delta.deltaMin >= 14 && dSotL >= 2) multV *= 0.90;
     }
 
+    // CAPA 1: Matriz de Estado del Partido (Game-State Markov / Efecto Guion)
+    // Distingue el 1-0 donde el favorito va abajo y empuja (partido roto) vs el 1-0 donde el perdedor no reacciona (ventaja congelada).
+    const diffGoles = g0L - g0V;
+    const lamBaseRefL = Number(ctx.lambdaBaseL) || 1.35;
+    const lamBaseRefV = Number(ctx.lambdaBaseV) || 1.15;
+    let guionMarkov = 'NEUTRO';
+    if (ctx.telemetriaDisponible && min >= 24 && Math.abs(diffGoles) === 1 && rojasL === rojasV) {
+        const maxShotsPasivo = Math.max(4, Math.floor(min / 11));
+        if (diffGoles === -1 && lamBaseRefL >= lamBaseRefV * 1.22 && (sotL >= sotV + 1 || shotsL >= shotsV + 3 || presionRec10L > presionRec10V)) {
+            multL *= 1.10;
+            multV *= 1.04;
+            guionMarkov = 'FAVORITO_REMONTANDO';
+        } else if (diffGoles === 1 && lamBaseRefV >= lamBaseRefL * 1.22 && (sotV >= sotL + 1 || shotsV >= shotsL + 3 || presionRec10V > presionRec10L)) {
+            multV *= 1.10;
+            multL *= 1.04;
+            guionMarkov = 'FAVORITO_REMONTANDO';
+        } else if (min >= 30 && diffGoles === 1 && sotV <= 1 && shotsV <= maxShotsPasivo && (delta?.deltaSotV || 0) === 0 && presionRec10V <= 2) {
+            multL *= 0.88;
+            multV *= 0.84;
+            guionMarkov = 'VENTAJA_CONGELADA';
+        } else if (min >= 30 && diffGoles === -1 && sotL <= 1 && shotsL <= maxShotsPasivo && (delta?.deltaSotL || 0) === 0 && presionRec10L <= 2) {
+            multV *= 0.88;
+            multL *= 0.84;
+            guionMarkov = 'VENTAJA_CONGELADA';
+        }
+    }
+
+    // CAPA 2: Proceso de Hawkes (Intensidad Auto-Excitada por Ráfagas de Peligro)
+    const dSotHawkesL = Number(delta?.deltaSotL) || 0;
+    const dSotHawkesV = Number(delta?.deltaSotV) || 0;
+    const dCorHawkesL = Number(delta?.deltaCornersL) || 0;
+    const dCorHawkesV = Number(delta?.deltaCornersV) || 0;
+    const palosOcL = (Number(cv?.palosL) || 0) + (Number(cv?.ocasionClaraL) || 0);
+    const palosOcV = (Number(cv?.palosV) || 0) + (Number(cv?.ocasionClaraV) || 0);
+    const velSotL = min >= 10 ? (sotL / min) * 18 : 0;
+    const velSotV = min >= 10 ? (sotV / min) * 18 : 0;
+    const hawkesL = ctx.telemetriaDisponible
+        ? +U.clamp(0.30 * dSotHawkesL + 0.12 * dCorHawkesL + 0.08 * presionRec10L + 0.24 * palosOcL + 0.18 * Math.max(0, velSotL - 1.0), 0, 1.5).toFixed(3)
+        : 0;
+    const hawkesV = ctx.telemetriaDisponible
+        ? +U.clamp(0.30 * dSotHawkesV + 0.12 * dCorHawkesV + 0.08 * presionRec10V + 0.24 * palosOcV + 0.18 * Math.max(0, velSotV - 1.0), 0, 1.5).toFixed(3)
+        : 0;
+    const hawkesTotal = +(hawkesL + hawkesV).toFixed(3);
+    if (hawkesL >= 0.60 && hawkesL >= hawkesV + 0.25) {
+        multL *= U.clamp(1 + 0.08 * (hawkesL - 0.45), 1.0, 1.09);
+    } else if (hawkesV >= 0.60 && hawkesV >= hawkesL + 0.25) {
+        multV *= U.clamp(1 + 0.08 * (hawkesV - 0.45), 1.0, 1.09);
+    }
+
     const lambdaVivoL = U.clamp(ctx.lambdaBaseL * multL * fGlobalCal * fLigaCal, 0.20, 4.2);
     const lambdaVivoV = U.clamp(ctx.lambdaBaseV * multV * fGlobalCal * fLigaCal, 0.20, 4.2);
 
-    // Fracción restante real hasta el minuto 90 (o ventana residual en tiempo añadido)
-    const rem = ctx.esTiempoAnadido
+    // CAPA 3: Curva de Supervivencia de Weibull para el Tramo Final (65'-90'+)
+    // En partidos cerrados (|gL-gV| <= 1) con volumen ofensivo vivo, la tasa de gol tardío + descuento no cae linealmente a cero.
+    const remLineal = ctx.esTiempoAnadido
         ? 0.04
         : U.clamp((90 - min) / 90, 0.03, 1.0);
+    const partidoAbiertoTardio = !ctx.esTiempoAnadido && min >= 65 && Math.abs(diffGoles) <= 1 && (
+        (sotL + sotV) >= 4 || (g0L + g0V) >= 2 || hawkesTotal >= 0.45 || eventosRec10Total >= 3
+    );
+    const factorWeibullTardio = partidoAbiertoTardio
+        ? +(1 + U.clamp(Math.pow((min - 65) / 25, 1.35) * 0.18, 0, 0.18)).toFixed(4)
+        : 1.0;
+    const rem = partidoAbiertoTardio
+        ? U.clamp(remLineal * factorWeibullTardio, 0.03, 0.28)
+        : remLineal;
 
     const lambdaRemL = U.clamp(lambdaVivoL * rem, 0.02, 4.0);
     const lambdaRemV = U.clamp(lambdaVivoV * rem, 0.02, 4.0);
@@ -1489,6 +1548,11 @@ function calcularEstadoEnVivo(ctx) {
         sharePresionRec10L,
         desgasteDefL: +desgasteDefL.toFixed(3),
         desgasteDefV: +desgasteDefV.toFixed(3),
+        guionMarkov,
+        hawkesL,
+        hawkesV,
+        hawkesTotal,
+        factorWeibullTardio,
         sotL, sotV, shotsL, shotsV, corL, corV, posL, posV, savesL, savesV,
         rojasL, rojasV, ycL, ycV, blkL, blkV, clrL, clrV,
         acrL, crsL, acrV, crsV, pasAccL, pasTotL, pasAccV, pasTotV,
@@ -1641,9 +1705,9 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 explicacion: `Ganas si gana ${visita}. Si termina empatado te reembolsan la apuesta.`
             });
         }
-        if (p.alMenosUnGolMas >= 0.80 && ((formaL?.gfMedio || 0) + (formaV?.gfMedio || 0)) >= 2.5) {
+        if (p.alMenosUnGolMas >= 0.82 && ((formaL?.gfMedio || 0) + (formaV?.gfMedio || 0)) >= 3.2) {
             if (lineaST === 0.5 && min < 50) {
-                if (p.over15 >= 0.62) {
+                if (p.over15 >= 0.72) {
                     candsPrevio.push({
                         clave: 'OVER_1.5', tipo: 'TOTALES',
                         mercado: 'Más de 1.5 Goles',
@@ -1794,13 +1858,15 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             if (p.dnbV >= 0.72 && p.V < 0.65) agregarTemprano({ clave: 'DNB_V', tipo: 'DNB', mercado: `${visita} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${visita} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${visita}. Si termina empatado te reembolsan la apuesta.` }, p.dnbV);
             if (p['1X'] >= 0.80 && p.L < 0.65) agregarTemprano({ clave: '1X', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${local} o Empate (Doble Oportunidad 1X)`, jugadaLimpia: `${local} o Empate (1X)`, explicacion: `Ganas si ${local} gana o si el partido termina empatado.` }, p['1X']);
             if (p.X2 >= 0.80 && p.V < 0.65) agregarTemprano({ clave: 'X2', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${visita} o Empate (Doble Oportunidad X2)`, jugadaLimpia: `${visita} o Empate (X2)`, explicacion: `Ganas si ${visita} gana o si el partido termina empatado.` }, p.X2);
-            if (p.over15 >= 0.74 && gfSumPrev >= 2.4) {
+            const rafagaHawkesTemprana = sotTotalTemprano >= 3 ||
+                (sotTotalTemprano >= 2 && (shotsTotalTemprano >= 6 || (estado.corL + estado.corV) >= 3 || (estado.hawkesTotal || 0) >= 0.45));
+            if (rafagaHawkesTemprana && p.over15 >= 0.76 && gfSumPrev >= 2.6) {
                 agregarTemprano({ clave: 'OVER_1.5', tipo: 'TOTALES', mercado: 'Más de 1.5 Goles', jugadaLimpia: 'Más de 1.5 Goles', explicacion: 'Aciertas si en el partido se anotan 2 o más goles en total (total > 1.5).' }, p.over15);
             }
-            if (sotTotalTemprano >= 3 && p.over25 >= 0.66) {
+            if (sotTotalTemprano >= 3 && rafagaHawkesTemprana && p.over25 >= 0.68) {
                 agregarTemprano({ clave: 'OVER_2.5', tipo: 'TOTALES', mercado: 'Más de 2.5 Goles', jugadaLimpia: 'Más de 2.5 Goles', explicacion: 'Aciertas si el partido termina con 3 o más goles totales.' }, p.over25);
             }
-            if (estado.ht?.pGolAntesDescanso >= 0.68) {
+            if (rafagaHawkesTemprana && estado.ht?.pGolAntesDescanso >= 0.70) {
                 agregarTemprano({ clave: `HT_OVER_${lineaTemprana}`, tipo: 'PRIMER_TIEMPO', mercado: `Más de ${lineaTemprana} Goles (1er Tiempo)`, jugadaLimpia: `Más de ${lineaTemprana} Goles en 1er Tiempo (1T)`, explicacion: `Aciertas si cae al menos un gol antes del descanso (1T > ${lineaTemprana}).` }, estado.ht.pGolAntesDescanso);
             }
         }
@@ -1923,12 +1989,13 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         });
     }
 
-    // 2. EMPATE DIRECTO (solo por alta probabilidad real >= 70% en tramo final con ritmo apagado, sin cazar EV)
+    // 2. EMPATE DIRECTO (solo por alta probabilidad real >= 70% en tramo final con ritmo apagado y sin peligro Weibull/Hawkes activo)
     const ritmoBajo = (estado.sotL + estado.sotV) <= 5 && (estado.xgVivoL + estado.xgVivoV) <= Math.max((min / 90) * 1.9, 0.85);
     const diferenciaGoles = Math.abs(gL - gV);
     const sotTotal = estado.sotL + estado.sotV;
     const deltaSotPreEmp = delta?.disponible ? ((delta.deltaSotL || 0) + (delta.deltaSotV || 0)) : 0;
-    if (gL === gV && min >= 75 && min <= 88 && p.E >= 0.70 && sotTotal <= 4 && deltaSotPreEmp === 0 && Math.abs(estado.sotL - estado.sotV) <= 1) {
+    const umbralEmpateTardio = (gL > 0 || sotTotal >= 3) ? 0.74 : 0.70;
+    if (gL === gV && min >= 75 && min <= 88 && p.E >= umbralEmpateTardio && sotTotal <= 4 && deltaSotPreEmp === 0 && (estado.hawkesTotal || 0) < 0.35 && Math.abs(estado.sotL - estado.sotV) <= 1) {
         candidatos.push({
             clave: 'E',
             tipo: '1X2',
@@ -1939,18 +2006,20 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         });
     }
 
-    // 3. TOTALES OVER / PRÓXIMO GOL (puramente por probabilidad calibrada >= 72%, sin bajar umbral a 24% por cuotas altas ni empujar 1-0 a Over 2.5)
+    // 3. TOTALES OVER / PRÓXIMO GOL (puramente por probabilidad calibrada >= 72%, respetando estado Markov de ventaja congelada)
     const lineaInmediata = estado.golesActuales + 0.5;
     const deltaSotReciente = delta?.disponible ? ((delta.deltaSotL || 0) + (delta.deltaSotV || 0)) : 0;
     const presionAlta = sotTotal >= 3 && (
         sotTotal >= Math.max(min <= 35 ? 3 : 5, Math.round(min / 9)) ||
         (sotTotal >= 4 && (estado.xgVivoL + estado.xgVivoV) >= Math.max((min / 90) * 2.55, 1.15)) ||
-        (min <= 55 && Math.abs(estado.sotL - estado.sotV) >= 3 && Math.max(estado.sotL, estado.sotV) >= 5)
+        (min <= 55 && Math.abs(estado.sotL - estado.sotV) >= 3 && Math.max(estado.sotL, estado.sotV) >= 5) ||
+        (estado.guionMarkov === 'FAVORITO_REMONTANDO' && sotTotal >= 4)
     );
     const partidoTrabado = min >= 58 && gL === gV && sotTotal <= 4 && deltaSotReciente < 2;
     const ambosMuros = estado.muroDefensivoContraL && estado.muroDefensivoContraV;
     const sequiaReciente = Boolean(delta?.disponible && delta.deltaMin >= 8 && deltaSotReciente === 0);
     const perdedorSinAtaque = min >= 28 && (
+        estado.guionMarkov === 'VENTAJA_CONGELADA' ||
         (gL > gV && ((estado.sotV === 0 && (estado.shotsV <= 2 || estado.clrV >= 10)) || (min >= 45 && estado.sotV <= 1 && estado.shotsV <= 3 && estado.corV <= 1))) ||
         (gV > gL && ((estado.sotL === 0 && (estado.shotsL <= 2 || estado.clrL >= 10)) || (min >= 45 && estado.sotL <= 1 && estado.shotsL <= 3 && estado.corL <= 1)))
     );
@@ -2026,11 +2095,11 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
     }
 
-    // 4. MENOS DE (G + 0.5) o (G + 1.5) GOLES (Under por alta probabilidad real, sin veto por cuota)
+    // 4. MENOS DE (G + 0.5) o (G + 1.5) GOLES (Under con filtro Weibull: bloqueado en festivales de goles >= 3 o ráfaga Hawkes activa)
     const peligrososRealesUnder = (sotTotal >= 2 && (estado.shotsL + estado.shotsV) >= 8 && !(estado.muroDefensivoContraL || estado.muroDefensivoContraV)) ||
-        (estado.shotsL + estado.shotsV) >= 14 || (estado.corL + estado.corV) >= 7;
+        (estado.shotsL + estado.shotsV) >= 14 || (estado.corL + estado.corV) >= 7 || (estado.hawkesTotal || 0) >= 0.40;
     const hayExpulsado = estado.rojasL !== estado.rojasV;
-    if (!hayExpulsado && !peligrososRealesUnder && min >= 64 && ritmoBajo && p.sinMasGoles >= 0.70) {
+    if (!hayExpulsado && !peligrososRealesUnder && estado.golesActuales <= 3 && min >= 64 && ritmoBajo && p.sinMasGoles >= 0.70) {
         candidatos.push({
             clave: `UNDER_${lineaInmediata}`,
             tipo: 'TOTALES',
@@ -2039,7 +2108,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             score: +p.sinMasGoles.toFixed(4),
             explicacion: `Aciertas si el marcador no se mueve más (${gL}-${gV} o menos de ${lineaInmediata} goles).`
         });
-    } else if (!hayExpulsado && !peligrososRealesUnder && min >= 62 && ritmoBajo && sotTotal <= 3 && p.sinMasGoles < 0.70) {
+    } else if (!hayExpulsado && !peligrososRealesUnder && estado.golesActuales <= 2 && min >= 62 && ritmoBajo && sotTotal <= 3 && p.sinMasGoles < 0.70) {
         const lineaColchon = estado.golesActuales + 1.5;
         const lamTot = (estado.lambdaVivoL + estado.lambdaVivoV) * (estado.esTiempoAnadido ? 0.04 : Math.max((90 - min) / 90, 0.03));
         const pMax1Gol = Math.exp(-lamTot) * (1 + lamTot);
@@ -2055,15 +2124,18 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
     }
 
-    // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (puramente por probabilidad y dominio real, sin bloquear por cuota baja)
+    // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (con protección Weibull tardía: nunca 1X/X2 inflado solo por p.E cuando el rival tiene >= prob de ganar)
     const freezeL = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotL === 0 && delta.deltaSotV >= 2 && (estado.sotV >= estado.sotL);
     const freezeV = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotV === 0 && delta.deltaSotL >= 2 && (estado.sotL >= estado.sotV);
 
     const umbralDoble = 0.80 + deltaCalidad;
     const umbralDnb = 0.72 + deltaCalidad;
+    const minDnbParaDoble = (min >= 58 && gL === gV) ? 0.62 : 0.56;
+    const dominioTardioSuficienteL = min < 58 || gL !== gV || estado.sotL >= estado.sotV + 3 || (estado.hawkesL || 0) >= (estado.hawkesV || 0) + 0.15;
+    const dominioTardioSuficienteV = min < 58 || gL !== gV || estado.sotV >= estado.sotL + 3 || (estado.hawkesV || 0) >= (estado.hawkesL || 0) + 0.15;
 
     // Evitar doble oportunidad / DNB triviales sobre súper-favoritos (p.L >= 0.65 ya se evalúa como Ganador Directo, nunca como 1X/DNB de cuota ~1.02)
-    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && gL <= gV && min >= 25 && dominaL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.L < 0.65 && diferenciaGoles <= 1) {
+    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && gL <= gV && min >= 25 && dominaL && dominioTardioSuficienteL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.dnbL >= minDnbParaDoble && p.L < 0.65 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: '1X',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -2073,7 +2145,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && gV <= gL && min >= 25 && dominaV && estado.sotV >= 3 && p.X2 >= umbralDoble && p.V < 0.65 && diferenciaGoles <= 1) {
+    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && gV <= gL && min >= 25 && dominaV && dominioTardioSuficienteV && estado.sotV >= 3 && p.X2 >= umbralDoble && p.dnbV >= minDnbParaDoble && p.V < 0.65 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: 'X2',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -2083,7 +2155,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${visita} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioL && !vetadoL && !estado.muroDefensivoContraL && dominaL && p.dnbL >= umbralDnb && p.L < 0.65 && gL <= gV) {
+    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && !estado.muroDefensivoContraL && dominaL && dominioTardioSuficienteL && p.dnbL >= umbralDnb && p.L < 0.65 && gL <= gV) {
         candidatos.push({
             clave: 'DNB_L',
             tipo: 'DNB',
@@ -2093,7 +2165,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.`
         });
     }
-    if (min <= 82 && !falsoDominioV && !vetadoV && !estado.muroDefensivoContraV && dominaV && p.dnbV >= umbralDnb && p.V < 0.65 && gV <= gL) {
+    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && !estado.muroDefensivoContraV && dominaV && dominioTardioSuficienteV && p.dnbV >= umbralDnb && p.V < 0.65 && gV <= gL) {
         candidatos.push({
             clave: 'DNB_V',
             tipo: 'DNB',

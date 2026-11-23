@@ -370,7 +370,12 @@ async function configurarWebhookTelegram(urlPublica) {
  *  3) Recalibra pesos tácticos, ratings online, parámetros MLE y lecciones.
  * Cero alertas no pedidas, cero tickets, cero consumo LLM.
  */
+let cicloCentinelaEnCurso = false;
+let ultimoEntrenamientoWfMs = 0;
+
 async function cicloCentinela() {
+    if (cicloCentinelaEnCurso) return;
+    cicloCentinelaEnCurso = true;
     registrarLog('🧠 Ciclo de recopilación y retroalimentación en vivo...');
     try {
         const AA = require('./ia/auto_alimentacion');
@@ -560,15 +565,16 @@ async function cicloCentinela() {
                 gV_HT,
                 proximoGolScorer
             });
+            let prevCerrado = null;
             try {
-                require('./ia/previa_aprendizaje').cerrarPronosticoPrevia(pf.id, {
+                prevCerrado = require('./ia/previa_aprendizaje').cerrarPronosticoPrevia(pf.id, {
                     gL: pf.local?.goles,
                     gV: pf.visitante?.goles,
                     gL_HT,
                     gV_HT
-                }, db);
+                });
             } catch (_) {}
-            if (mcRes.cerradas > 0 && !(r && !r.yaProcesado && !r.sinPrediccion)) {
+            if ((mcRes.cerradas > 0 || (prevCerrado && prevCerrado.cerrado === 1)) && !(r && !r.yaProcesado && !r.sinPrediccion)) {
                 nuevosCerrados++;
             }
         }
@@ -579,12 +585,17 @@ async function cicloCentinela() {
         } catch (e) {}
 
         if (nuevosCerrados > 0) {
-            const wf = MEMORIA_CASOS.entrenarWalkForward();
+            const ahoraWf = Date.now();
+            let wf = null;
             let calVivo = null;
-            try {
-                const CALIBRADOR_VIVO = require('./ia/calibrador_vivo');
-                calVivo = CALIBRADOR_VIVO.calibrarPesosWalkForward();
-            } catch (e) {}
+            if (!ultimoEntrenamientoWfMs || (ahoraWf - ultimoEntrenamientoWfMs) >= 10 * 60 * 1000) {
+                ultimoEntrenamientoWfMs = ahoraWf;
+                wf = MEMORIA_CASOS.entrenarWalkForward();
+                try {
+                    const CALIBRADOR_VIVO = require('./ia/calibrador_vivo');
+                    calVivo = CALIBRADOR_VIVO.calibrarPesosWalkForward();
+                } catch (e) {}
+            }
             registrarLog(
                 `[APRENDIZAJE] ${nuevosCerrados} partido(s) finalizado(s) cerrados` +
                 (wf?.validadoWalkForward ? ` | ML Walk-Forward validado (LL=${wf.logLossOutOfSample} vs base ${wf.logLossBaseline})` : '') +
@@ -593,6 +604,8 @@ async function cicloCentinela() {
         }
     } catch (errCiclo) {
         registrarLog(`⚠️ Error en ciclo de aprendizaje: ${errCiclo.message}`);
+    } finally {
+        cicloCentinelaEnCurso = false;
     }
 }
 
@@ -801,14 +814,26 @@ async function iniciarCentinela() {
 async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
     if (process.env.NODE_TEST_CONTEXT) return 0;
     try {
+        const AA = require('./ia/auto_alimentacion');
+        const PREV_AP = require('./ia/previa_aprendizaje');
         const db = require('./base_datos_quant').obtenerDB();
+        try { PREV_AP.asegurarTablaPrevia(db); } catch (_) {}
         const pendientes = db.prepare(`
-            SELECT partido_id
-            FROM predicciones_ia
-            WHERE y_real IS NULL AND aprobado = 1 AND mercado IS NOT NULL AND partido_id IS NOT NULL AND partido_id <> ''
+            SELECT partido_id FROM (
+                SELECT partido_id,
+                       MAX(CASE WHEN metadata_json LIKE '%"mostradoAlUsuario":true%' THEN 2 ELSE 1 END) AS prio,
+                       MAX(COALESCE(fecha_analisis, fecha)) AS ult
+                FROM predicciones_ia
+                WHERE y_real IS NULL AND aprobado = 1 AND mercado IS NOT NULL AND partido_id IS NOT NULL AND partido_id <> ''
+                GROUP BY partido_id
+                UNION ALL
+                SELECT partido_id, 1 AS prio, MAX(creado_el) AS ult
+                FROM predicciones_previa
+                WHERE cerrado = 0 AND partido_id IS NOT NULL AND partido_id <> ''
+                GROUP BY partido_id
+            )
             GROUP BY partido_id
-            ORDER BY MAX(CASE WHEN metadata_json LIKE '%"mostradoAlUsuario":true%' THEN 1 ELSE 0 END) DESC,
-                     MAX(COALESCE(fecha_analisis, fecha)) DESC
+            ORDER BY MAX(prio) DESC, MAX(ult) DESC
             LIMIT ?
         `).all(maxRevisar);
         if (!pendientes.length) return 0;
@@ -860,6 +885,12 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                 gL_HT,
                 gV_HT
             });
+            try {
+                const prevRes = PREV_AP.cerrarPronosticoPrevia(info.partidoId, { gL, gV, gL_HT, gV_HT });
+                if (prevRes && prevRes.cerrado === 1 && !(r && r.ok && !r.yaProcesado && !r.sinPrediccion)) {
+                    cerrados++;
+                }
+            } catch (_) {}
         }
         return cerrados;
     } catch (e) {
