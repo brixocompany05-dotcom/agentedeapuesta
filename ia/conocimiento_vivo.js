@@ -108,6 +108,7 @@ function bucketMercado(clave, mercadoTexto) {
     if (c.startsWith('PROX_GOL') || m.includes('próximo gol') || m.includes('proximo gol')) return 'PROX_GOL';
     if (c === 'DNB_L' || c === 'DNB_V' || m.includes('sin empate') || m.includes('dnb')) return 'DNB';
     if (c === '1X' || c === 'X2' || m.includes('doble oportunidad') || m.includes('o empate')) return 'DOBLE_OPORTUNIDAD';
+    if (c.startsWith('GOL_L_') || c.startsWith('GOL_V_') || m.includes('anota más de 0.5') || m.includes('anota al menos 1 gol')) return 'OVER';
     if (c.startsWith('OVER') || c.startsWith('HT_OVER') || c === 'BTTS_SI' || m.includes('más de') || m.includes('mas de') || m.includes('ambos equipos anotan') || m.includes('ambos anotan')) return 'OVER';
     if (c.startsWith('UNDER') || c.startsWith('HT_UNDER') || m.includes('menos de')) return 'UNDER';
     if (c === 'E' || c === 'HT_E' || m === 'empate' || m.startsWith('empate')) return 'EMPATE';
@@ -154,6 +155,14 @@ function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, gL_HT = null
         return 'PUSH';
     }
 
+    // 1B. Gol de equipo específico (+0.5 goles del local o del visitante)
+    if (c === 'GOL_L_0.5' || (m.includes('anota') && nLoc && m.includes(nLoc) && (m.includes('0.5') || m.includes('al menos 1 gol')))) {
+        return gl >= 1 ? 'GANADA' : 'PERDIDA';
+    }
+    if (c === 'GOL_V_0.5' || (m.includes('anota') && nVis && m.includes(nVis) && (m.includes('0.5') || m.includes('al menos 1 gol')))) {
+        return gv >= 1 ? 'GANADA' : 'PERDIDA';
+    }
+
     // 2. Over / Under líneas dinámicas (incluye HT_OVER / HT_UNDER)
     const matchMas = c.match(/^(?:HT_)?OVER_([\d.]+)$/) || m.match(/(?:más de|mas de|over)\s+(\d+(?:\.\d+)?)/i);
     if (matchMas) {
@@ -182,7 +191,10 @@ function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, gL_HT = null
         return empate ? 'GANADA' : 'PERDIDA';
     }
 
-    // 6. Ambos equipos anotan (BTTS) y Ganador directo (FT o 1T)
+    // 6. Ambos equipos anotan (BTTS Sí / No) y Ganador directo (FT o 1T)
+    if (c === 'BTTS_NO' || (m.includes('ambos') && /\(no\)|\bno\b/.test(m))) {
+        return (gl === 0 || gv === 0) ? 'GANADA' : 'PERDIDA';
+    }
     if (c === 'BTTS_SI' || m.includes('ambos equipos anotan') || m.includes('ambos anotan')) {
         return (gl >= 1 && gv >= 1) ? 'GANADA' : 'PERDIDA';
     }

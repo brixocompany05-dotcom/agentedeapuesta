@@ -266,10 +266,30 @@ const MAPA_LIGA_THE_ODDS = {
     'conmebol.sudamericana': 'soccer_conmebol_copa_sudamericana'
 };
 
+const fs = require('fs');
+const path = require('path');
+
 const cacheTheOdds = new Map();
 const CACHE_THE_ODDS_MS = 4 * 60 * 60 * 1000; // 4 horas por liga (ahorro máximo de créditos)
 const MAX_CREDITOS_DIA = 14; // ~420 créditos/mes para no agotar los 500 gratuitos
 let presupuestoOdds = { dia: '', usadosHoy: 0, restantesApi: null };
+
+let envKeyFallbackCache = undefined;
+function obtenerTheOddsApiKey() {
+    const envVal = String(process.env.THE_ODDS_API_KEY || '').trim();
+    if (envVal) return envVal;
+    if (envKeyFallbackCache !== undefined) return envKeyFallbackCache;
+    envKeyFallbackCache = '';
+    try {
+        const envPath = path.resolve(__dirname, '..', '.env');
+        if (fs.existsSync(envPath)) {
+            const raw = fs.readFileSync(envPath, 'utf8');
+            const m = raw.match(/^\s*THE_ODDS_API_KEY\s*=\s*([^\r\n#]+)/m);
+            if (m) envKeyFallbackCache = m[1].trim().replace(/^['"]|['"]$/g, '');
+        }
+    } catch (_) { /* ignorar */ }
+    return envKeyFallbackCache;
+}
 
 function normEquipoOdds(s) {
     return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -293,7 +313,7 @@ function coincideEquipoOdds(a, b) {
  * - Tope diario de 14 créditos y freno automático si quedan <= 20 créditos en el mes.
  */
 async function obtenerCuotasTheOddsAPI(ligaId, local, visita, { soloCache = false } = {}) {
-    const apiKey = String(process.env.THE_ODDS_API_KEY || '').trim();
+    const apiKey = obtenerTheOddsApiKey();
     if (!apiKey || process.env.NODE_TEST_CONTEXT) return null;
     const sportKey = MAPA_LIGA_THE_ODDS[String(ligaId || '').toLowerCase()];
     if (!sportKey) return null;

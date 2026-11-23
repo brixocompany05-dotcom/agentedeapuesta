@@ -1,0 +1,1390 @@
+'use strict';
+
+/**
+ * CLIENTE ESPN Y PARSERS DE CONTEXTO EN VIVO
+ * ==========================================
+ * Encapsula consultas HTTP a ESPN, caché de forma reciente, emparejamiento de
+ * nombres/alias, extracción de telemetría, comentarios, alineaciones y eliminatorias.
+ */
+
+const U = require('../util');
+const ODDS = require('../odds_feed');
+const API_FOOTBALL = require('./api_football');
+const { fetchConTimeout } = require('../../utilidades_red');
+
+const ESPN_ALL_SCOREBOARD = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard';
+const ESPN_ALL_SUMMARY = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/summary';
+const ESPN_SEARCH = 'https://site.web.api.espn.com/apis/search/v2';
+
+const PREFIJOS_GENERICOS = new Set([
+    'fc', 'cf', 'sc', 'ac', 'cd', 'sd', 'ud', 'ca', 'rc', 'club', 'deportivo',
+    'atletico', 'real', 'sporting', 'united', 'city', 'inter', 'nacional',
+    'union', 'de', 'del', 'la', 'el', 'los', 'las', 'san', 'santa'
+]);
+
+const cacheForma = new Map();
+const TTL_FORMA_MS = 10 * 60 * 1000;
+
+function norm(t) {
+    return String(t || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9 ]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function tokensEquipo(nombre) {
+    return norm(nombre)
+        .split(' ')
+        .filter(w => w.length > 2 && !PREFIJOS_GENERICOS.has(w));
+}
+
+function levenshtein(a, b) {
+    if (a === b) return 0;
+    if (!a.length) return b.length;
+    if (!b.length) return a.length;
+    const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+    for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+    for (let i = 1; i <= a.length; i++) {
+        for (let j = 1; j <= b.length; j++) {
+            const c = a[i - 1] === b[j - 1] ? 0 : 1;
+            dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + c);
+        }
+    }
+    return dp[a.length][b.length];
+}
+
+const ALIAS_EQUIPOS = {
+    barca: 'barcelona',
+    atleti: 'atletico',
+    psg: 'paris saint germain',
+    juve: 'juventus',
+    spurs: 'tottenham',
+    utd: 'united',
+    manchester: 'manchester',
+    bayer: 'bayer leverkusen',
+    bayern: 'bayern munich',
+    wolves: 'wolverhampton',
+    bilbao: 'athletic club'
+};
+
+function expandirAlias(t) {
+    return norm(t).split(' ').map(w => ALIAS_EQUIPOS[w] || w).join(' ');
+}
+
+function coincideNombre(consulta, nombreEquipo) {
+    const q = expandirAlias(consulta);
+    const n = norm(nombreEquipo);
+    if (!q || !n) return false;
+    if (n === q || n.includes(q) || q.includes(n)) return true;
+
+    const toksN = tokensEquipo(nombreEquipo);
+    const toksQ = q.split(' ').filter(w => w.length > 2 && !PREFIJOS_GENERICOS.has(w));
+    if (!toksN.length || !toksQ.length) return false;
+
+    let hits = 0;
+    for (const tq of toksQ) {
+        if (toksN.some(tn => tn === tq || (tn.length >= 4 && tq.length >= 4 && levenshtein(tn, tq) <= 1))) {
+            hits++;
+        }
+    }
+    return hits > 0 && hits >= Math.min(toksQ.length, 1);
+}
+
+function parsearMinuto(estado) {
+    if (!estado) return { minuto: 0, esTiempoAnadido: false };
+    const s = String(estado).trim();
+    if (/HT|Halftime|Descanso|Entretiempo/i.test(s)) return { minuto: 45, esTiempoAnadido: false };
+    if (/AET|Pens|Penalt|Shootout/i.test(s)) return { minuto: 120, esTiempoAnadido: true, esPenales: true };
+    if (/FT|Final/i.test(s)) return { minuto: 90, esTiempoAnadido: false };
+
+    const anadido = s.match(/(\d+)\s*['’]?\s*\+\s*(\d+)/);
+    if (anadido) {
+        const base = Number(anadido[1]);
+        const extra = Number(anadido[2]);
+        return {
+            minuto: base === 45 ? 45 : Math.min(base + extra, 99),
+            esTiempoAnadido: base >= 90
+        };
+    }
+    const m = s.match(/(\d+)/);
+    return { minuto: m ? Number(m[1]) : 0, esTiempoAnadido: false };
+}
+
+function mapearEventoScoreboard(ev) {
+    const comp = ev?.competitions?.[0];
+    if (!comp) return null;
+    const loc = comp.competitors?.find(c => c.homeAway === 'home');
+    const vis = comp.competitors?.find(c => c.homeAway === 'away');
+    if (!loc || !vis) return null;
+
+    const state = ev.status?.type?.state || comp.status?.type?.state || '';
+    const estadoDetalle = ev.status?.type?.detail || comp.status?.type?.detail || '';
+    const esPenalesOFinal = /\b(AET-pens|FT-Pens|Pens|Penalties|Shootout|Final)\b/i.test(estadoDetalle);
+    const esFinal = !!(ev.status?.type?.completed || comp.status?.type?.completed || state === 'post' || esPenalesOFinal);
+    const esEnVivo = state === 'in' && !esFinal;
+    const ligaId = ev.league?.slug || comp.league?.slug || ev.season?.slug || 'soccer';
+    const ligaNombre = ev.league?.name || comp.league?.name || ev.season?.slug || 'Fútbol';
+
+    const lsL = loc.linescores?.[0]?.value ?? loc.linescores?.[0]?.displayValue;
+    const lsV = vis.linescores?.[0]?.value ?? vis.linescores?.[0]?.displayValue;
+    const tieneHT = esFinal && lsL !== undefined && lsV !== undefined && Number.isFinite(Number(lsL)) && Number.isFinite(Number(lsV));
+
+    return {
+        id: String(ev.id),
+        ligaId,
+        ligaNombre,
+        nombreEvento: ev.name || `${loc.team?.displayName} vs ${vis.team?.displayName}`,
+        fecha: new Date(ev.date),
+        estado: estadoDetalle,
+        esEnVivo,
+        esFinal,
+        local: {
+            id: loc.team?.id ? String(loc.team.id) : null,
+            nombre: loc.team?.displayName || 'Local',
+            goles: Number(loc.score?.value ?? loc.score ?? 0) || 0,
+            golesHT: tieneHT ? Number(lsL) : null,
+            rojas: Number(loc.redCards || 0) || 0
+        },
+        visitante: {
+            id: vis.team?.id ? String(vis.team.id) : null,
+            nombre: vis.team?.displayName || 'Visitante',
+            goles: Number(vis.score?.value ?? vis.score ?? 0) || 0,
+            golesHT: tieneHT ? Number(lsV) : null,
+            rojas: Number(vis.redCards || 0) || 0
+        }
+    };
+}
+
+/**
+ * Obtiene los partidos del día en TODAS las ligas disponibles en ESPN.
+ * Por defecto devuelve solo los EN VIVO si `soloEnVivo=true`.
+ */
+async function obtenerPartidosGlobal({ soloEnVivo = false } = {}) {
+    const res = await fetchConTimeout(ESPN_ALL_SCOREBOARD, {}, 12000);
+    if (!res.ok) throw new Error(`ESPN scoreboard respondió HTTP ${res.status}`);
+    const data = await res.json();
+    const lista = [];
+    const vistos = new Set();
+
+    for (const ev of data.events || []) {
+        const mapped = mapearEventoScoreboard(ev);
+        if (!mapped || vistos.has(mapped.id)) continue;
+        vistos.add(mapped.id);
+        if (soloEnVivo && !mapped.esEnVivo) continue;
+        lista.push(mapped);
+    }
+    return lista;
+}
+
+/**
+ * Busca un partido en vivo vía ESPN Search API cuando no aparece en el scoreboard global
+ * o cuando el usuario escribe un club específico de cualquier liga del mundo.
+ */
+const MAPA_BUSQUEDA_ESPN = {
+    inter: 'internazionale',
+    'inter milan': 'internazionale',
+    milan: 'ac milan',
+    barca: 'barcelona',
+    madrid: 'real madrid',
+    atleti: 'atletico madrid',
+    psg: 'paris saint-germain',
+    juve: 'juventus',
+    spurs: 'tottenham hotspur',
+    bayern: 'bayern munich',
+    bayer: 'bayer leverkusen',
+    city: 'manchester city',
+    united: 'manchester united',
+    wolves: 'wolverhampton',
+    bilbao: 'athletic club'
+};
+
+async function buscarEquipoEnESPNSearch(nombreEquipo) {
+    const qRaw = norm(nombreEquipo);
+    if (!qRaw || qRaw.length < 2) return [];
+    const q = MAPA_BUSQUEDA_ESPN[qRaw] || expandirAlias(qRaw);
+    const pideFemOJuv = /\b(w|women|femen|fem|u17|u19|u20|u21|u23|sub)\b/i.test(qRaw);
+    try {
+        const url = `${ESPN_SEARCH}?query=${encodeURIComponent(q)}&type=team`;
+        const res = await fetchConTimeout(url, {}, 9000);
+        if (!res.ok) return [];
+        const data = await res.json();
+        const items = data.results?.[0]?.contents || [];
+        return items
+            .filter(c => c.sport === 'soccer')
+            .map(c => ({
+                id: String(c.uid?.split('~t:')[1] || c.id || ''),
+                nombre: c.displayName || '',
+                ligaSlug: c.defaultLeagueSlug || 'all',
+                ligaNombre: c.subtitle || ''
+            }))
+            .filter(t => t.id)
+            .sort((a, b) => {
+                if (pideFemOJuv) return 0;
+                const esSecA = /\b(women|wchampions|\.w\.|femen|u17|u19|u20|u21|u23|ii|b)\b/i.test(`${a.nombre} ${a.ligaSlug} ${a.ligaNombre}`) ? 1 : 0;
+                const esSecB = /\b(women|wchampions|\.w\.|femen|u17|u19|u20|u21|u23|ii|b)\b/i.test(`${b.nombre} ${b.ligaSlug} ${b.ligaNombre}`) ? 1 : 0;
+                return esSecA - esSecB;
+            })
+            .slice(0, 6);
+    } catch (e) {
+        return [];
+    }
+}
+
+async function obtenerAgendaEquipoESPN(teamId) {
+    if (!teamId) return [];
+    try {
+        const url = `https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/teams/${teamId}/schedule`;
+        const res = await fetchConTimeout(url, {}, 9000);
+        if (!res.ok) return [];
+        const data = await res.json();
+        return (data.events || []).map(mapearEventoScoreboard).filter(Boolean);
+    } catch (e) {
+        return [];
+    }
+}
+
+const PALABRAS_SOLO_SEGUIMIENTO = new Set([
+    'por', 'que', 'porque', 'pq', 'como', 'queda', 'quedaria', 'va', 'iria', 'sera',
+    'recomiendas', 'recomendarias', 'recomendaste', 'dices', 'dijiste', 'opinas', 'piensas',
+    'ves', 'crees', 'explica', 'explicame', 'razon', 'razona', 'motivo', 'analiza', 'analizar',
+    'detalle', 'mas', 'menos', 'esa', 'ese', 'esta', 'este', 'eso', 'jugada', 'apuesta',
+    'pronostico', 'prediccion', 'partido', 'ambos', 'marcan', 'anotan', 'btts', 'gol', 'goles',
+    'proximo', 'primero', 'segundo', 'otro', 'otra', 'over', 'under', 'primer', 'tiempo',
+    'primera', 'mitad', '1t', '2t', 'descanso', 'final', 'ft', 'ht', 'riesgo', 'arriesgo',
+    'arriesgar', 'arriesgado', 'seguro', 'segura', 'vale', 'pena', 'entrar', 'entro', 'le',
+    'apuesto', 'apostar', 'meto', 'meter', 'cuota', 'cuotas', 'gana', 'ganara', 'empate',
+    'local', 'visita', 'visitante', 'quien', 'cual', 'mete', 'anota', 'marca', 'habra', 'hay',
+    'si', 'no', 'o', 'y', 'pero', 'entonces', 'oye', 'en', 'el', 'la', 'los', 'las', 'un', 'una',
+    'de', 'del', 'al', 'a', 'para', 'con', 'sin', 'sobre', 'entre', 'mucho', 'poco', 'alta',
+    'alto', 'bajo', 'medio', 'mejor', 'paso', 'espero', 'esperar', 'ahorita', 'ahora', 'hoy'
+]);
+
+function limpiarConsultaPartido(texto) {
+    let s = norm(texto);
+    for (let i = 0; i < 4; i++) {
+        const prev = s;
+        s = s.replace(/^(y|pero|entonces|oye|previa|antes del partido|hoy|ahora|analiza|analizar|dime|como va|como queda|quien gana|que opinas|que piensas|que ves|que apuesto|que apostar|apuesto|jugada|ticket|pronostico|prediccion|en vivo|partido|el partido|sobre|para|en|de|del|entre)\s+/g, '').trim();
+        if (s === prev) break;
+    }
+    return s
+        .replace(/\s+(?:ambos\s+(?:marcan|anotan)|btts|quien\s+gana|como\s+queda(?:\s+la\s+primera\s+mitad|\s+el\s+primer\s+tiempo|\s+1t)?|primera\s+mitad|primer\s+tiempo|1t|antes\s+del\s+partido|en\s+vivo|que\s+apuesto|que\s+apostar|proximo\s+gol|empate|jugada|ticket|ahora|hoy).*$/g, '')
+        .trim();
+}
+
+function separarEquiposConsulta(texto) {
+    const cleanSide = (s) => limpiarConsultaPartido(s)
+        .replace(/\s+(?:ambos\s+(?:marcan|anotan)|btts|quien\s+gana|como\s+queda.*|primera\s+mitad|primer\s+tiempo|1t|en\s+vivo|hoy|ahora)\b.*$/g, '')
+        .trim();
+
+    const limpio = limpiarConsultaPartido(texto);
+    const partes = limpio.split(/\s+(?:vs|v|contra)\s+|\s+-\s+/);
+    if (partes.length === 2 && partes[0].trim() && partes[1].trim()) {
+        return { equipoA: cleanSide(partes[0]), equipoB: cleanSide(partes[1]), esPar: true };
+    }
+
+    const nRaw = norm(texto);
+    const mEntre = nRaw.match(/\bentre\s+([a-z0-9\s.'-]+?)\s+y\s+([a-z0-9\s.'-]+?)(?:\s+(?:hoy|ahora|en\s+vivo|antes\s+del\s+partido|quien\s+gana|ambos\s+marcan|btts|1t|primer\s+tiempo).*)?$/);
+    if (mEntre) {
+        const eqA = cleanSide(mEntre[1]);
+        const eqB = cleanSide(mEntre[2]);
+        if (eqA.length >= 2 && eqB.length >= 2 && !PALABRAS_SOLO_SEGUIMIENTO.has(eqA) && !PALABRAS_SOLO_SEGUIMIENTO.has(eqB)) {
+            return { equipoA: eqA, equipoB: eqB, esPar: true };
+        }
+    }
+
+    return { equipoA: limpio, equipoB: null, esPar: false };
+}
+
+function esConsultaSoloMercadoOSeguimiento(texto) {
+    const { equipoA, esPar } = separarEquiposConsulta(texto);
+    if (esPar) return false;
+    if (!equipoA || equipoA.length < 3) return true;
+    const tokens = equipoA.split(/\s+/).filter(Boolean);
+    if (!tokens.length) return true;
+    return tokens.every(tok => PALABRAS_SOLO_SEGUIMIENTO.has(tok));
+}
+
+/**
+ * Busca el partido EN VIVO o programado pedido por el usuario en cualquier liga del mundo.
+ * Devuelve:
+ *   { encontrado, esEnVivo, esProgramado, partido, motivo }
+ */
+async function buscarPartidoEnVivoGlobal(texto) {
+    if (esConsultaSoloMercadoOSeguimiento(texto)) {
+        return { encontrado: false, esEnVivo: false, esProgramado: false, partido: null, motivo: 'Consulta de seguimiento sin nombre de equipo.' };
+    }
+    const { equipoA, equipoB, esPar } = separarEquiposConsulta(texto);
+    if (!equipoA || equipoA.length < 3) return { encontrado: false, esEnVivo: false, esProgramado: false, partido: null, motivo: 'Consulta sin nombre de equipo.' };
+
+    let todos = [];
+    try {
+        todos = await obtenerPartidosGlobal({ soloEnVivo: false });
+    } catch (e) {
+        todos = [];
+    }
+
+    const buscarEnLista = (lista, modo = 'vivos') => {
+        let cand = lista;
+        if (modo === 'vivos') cand = lista.filter(p => p.esEnVivo);
+        else if (modo === 'programados') {
+            cand = lista
+                .filter(p => !p.esEnVivo && !p.esFinal)
+                .sort((a, b) => (a.fecha instanceof Date ? a.fecha.getTime() : 0) - (b.fecha instanceof Date ? b.fecha.getTime() : 0));
+        }
+        if (esPar) {
+            return cand.find(p =>
+                (coincideNombre(equipoA, p.local.nombre) && coincideNombre(equipoB, p.visitante.nombre)) ||
+                (coincideNombre(equipoB, p.local.nombre) && coincideNombre(equipoA, p.visitante.nombre))
+            ) || null;
+        }
+        return cand.find(p => coincideNombre(equipoA, p.local.nombre) || coincideNombre(equipoA, p.visitante.nombre)) || null;
+    };
+
+    // 1. Primero buscar EN VIVO en scoreboard global
+    const vivoGlobal = buscarEnLista(todos, 'vivos');
+    if (vivoGlobal) return { encontrado: true, esEnVivo: true, esProgramado: false, partido: vivoGlobal };
+
+    // 2. Fallback vía ESPN Search API (cualquier equipo/liga del mundo)
+    const [equiposA, equiposB] = await Promise.all([
+        buscarEquipoEnESPNSearch(equipoA),
+        esPar && equipoB ? buscarEquipoEnESPNSearch(equipoB) : Promise.resolve([])
+    ]);
+    const candidatosAgenda = [];
+    for (const eq of equiposA.slice(0, 2)) {
+        const evs = await obtenerAgendaEquipoESPN(eq.id);
+        for (const ev of evs) candidatosAgenda.push(ev);
+    }
+    if (esPar && !candidatosAgenda.some(e => e.esEnVivo)) {
+        for (const eq of equiposB.slice(0, 2)) {
+            const evs = await obtenerAgendaEquipoESPN(eq.id);
+            for (const ev of evs) candidatosAgenda.push(ev);
+        }
+    }
+
+    const vivoSearch = buscarEnLista(candidatosAgenda, 'vivos');
+    if (vivoSearch) return { encontrado: true, esEnVivo: true, esProgramado: false, partido: vivoSearch };
+
+    // 3. Buscar partido programado antes del pitazo inicial (scoreboard hoy o calendario cercano)
+    const programado = buscarEnLista(todos, 'programados') || buscarEnLista(candidatosAgenda, 'programados');
+    if (programado) {
+        return {
+            encontrado: true,
+            esEnVivo: false,
+            esProgramado: true,
+            partido: programado,
+            motivo: 'Partido programado antes del pitazo.'
+        };
+    }
+
+    // 4. Si preguntó por un cruce explícito de 2 clubes encontrados en ESPN (ej. "Barcelona vs Madrid" o "entre Inter y Milan"),
+    //    preferir el par que comparte la misma liga/país (ej. Internazionale ita.1 vs AC Milan ita.1 en vez de Inter Miami usa.1).
+    if (esPar && equiposA.length && equiposB.length) {
+        let parElegido = null;
+        for (const a of equiposA) {
+            for (const b of equiposB) {
+                if (String(a.id) === String(b.id)) continue;
+                if (a.ligaSlug && b.ligaSlug && a.ligaSlug !== 'all' && a.ligaSlug === b.ligaSlug) {
+                    parElegido = [a, b];
+                    break;
+                }
+            }
+            if (parElegido) break;
+        }
+        if (!parElegido) {
+            for (const a of equiposA) {
+                for (const b of equiposB) {
+                    if (String(a.id) !== String(b.id)) {
+                        parElegido = [a, b];
+                        break;
+                    }
+                }
+                if (parElegido) break;
+            }
+        }
+        if (parElegido) {
+            const [eqA, eqB] = parElegido;
+            return {
+                encontrado: true,
+                esEnVivo: false,
+                esProgramado: true,
+                partido: {
+                    id: `PREVIA_${eqA.id}_${eqB.id}`,
+                    ligaId: eqA.ligaSlug || eqB.ligaSlug || 'soccer',
+                    ligaNombre: eqA.ligaNombre || eqB.ligaNombre || 'Previa Directa ESPN',
+                    nombreEvento: `${eqA.nombre} vs ${eqB.nombre}`,
+                    fecha: new Date(),
+                    estado: 'Previa antes del partido',
+                    esEnVivo: false,
+                    esFinal: false,
+                    esPreviaDirecta: true,
+                    local: { id: eqA.id, nombre: eqA.nombre, goles: 0, rojas: 0 },
+                    visitante: { id: eqB.id, nombre: eqB.nombre, goles: 0, rojas: 0 }
+                },
+                motivo: 'Previa directa antes del partido.'
+            };
+        }
+    }
+
+    // 5. Si no está programado ni vivo, verificar si finalizó recientemente
+    const noVivo = buscarEnLista(todos, 'todos') || buscarEnLista(candidatosAgenda, 'todos');
+    if (noVivo) {
+        return {
+            encontrado: true,
+            esEnVivo: false,
+            esProgramado: false,
+            partido: noVivo,
+            motivo: noVivo.esFinal
+                ? 'El partido ya finalizó.'
+                : 'El partido aún no ha comenzado.'
+        };
+    }
+
+    return {
+        encontrado: false,
+        esEnVivo: false,
+        esProgramado: false,
+        partido: null,
+        motivo: 'No encontré ningún partido para esos equipos en ESPN.'
+    };
+}
+
+/**
+ * Forma real reciente de un equipo desde su calendario oficial de ESPN (últimos 10 finalizados).
+ * Incluye decaimiento temporal (semivida 60 días) y conteo de partidos reales.
+ */
+async function obtenerFormaEquipoESPN(teamId, limite = 10) {
+    if (!teamId) return { pj: 0, gfMedio: null, gcMedio: null, victorias: 0, empates: 0, derrotas: 0 };
+    const cached = cacheForma.get(teamId);
+    if (cached && Date.now() - cached.ts < TTL_FORMA_MS) return cached.data;
+
+    const eventos = await obtenerAgendaEquipoESPN(teamId);
+    const ahora = Date.now();
+    const todosFinalizados = eventos
+        .filter(e => e.esFinal && e.fecha instanceof Date && !Number.isNaN(e.fecha.getTime()) && e.fecha.getTime() <= ahora)
+        .sort((a, b) => a.fecha.getTime() - b.fecha.getTime());
+    const finalizados = todosFinalizados.slice(-limite);
+
+    if (!finalizados.length) {
+        const vacio = { pj: 0, gfMedio: null, gcMedio: null, victorias: 0, empates: 0, derrotas: 0 };
+        cacheForma.set(teamId, { ts: Date.now(), data: vacio });
+        return vacio;
+    }
+
+    let sumaW = 0, sumaGf = 0, sumaGc = 0;
+    let victorias = 0, empates = 0, derrotas = 0;
+    let cntBtts = 0, cntOver15 = 0, cntOver25 = 0, cntAnote = 0, cntArcoCero = 0;
+    const halflifeMs = 60 * 86400000;
+
+    for (const ev of finalizados) {
+        const esLocal = String(ev.local.id) === String(teamId);
+        const gf = esLocal ? ev.local.goles : ev.visitante.goles;
+        const gc = esLocal ? ev.visitante.goles : ev.local.goles;
+        const gfWins = gf > 4 ? 4 + (gf - 4) * 0.35 : gf;
+        const gcWins = gc > 4 ? 4 + (gc - 4) * 0.35 : gc;
+        const edad = Math.max(0, ahora - ev.fecha.getTime());
+        const w = Math.pow(2, -edad / halflifeMs);
+        sumaW += w;
+        sumaGf += w * gfWins;
+        sumaGc += w * gcWins;
+        if (gf > gc) victorias++;
+        else if (gf === gc) empates++;
+        else derrotas++;
+        if (gf > 0 && gc > 0) cntBtts++;
+        if ((gf + gc) >= 2) cntOver15++;
+        if ((gf + gc) >= 3) cntOver25++;
+        if (gf > 0) cntAnote++;
+        if (gc === 0) cntArcoCero++;
+    }
+
+    let ptsTemp = 0, gfTemp = 0, gcTemp = 0;
+    const juegosCasa = [];
+    const juegosFuera = [];
+    const partidosTemporada = [];
+    for (const ev of todosFinalizados) {
+        const esLocal = String(ev.local.id) === String(teamId);
+        const gf = esLocal ? ev.local.goles : ev.visitante.goles;
+        const gc = esLocal ? ev.visitante.goles : ev.local.goles;
+        ptsTemp += gf > gc ? 3 : (gf === gc ? 1 : 0);
+        gfTemp += gf;
+        gcTemp += gc;
+        if (esLocal) juegosCasa.push({ gf, gc });
+        else juegosFuera.push({ gf, gc });
+        partidosTemporada.push({
+            id: String(ev.id),
+            fechaMs: ev.fecha.getTime(),
+            localId: String(ev.local.id || ''),
+            visitaId: String(ev.visitante.id || ''),
+            localNombre: ev.local.nombre || '',
+            visitaNombre: ev.visitante.nombre || '',
+            gL: ev.local.goles,
+            gV: ev.visitante.goles
+        });
+    }
+
+    const calcSplit = (arr) => {
+        const rec = arr.slice(-8);
+        if (!rec.length) return { pj: 0, gf: null, gc: null };
+        let sGf = 0, sGc = 0;
+        for (const m of rec) {
+            sGf += m.gf > 4 ? 4 + (m.gf - 4) * 0.35 : m.gf;
+            sGc += m.gc > 4 ? 4 + (m.gc - 4) * 0.35 : m.gc;
+        }
+        return {
+            pj: rec.length,
+            gf: +(sGf / rec.length).toFixed(2),
+            gc: +(sGc / rec.length).toFixed(2)
+        };
+    };
+    const splitCasa = calcSplit(juegosCasa);
+    const splitFuera = calcSplit(juegosFuera);
+    const nFin = finalizados.length;
+    const nTemp = Math.max(1, todosFinalizados.length);
+
+    const futuros = eventos
+        .filter(e => !e.esFinal && !e.esEnVivo && e.fecha instanceof Date && !Number.isNaN(e.fecha.getTime()) &&
+            e.fecha.getTime() > ahora + 18 * 3600000 && e.fecha.getTime() <= ahora + 4.5 * 86400000)
+        .sort((a, b) => a.fecha.getTime() - b.fecha.getTime());
+    const copaProxima = futuros.find(e =>
+        /\b(champions|europa|conference|libertadores|sudamericana|copa|cup|pokal|coupe|ta[cç]a|carabao)\b/i.test(`${e.ligaId || ''} ${e.ligaNombre || ''}`)
+    ) || null;
+    const proximoTorneoImportante = copaProxima ? {
+        liga: copaProxima.ligaNombre || copaProxima.ligaId || 'Copa',
+        dias: +((copaProxima.fecha.getTime() - ahora) / 86400000).toFixed(1)
+    } : null;
+
+    const res = {
+        pj: nFin,
+        gfMedio: +(sumaGf / Math.max(sumaW, 1e-6)).toFixed(2),
+        gcMedio: +(sumaGc / Math.max(sumaW, 1e-6)).toFixed(2),
+        victorias,
+        empates,
+        derrotas,
+        pjCasa: splitCasa.pj,
+        gfCasa: splitCasa.gf,
+        gcCasa: splitCasa.gc,
+        pjFuera: splitFuera.pj,
+        gfFuera: splitFuera.gf,
+        gcFuera: splitFuera.gc,
+        tasaBtts: +(cntBtts / nFin).toFixed(2),
+        tasaOver15: +(cntOver15 / nFin).toFixed(2),
+        tasaOver25: +(cntOver25 / nFin).toFixed(2),
+        tasaAnote: +(cntAnote / nFin).toFixed(2),
+        tasaArcoCero: +(cntArcoCero / nFin).toFixed(2),
+        pjTemporada: todosFinalizados.length,
+        ppgTemporada: +(ptsTemp / nTemp).toFixed(2),
+        dgMedioTemporada: +((gfTemp - gcTemp) / nTemp).toFixed(2),
+        partidosTemporada: partidosTemporada.slice(-30),
+        proximoTorneoImportante,
+        diasDescanso: (() => {
+            const ult = finalizados[finalizados.length - 1];
+            if (!ult?.fecha) return null;
+            return +Math.max(0, (ahora - ult.fecha.getTime()) / 86400000).toFixed(1);
+        })(),
+        partidos14d: finalizados.filter(ev => (ahora - ev.fecha.getTime()) <= 14 * 86400000).length
+    };
+    res.fatigado = Boolean((res.diasDescanso !== null && res.diasDescanso <= 3.3) || res.partidos14d >= 4);
+    cacheForma.set(teamId, { ts: Date.now(), data: res });
+    return res;
+}
+
+function calcularH2HDesdeFormas(formaL, formaV, idL = null, idV = null, nombreL = '', nombreV = '') {
+    const listaA = Array.isArray(formaL?.partidosTemporada) ? formaL.partidosTemporada : [];
+    const listaB = Array.isArray(formaV?.partidosTemporada) ? formaV.partidosTemporada : [];
+    const mapa = new Map();
+    for (const p of [...listaA, ...listaB]) {
+        if (p && p.id) mapa.set(String(p.id), p);
+    }
+    if (!mapa.size) return { total: 0, victoriasL: 0, empates: 0, victoriasV: 0, gfL: 0, gfV: 0, resumen: null };
+
+    const esL = (id, nom) => (idL && id && String(id) === String(idL)) || (nombreL && nom && coincideNombre(nombreL, nom));
+    const esV = (id, nom) => (idV && id && String(id) === String(idV)) || (nombreV && nom && coincideNombre(nombreV, nom));
+
+    const cruces = [];
+    for (const p of mapa.values()) {
+        const lEsL = esL(p.localId, p.localNombre);
+        const vEsV = esV(p.visitaId, p.visitaNombre);
+        const lEsV = esV(p.localId, p.localNombre);
+        const vEsL = esL(p.visitaId, p.visitaNombre);
+        if ((lEsL && vEsV) || (lEsV && vEsL)) {
+            const golesL = lEsL ? p.gL : p.gV;
+            const golesV = lEsL ? p.gV : p.gL;
+            cruces.push({ fechaMs: p.fechaMs || 0, golesL, golesV, marcadorTexto: `${p.localNombre} ${p.gL}-${p.gV} ${p.visitaNombre}` });
+        }
+    }
+    if (!cruces.length) return { total: 0, victoriasL: 0, empates: 0, victoriasV: 0, gfL: 0, gfV: 0, resumen: null };
+
+    cruces.sort((a, b) => a.fechaMs - b.fechaMs);
+    let victoriasL = 0, empates = 0, victoriasV = 0, gfL = 0, gfV = 0;
+    for (const c of cruces) {
+        gfL += c.golesL;
+        gfV += c.golesV;
+        if (c.golesL > c.golesV) victoriasL++;
+        else if (c.golesL === c.golesV) empates++;
+        else victoriasV++;
+    }
+    const ult = cruces[cruces.length - 1];
+    return {
+        total: cruces.length,
+        victoriasL,
+        empates,
+        victoriasV,
+        gfL,
+        gfV,
+        ultimoMarcador: ult.marcadorTexto,
+        resumen: `H2H temporada (${cruces.length}): ${victoriasL}G-${empates}E-${victoriasV}P (último: ${ult.marcadorTexto})`
+    };
+}
+
+/**
+ * Extrae contexto real en vivo desde el mismo payload ESPN `summary`:
+ * - Lesiones en cancha (`Delay in match because of an injury ...`, sustituciones por lesión)
+ * - Sustituciones y salida de portero (`rosters` `subbedOut` + `keyEvents` `Substitution`)
+ * - Calidad real de remates desde `commentary` (ocasiones muy claras / área chica / palos vs tiros lejanos)
+ */
+function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Visitante', minutoActual = 0) {
+    const out = {
+        disponible: false,
+        tieneComentario: false,
+        lesiones: [],
+        lesionesL: 0,
+        lesionesV: 0,
+        lesionPorteroL: false,
+        lesionPorteroV: false,
+        lesionAtacanteL: false,
+        lesionAtacanteV: false,
+        porteroSalioL: false,
+        porteroSalioV: false,
+        lesionTempranaL: false,
+        lesionTempranaV: false,
+        cambiosL: 0,
+        cambiosV: 0,
+        cambiosOfensivosL: 0,
+        cambiosOfensivosV: 0,
+        cambiosDefensivosL: 0,
+        cambiosDefensivosV: 0,
+        balanceCambiosL: 0,
+        balanceCambiosV: 0,
+        ocasionClaraL: 0,
+        ocasionClaraV: 0,
+        tirosAreaL: 0,
+        tirosAreaV: 0,
+        tirosFueraAreaL: 0,
+        tirosFueraAreaV: 0,
+        palosL: 0,
+        palosV: 0,
+        penalErradoL: 0,
+        penalErradoV: 0,
+        presionRec10L: 0,
+        presionRec10V: 0,
+        eventosRec10Total: 0,
+        sharePresionRec10L: 0.5
+    };
+    if (!data || typeof data !== 'object') return out;
+
+    const esPosPortero = pos => /^(G|GK|POR)$/i.test(String(pos || '').trim());
+    const esPosAtacante = pos => /^(F|FW|CF|ST|LW|RW|AM|AM-L|AM-R|AM-C|SS|LF|RF)$/i.test(String(pos || '').trim());
+    const rolTacticoPos = (pos) => {
+        const p = String(pos || '').trim().toUpperCase();
+        if (!p) return null;
+        if (/^(G|GK|POR)$/.test(p)) return 0;
+        if (/^(D|DF|CB|LB|RB|WB|LWB|RWB|SW|CD|CD-L|CD-R|DL|DR|DC)$/.test(p)) return 1;
+        if (/^(M|MF|CM|CDM|DM|LM|RM|MC|CM-L|CM-R|DM-L|DM-R)$/.test(p)) return 2;
+        if (/^(AM|AM-L|AM-R|AM-C|LW|RW|F|FW|CF|ST|SS|LF|RF|CF-L|CF-R)$/.test(p)) return 3;
+        return null;
+    };
+
+    const ladoDeEquipo = (equipoTxt) => {
+        const s = String(equipoTxt || '').trim();
+        if (!s) return null;
+        if (coincideNombre(s, nombreLocal)) return 'L';
+        if (coincideNombre(s, nombreVisita)) return 'V';
+        return null;
+    };
+
+    // 1. Mapa de posiciones de jugadores y salidas desde rosters
+    const posPorJugador = new Map();
+    const rosters = Array.isArray(data.rosters) ? data.rosters : [];
+    for (const r of rosters) {
+        const lado = r?.homeAway === 'home' ? 'L' : (r?.homeAway === 'away' ? 'V' : null);
+        if (!lado || !Array.isArray(r.roster)) continue;
+        for (const p of r.roster) {
+            const nom = p?.athlete?.displayName || '';
+            const pos = p?.position?.abbreviation || '';
+            if (nom) posPorJugador.set(norm(nom), { pos, lado, starter: Boolean(p.starter) });
+            if (p.subbedOut && p.starter && esPosPortero(pos)) {
+                if (lado === 'L') out.porteroSalioL = true;
+                else out.porteroSalioV = true;
+            }
+        }
+    }
+
+    const registrarLesion = ({ min, lado, jugador, texto }) => {
+        if (!lado) return;
+        const jNorm = norm(jugador || '');
+        const infoJ = jNorm ? posPorJugador.get(jNorm) : null;
+        const pos = infoJ?.pos || '';
+        const esPortero = esPosPortero(pos);
+        const esAtacante = esPosAtacante(pos);
+        const minNum = parsearMinuto(min).minuto;
+        const dup = out.lesiones.some(x => x.lado === lado && (
+            (jugador && x.jugador && norm(x.jugador) === jNorm) ||
+            (Math.abs((x.minNum || 0) - minNum) <= 2 && !jugador)
+        ));
+        if (dup) return;
+        out.lesiones.push({
+            min: String(min || ''),
+            minNum,
+            lado,
+            equipo: lado === 'L' ? nombreLocal : nombreVisita,
+            jugador: jugador || null,
+            posicion: pos || null,
+            esPortero,
+            esAtacante,
+            texto: String(texto || '').slice(0, 140)
+        });
+        if (lado === 'L') {
+            out.lesionesL++;
+            if (esPortero) out.lesionPorteroL = true;
+            if (esAtacante) out.lesionAtacanteL = true;
+            if (minNum > 0 && minNum <= 42) out.lesionTempranaL = true;
+        } else {
+            out.lesionesV++;
+            if (esPortero) out.lesionPorteroV = true;
+            if (esAtacante) out.lesionAtacanteV = true;
+            if (minNum > 0 && minNum <= 42) out.lesionTempranaV = true;
+        }
+    };
+
+    // 2. Eventos clave: lesiones, sustituciones y cambios forzados tempranos
+    const keyEvents = Array.isArray(data.keyEvents) ? data.keyEvents : [];
+    for (const ev of keyEvents) {
+        const tipo = String(ev?.type?.text || '');
+        const txt = String(ev?.text || '');
+        const min = ev?.clock?.displayValue || '';
+        const minNum = parsearMinuto(min).minuto;
+        const lado = ladoDeEquipo(ev?.team?.displayName) ||
+            (txt.includes(`(${nombreLocal})`) ? 'L' : (txt.includes(`(${nombreVisita})`) ? 'V' : null));
+
+        if (/substitution/i.test(tipo)) {
+            if (lado === 'L') out.cambiosL++;
+            else if (lado === 'V') out.cambiosV++;
+
+            // Dirección táctica de la sustitución ("PlayerIn replaces PlayerOut")
+            const mSubFull = txt.match(/\.\s*([^.]+?)\s+replaces\s+([^.(]+?)(?:\s+because of an injury|\.)/i) ||
+                txt.match(/([^.,]+?)\s+replaces\s+([^.(]+?)(?:\s+because of an injury|\.)/i);
+            const entro = mSubFull ? mSubFull[1].trim() : null;
+            const salio = mSubFull ? mSubFull[2].trim() : null;
+            if (entro && salio && lado) {
+                const rIn = rolTacticoPos(posPorJugador.get(norm(entro))?.pos);
+                const rOut = rolTacticoPos(posPorJugador.get(norm(salio))?.pos);
+                if (rIn !== null && rOut !== null && rIn > 0 && rOut > 0) {
+                    if (rIn > rOut) {
+                        if (lado === 'L') out.cambiosOfensivosL++;
+                        else out.cambiosOfensivosV++;
+                    } else if (rIn < rOut) {
+                        if (lado === 'L') out.cambiosDefensivosL++;
+                        else out.cambiosDefensivosV++;
+                    }
+                }
+            }
+            if (/injur|lesion/i.test(txt)) {
+                registrarLesion({ min, lado, jugador: salio, texto: txt });
+            } else if (minNum > 0 && minNum <= 38 && salio && lado) {
+                const infoSal = posPorJugador.get(norm(salio));
+                if (infoSal?.starter) {
+                    if (lado === 'L') out.lesionTempranaL = true;
+                    else out.lesionTempranaV = true;
+                    if (esPosPortero(infoSal.pos)) {
+                        if (lado === 'L') out.porteroSalioL = true;
+                        else out.porteroSalioV = true;
+                    }
+                }
+            }
+        } else if (/injur|lesion/i.test(txt)) {
+            const mInj = txt.match(/because of an injury\s+([^.(]+?)\s*\(/i) ||
+                txt.match(/injury\s+to\s+([^.(]+?)\s*\(/i);
+            const jug = mInj ? mInj[1].trim() : null;
+            registrarLesion({ min, lado, jugador: jug, texto: txt });
+        }
+    }
+    out.balanceCambiosL = out.cambiosOfensivosL - out.cambiosDefensivosL;
+    out.balanceCambiosV = out.cambiosOfensivosV - out.cambiosDefensivosV;
+
+    // 3. Comentario jugada a jugada: calidad real de remates + presión relativa de los últimos 10 minutos
+    const commentary = Array.isArray(data.commentary) ? data.commentary : [];
+    if (commentary.length > 0) {
+        out.tieneComentario = true;
+        let maxMinCom = Number(minutoActual) || 0;
+        for (const c of commentary) {
+            const mC = parsearMinuto(c?.time?.displayValue || '').minuto;
+            if (mC > maxMinCom) maxMinCom = mC;
+        }
+        const ventanaDesde = Math.max(1, maxMinCom - 10);
+
+        for (const c of commentary) {
+            const txt = String(c?.text || '');
+            if (!txt) continue;
+            const min = c?.time?.displayValue || '';
+            const mEv = parsearMinuto(min).minuto;
+            const esReciente10 = maxMinCom >= 10 && mEv >= ventanaDesde && mEv <= maxMinCom + 2;
+
+            // Identificar equipo ejecutor desde "(Team Name)"
+            let lado = null;
+            const mPar = txt.match(/\(([^()]{2,50})\)/);
+            if (mPar) lado = ladoDeEquipo(mPar[1]);
+            if (!lado) {
+                if (txt.includes(nombreLocal) && !txt.includes(nombreVisita)) lado = 'L';
+                else if (txt.includes(nombreVisita) && !txt.includes(nombreLocal)) lado = 'V';
+            }
+
+            if (/because of an injury/i.test(txt) && lado) {
+                const mInj = txt.match(/because of an injury\s+([^.(]+?)\s*\(/i);
+                registrarLesion({ min, lado, jugador: mInj ? mInj[1].trim() : null, texto: txt });
+                continue;
+            }
+
+            if (!lado) continue;
+
+            // Presión reciente en últimos 10 min (córners, tiros libres en campo rival y remates)
+            if (esReciente10) {
+                if (/\bcorner\b/i.test(txt)) {
+                    // En ESPN: "Corner, <Equipo>. Conceded by <Jugador>." -> <Equipo> es quien gana el córner
+                    if (lado === 'L') out.presionRec10L += 1.2;
+                    else out.presionRec10V += 1.2;
+                    out.eventosRec10Total++;
+                } else if (/wins a free kick in the attacking half|wins a free kick on the (left|right) wing/i.test(txt)) {
+                    if (lado === 'L') out.presionRec10L += 0.9;
+                    else out.presionRec10V += 0.9;
+                    out.eventosRec10Total++;
+                }
+            }
+
+            const esRemate = /\b(attempt|goal!|hits the|woodwork|penalty saved|penalty missed|shot\b|header\b)\b/i.test(txt);
+            if (!esRemate) continue;
+
+            const esPalo = /\b(hits the (bar|left post|right post|crossbar)|woodwork|al palo|travesa[ñn]o)\b/i.test(txt);
+            const esPenalErr = /\b(penalty saved|penalty missed|penal fallado|penal atajado)\b/i.test(txt);
+            const esMuyClara = /\b(very close range|six yard box|six-yard box|close range)\b/i.test(txt);
+            const esArea = /\b(centre of the box|left side of the box|right side of the box|penalty spot|inside the box)\b/i.test(txt);
+            const esFuera = /\b(outside the box|more than 35 yards|more than 40 yards|long range)\b/i.test(txt);
+
+            if (esReciente10) {
+                const pesoRec = (esPalo || esPenalErr || esMuyClara) ? 3.2 : (esArea ? 2.4 : 1.4);
+                if (lado === 'L') out.presionRec10L += pesoRec;
+                else out.presionRec10V += pesoRec;
+                out.eventosRec10Total++;
+            }
+
+            if (esPalo) {
+                if (lado === 'L') { out.palosL++; out.ocasionClaraL++; }
+                else { out.palosV++; out.ocasionClaraV++; }
+                continue;
+            }
+            if (esPenalErr) {
+                if (lado === 'L') { out.penalErradoL++; out.ocasionClaraL++; }
+                else { out.penalErradoV++; out.ocasionClaraV++; }
+                continue;
+            }
+            if (esMuyClara) {
+                if (lado === 'L') out.ocasionClaraL++;
+                else out.ocasionClaraV++;
+            } else if (esArea) {
+                if (lado === 'L') out.tirosAreaL++;
+                else out.tirosAreaV++;
+            } else if (esFuera) {
+                if (lado === 'L') out.tirosFueraAreaL++;
+                else out.tirosFueraAreaV++;
+            }
+        }
+        out.presionRec10L = +out.presionRec10L.toFixed(2);
+        out.presionRec10V = +out.presionRec10V.toFixed(2);
+        out.sharePresionRec10L = +((out.presionRec10L + 1.5) / (out.presionRec10L + out.presionRec10V + 3.0)).toFixed(4);
+    }
+
+    out.disponible = out.tieneComentario || out.lesiones.length > 0 || out.cambiosL > 0 || out.cambiosV > 0 || out.porteroSalioL || out.porteroSalioV;
+    return out;
+}
+
+/**
+ * Extrae contexto de eliminatoria ida/vuelta y marcador global (o amistoso)
+ * desde `header.competitions[0].notes`, `leg`, `series` y nombre de liga.
+ */
+function extraerContextoEliminatoriaESPN(data, nombreLocal = 'Local', nombreVisita = 'Visitante', minuto = 0) {
+    const out = {
+        esVuelta: false,
+        globalLocal: null,
+        globalVisita: null,
+        ventajaGlobalDecidida: false,
+        esAmistoso: false,
+        notaTexto: null
+    };
+    if (!data || typeof data !== 'object') return out;
+
+    const comp = data.header?.competitions?.[0] || {};
+    const ligaNombre = String(data.header?.league?.name || '');
+    const ligaSlug = String(data.header?.league?.slug || '');
+    const seasonNombre = String(data.header?.season?.name || '');
+    const notas = Array.isArray(comp.notes) ? comp.notes.map(n => String(n?.headline || n?.text || '')).filter(Boolean) : [];
+    const textoNotas = notas.join(' | ');
+    const textoTodo = `${ligaNombre} ${ligaSlug} ${seasonNombre} ${textoNotas}`;
+
+    out.esAmistoso = /\b(friendly|friendlies|amistoso|amistosos|club friendl)\b/i.test(textoTodo);
+    out.esVuelta = Number(comp.leg) === 2 || /\b(2nd leg|second leg|leg 2|vuelta)\b/i.test(textoNotas);
+
+    // 1. Intentar leer marcador global desde `comp.series`
+    const seriesComps = Array.isArray(comp.series?.competitors) ? comp.series.competitors : [];
+    if (seriesComps.length >= 2) {
+        for (const sc of seriesComps) {
+            const scNom = sc?.team?.displayName || sc?.displayName || '';
+            const scoreNum = Number(sc?.aggregateScore ?? sc?.score);
+            if (!Number.isFinite(scoreNum)) continue;
+            if (coincideNombre(scNom, nombreLocal)) out.globalLocal = scoreNum;
+            else if (coincideNombre(scNom, nombreVisita)) out.globalVisita = scoreNum;
+        }
+    }
+
+    // 2. Fallback: parsear texto tipo "Team A leads 3-1 on aggregate" / "wins 4-1 on aggregate" / "tied 1-1 on aggregate"
+    if ((out.globalLocal === null || out.globalVisita === null) && /aggregate|global/i.test(textoNotas)) {
+        const mAgg = textoNotas.match(/([^|]+?)\s+(leads|wins|won|trails|tied|level)\s+(\d+)\s*[-–]\s*(\d+)\s+on\s+aggregate/i) ||
+            textoNotas.match(/(\d+)\s*[-–]\s*(\d+)\s+(?:on\s+aggregate|en\s+el\s+global)/i);
+        if (mAgg) {
+            if (mAgg.length >= 5) {
+                const eqMencionado = mAgg[1].trim();
+                const verbo = mAgg[2].toLowerCase();
+                const a = Number(mAgg[3]);
+                const b = Number(mAgg[4]);
+                const high = Math.max(a, b);
+                const low = Math.min(a, b);
+                if (verbo === 'tied' || verbo === 'level') {
+                    out.globalLocal = a;
+                    out.globalVisita = b;
+                } else if (coincideNombre(eqMencionado, nombreLocal)) {
+                    out.globalLocal = verbo === 'trails' ? low : high;
+                    out.globalVisita = verbo === 'trails' ? high : low;
+                } else if (coincideNombre(eqMencionado, nombreVisita)) {
+                    out.globalVisita = verbo === 'trails' ? low : high;
+                    out.globalLocal = verbo === 'trails' ? high : low;
+                }
+            } else if (mAgg.length >= 3) {
+                out.globalLocal = Number(mAgg[1]);
+                out.globalVisita = Number(mAgg[2]);
+            }
+        }
+    }
+
+    if (out.globalLocal !== null && out.globalVisita !== null) {
+        out.esVuelta = true;
+        const diffGlob = Math.abs(out.globalLocal - out.globalVisita);
+        out.ventajaGlobalDecidida = diffGlob >= 3 || (diffGlob >= 2 && Number(minuto) >= 55);
+        out.notaTexto = `global ${out.globalLocal}-${out.globalVisita}`;
+    } else if (out.esVuelta && textoNotas) {
+        out.notaTexto = textoNotas.slice(0, 80);
+    }
+
+    return out;
+}
+
+/**
+ * Extrae estadísticas en vivo, marcador real, liga real y cuotas reales (si existen)
+ * desde `soccer/all/summary?event=...`.
+ */
+async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
+    const url = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(eventId)}`;
+    const res = await fetchConTimeout(url, {}, 10000);
+    if (!res.ok) throw new Error(`ESPN summary HTTP ${res.status}`);
+    const data = await res.json();
+
+    const comp = data.header?.competitions?.[0];
+    const comps = comp?.competitors || [];
+    const homeComp = comps.find(c => c.homeAway === 'home') || comps[0];
+    const awayComp = comps.find(c => c.homeAway === 'away') || comps[1];
+
+    const box = data.boxscore?.teams || [];
+    const mapStats = (teamComp, fallbackIdx) => {
+        const entry = box.find(b => String(b.team?.id) === String(teamComp?.id)) || box[fallbackIdx];
+        const s = {};
+        if (entry && Array.isArray(entry.statistics)) {
+            for (const item of entry.statistics) {
+                s[item.name] = item.displayValue;
+            }
+        }
+        return s;
+    };
+
+    const rawL = mapStats(homeComp, 0);
+    const rawV = mapStats(awayComp, 1);
+
+    const numStat = (obj, ...keys) => {
+        for (const k of keys) {
+            const v = U.num(obj?.[k]);
+            if (v !== null) return v;
+        }
+        return null;
+    };
+
+    const extraerStatsEquipo = (raw, compTeam) => ({
+        totalShots: numStat(raw, 'totalShots', 'shotsSummary') ?? 0,
+        shotsOnTarget: numStat(raw, 'shotsOnTarget', 'sOnTarget') ?? 0,
+        wonCorners: numStat(raw, 'wonCorners', 'cornerKicks') ?? 0,
+        possessionPct: numStat(raw, 'possessionPct', 'possession'),
+        saves: numStat(raw, 'saves') ?? 0,
+        foulsCommitted: numStat(raw, 'foulsCommitted', 'fouls') ?? 0,
+        yellowCards: numStat(raw, 'yellowCards') ?? 0,
+        redCards: numStat(raw, 'redCards') ?? (Number(compTeam?.redCards || 0) || 0),
+        blockedShots: numStat(raw, 'blockedShots') ?? 0,
+        effectiveClearance: numStat(raw, 'effectiveClearance') ?? 0,
+        interceptions: numStat(raw, 'interceptions') ?? 0,
+        accurateCrosses: numStat(raw, 'accurateCrosses') ?? 0,
+        totalCrosses: numStat(raw, 'totalCrosses') ?? 0,
+        accuratePasses: numStat(raw, 'accuratePasses') ?? 0,
+        totalPasses: numStat(raw, 'totalPasses') ?? 0
+    });
+
+    const statsL = extraerStatsEquipo(rawL, homeComp);
+    const statsV = extraerStatsEquipo(rawV, awayComp);
+
+    const statusObj = comp?.status || data.header?.status || {};
+    const state = statusObj?.type?.state || '';
+    const esFinal = !!(statusObj?.type?.completed || state === 'post');
+    const esEnVivo = state === 'in' && !esFinal;
+    const estadoDetalle = statusObj?.type?.detail || '';
+    const { minuto, esTiempoAnadido } = parsearMinuto(estadoDetalle);
+
+    // Detección honesta de telemetría: ESPN en ligas muy chicas o amistosos devuelve
+    // boxscore vacío o todo en cero incluso avanzado el partido.
+    const tieneCamposPos = statsL.possessionPct !== null && statsV.possessionPct !== null;
+    if (statsL.possessionPct === null) statsL.possessionPct = 50;
+    if (statsV.possessionPct === null) statsV.possessionPct = 50;
+
+    const actividad = statsL.totalShots + statsV.totalShots +
+        statsL.shotsOnTarget + statsV.shotsOnTarget +
+        statsL.wonCorners + statsV.wonCorners +
+        statsL.foulsCommitted + statsV.foulsCommitted;
+
+    let telemetriaDisponible = box.length >= 2 && (actividad > 0 || (tieneCamposPos && minuto < 12));
+
+    let cuotas = null;
+    try { cuotas = ODDS.extraerCuotas(data, { eventId }); } catch (e) { cuotas = null; }
+
+    const idLocal = homeComp?.id ? String(homeComp.id) : (homeComp?.team?.id ? String(homeComp.team.id) : null);
+    const idVisita = awayComp?.id ? String(awayComp.id) : (awayComp?.team?.id ? String(awayComp.team.id) : null);
+    const nombreLocal = homeComp?.team?.displayName || 'Local';
+    const nombreVisita = awayComp?.team?.displayName || 'Visitante';
+    const ligaSlug = data.header?.league?.slug || 'soccer';
+
+    if ((!cuotas || !cuotas.H) && typeof ODDS.obtenerCuotasTheOddsAPI === 'function') {
+        try {
+            // Modo ahorro: en consultas automáticas/vivo solo lee caché gratis; solo gasta créditos en previa bajo demanda
+            const soloCache = !opts?.usarTheOdds;
+            const cAlt = await ODDS.obtenerCuotasTheOddsAPI(ligaSlug, nombreLocal, nombreVisita, { soloCache });
+            if (cAlt) cuotas = cuotas ? { ...cAlt, ...cuotas, H: cuotas.H || cAlt.H, D: cuotas.D || cAlt.D, A: cuotas.A || cAlt.A, Over: cuotas.Over || cAlt.Over, Under: cuotas.Under || cAlt.Under, lineaTotales: cuotas.lineaTotales || cAlt.lineaTotales } : cAlt;
+        } catch (e) {}
+    }
+
+    // Alineaciones confirmadas y detección de rotación fuerte (>= 5 cambios vs último XI)
+    let alineaciones = null;
+    try {
+        const rosters = Array.isArray(data.rosters) ? data.rosters : [];
+        const rHome = rosters.find(r => r.homeAway === 'home');
+        const rAway = rosters.find(r => r.homeAway === 'away');
+        const extTit = r => Array.isArray(r?.roster)
+            ? r.roster.filter(p => p.starter).map(p => ({ nombre: p.athlete?.displayName || '', posicion: p.position?.abbreviation || '' })).filter(p => p.nombre)
+            : [];
+        const titL = extTit(rHome);
+        const titV = extTit(rAway);
+        if (titL.length >= 9 || titV.length >= 9) {
+            const LE = require('../../lineups_engine');
+            const cL = titL.length >= 9 ? LE.calcularCambios(nombreLocal, titL) : { cambios: 0 };
+            const cV = titV.length >= 9 ? LE.calcularCambios(nombreVisita, titV) : { cambios: 0 };
+            if (!process.env.NODE_TEST_CONTEXT) {
+                if (titL.length >= 9) LE.guardarAlineacion(nombreLocal, titL);
+                if (titV.length >= 9) LE.guardarAlineacion(nombreVisita, titV);
+            }
+            alineaciones = {
+                disponible: true,
+                titularesL: titL.length,
+                titularesV: titV.length,
+                cambiosL: cL.cambios || 0,
+                cambiosV: cV.cambios || 0,
+                rotacionFuerteL: (cL.cambios || 0) >= 5,
+                rotacionFuerteV: (cV.cambios || 0) >= 5,
+                formacionL: rHome?.formation || '',
+                formacionV: rAway?.formation || ''
+            };
+        }
+    } catch (e) {}
+
+    const buscarEnTabla = (teamId, teamName) => {
+        const grupos = Array.isArray(data.standings?.groups) ? data.standings.groups : [];
+        for (const g of grupos) {
+            const entries = Array.isArray(g?.standings?.entries) ? g.standings.entries : [];
+            const e = entries.find(x =>
+                (teamId && String(x.team?.id) === String(teamId)) ||
+                coincideNombre(x.team?.displayName || '', teamName)
+            );
+            if (e && Array.isArray(e.stats)) {
+                const statVal = k => e.stats.find(s => s.name === k || s.abbreviation === k)?.displayValue ?? null;
+                return {
+                    rank: U.num(statVal('rank')),
+                    points: U.num(statVal('points')),
+                    gamesPlayed: U.num(statVal('gamesPlayed')),
+                    wins: U.num(statVal('wins')),
+                    ties: U.num(statVal('ties')),
+                    losses: U.num(statVal('losses')),
+                    diff: statVal('pointDifferential') || null
+                };
+            }
+        }
+        return null;
+    };
+
+    const extraerUltimos5 = (teamId, teamName) => {
+        const arr = Array.isArray(data.lastFiveGames) ? data.lastFiveGames : [];
+        const bloque = arr.find(b =>
+            (teamId && String(b.team?.id) === String(teamId)) ||
+            coincideNombre(b.team?.displayName || '', teamName)
+        );
+        const evs = Array.isArray(bloque?.events) ? bloque.events.slice(0, 5) : [];
+        if (!evs.length) return null;
+        const mapaRes = { W: 'G', D: 'E', L: 'P' };
+        const lista = evs.map(ev => ({
+            rival: ev.opponent?.shortDisplayName || ev.opponent?.displayName || 'Rival',
+            score: ev.score || `${ev.homeTeamScore ?? ''}-${ev.awayTeamScore ?? ''}`,
+            res: mapaRes[String(ev.gameResult || '').toUpperCase()] || ev.gameResult || ''
+        }));
+        return { racha: lista.map(x => x.res).filter(Boolean).join('-'), lista };
+    };
+
+    const contextoVivo = extraerContextoVivoESPN(data, nombreLocal, nombreVisita, minuto);
+    const eliminatoria = extraerContextoEliminatoriaESPN(data, nombreLocal, nombreVisita, minuto);
+    let calidadDatos = !telemetriaDisponible
+        ? 'BAJA'
+        : ((contextoVivo?.tieneComentario || alineaciones?.disponible) ? 'ALTA' : 'MEDIA');
+
+    const eventosClave = Array.isArray(data.keyEvents)
+        ? data.keyEvents
+            .filter(ev => ev?.scoringPlay || /goal|red card|yellow card|penalty|var|substitution|delay/i.test(ev?.type?.text || '') || /injur|lesion/i.test(ev?.text || ''))
+            .slice(-8)
+            .map(ev => ({
+                min: ev.clock?.displayValue || '',
+                tipo: ev.type?.text || '',
+                equipo: ev.team?.displayName || '',
+                texto: String(ev.text || '').slice(0, 120),
+                gol: !!ev.scoringPlay
+            }))
+        : [];
+
+    const golesLocalNum = Number(homeComp?.score?.value ?? homeComp?.score ?? 0) || 0;
+    const golesVisitaNum = Number(awayComp?.score?.value ?? awayComp?.score ?? 0) || 0;
+
+    // Enriquecimiento en vivo con API-Football (xG real, tiros dentro del área y cuotas live)
+    let apiFootballMeta = null;
+    if (esEnVivo && opts.enriquecerAF !== false && API_FOOTBALL.estaDisponible(opts)) {
+        try {
+            const af = await API_FOOTBALL.enriquecerPartidoEnVivoAF({
+                local: nombreLocal,
+                visita: nombreVisita,
+                golesLocal: golesLocalNum,
+                golesVisita: golesVisitaNum,
+                incluirCuotasLive: opts.incluirCuotasLiveAF !== false,
+                opts
+            });
+            if (af) {
+                if (af.stats) {
+                    const mergeStat = (dst, src) => {
+                        if (!src) return;
+                        if (Number.isFinite(src.expectedGoals)) dst.expectedGoals = src.expectedGoals;
+                        if (Number.isFinite(src.shotsInsideBox)) dst.shotsInsideBox = src.shotsInsideBox;
+                        if (Number.isFinite(src.shotsOutsideBox)) dst.shotsOutsideBox = src.shotsOutsideBox;
+                        // Cubrir huecos cuando ESPN omite SOT / tiros / córners / posesión
+                        if (!(dst.shotsOnTarget > 0) && Number.isFinite(src.shotsOnTarget) && src.shotsOnTarget > 0) dst.shotsOnTarget = src.shotsOnTarget;
+                        if (!(dst.totalShots > 0) && Number.isFinite(src.totalShots) && src.totalShots > 0) dst.totalShots = src.totalShots;
+                        if (!(dst.wonCorners > 0) && Number.isFinite(src.wonCorners) && src.wonCorners > 0) dst.wonCorners = src.wonCorners;
+                        if (!(dst.blockedShots > 0) && Number.isFinite(src.blockedShots) && src.blockedShots > 0) dst.blockedShots = src.blockedShots;
+                        if (!(dst.saves > 0) && Number.isFinite(src.saves) && src.saves > 0) dst.saves = src.saves;
+                        if (dst.possessionPct === 50 && Number.isFinite(src.possessionPct) && src.possessionPct !== 50) dst.possessionPct = src.possessionPct;
+                    };
+                    mergeStat(statsL, af.stats.statsL);
+                    mergeStat(statsV, af.stats.statsV);
+                    if (!telemetriaDisponible && (statsL.totalShots + statsV.totalShots + statsL.shotsOnTarget + statsV.shotsOnTarget) > 0) {
+                        telemetriaDisponible = true;
+                    }
+                    if (af.stats.tieneXG || af.stats.tieneArea) {
+                        calidadDatos = 'ALTA';
+                    }
+                }
+                if (af.cuotasLive) {
+                    if (!cuotas) cuotas = { proveedor: af.cuotasLive.proveedor };
+                    const prevLive = cuotas.live || {};
+                    cuotas.live = {
+                        ...prevLive,
+                        proveedor: prevLive.proveedor || af.cuotasLive.proveedor,
+                        H: prevLive.H || af.cuotasLive.H,
+                        D: prevLive.D || af.cuotasLive.D,
+                        A: prevLive.A || af.cuotasLive.A,
+                        lineaTotales: prevLive.lineaTotales ?? af.cuotasLive.lineaTotales,
+                        Over: prevLive.Over || af.cuotasLive.Over,
+                        Under: prevLive.Under || af.cuotasLive.Under,
+                        Over25: prevLive.Over25 || af.cuotasLive.Over25,
+                        Under25: prevLive.Under25 || af.cuotasLive.Under25,
+                        totalesPorLinea: af.cuotasLive.totalesPorLinea || prevLive.totalesPorLinea || {},
+                        htTotalesPorLinea: af.cuotasLive.htTotalesPorLinea || prevLive.htTotalesPorLinea || {},
+                        m1X: af.cuotasLive.m1X || prevLive.m1X || null,
+                        mX2: af.cuotasLive.mX2 || prevLive.mX2 || null,
+                        bttsSi: af.cuotasLive.bttsSi || prevLive.bttsSi || null,
+                        bttsNo: af.cuotasLive.bttsNo || prevLive.bttsNo || null,
+                        completo1X2: Boolean((prevLive.H || af.cuotasLive.H) && (prevLive.D || af.cuotasLive.D) && (prevLive.A || af.cuotasLive.A)),
+                        completosTotales: Boolean((prevLive.lineaTotales ?? af.cuotasLive.lineaTotales) !== null && (prevLive.Over || af.cuotasLive.Over) && (prevLive.Under || af.cuotasLive.Under))
+                    };
+                }
+                apiFootballMeta = {
+                    fixtureId: af.fixtureId,
+                    tieneXG: Boolean(af.stats?.tieneXG),
+                    tieneArea: Boolean(af.stats?.tieneArea),
+                    tieneCuotasLive: Boolean(af.cuotasLive)
+                };
+            }
+        } catch (_) {}
+    }
+
+    const venueObj = data.gameInfo?.venue || comp?.venue || null;
+    const sede = venueObj ? {
+        estadio: venueObj.fullName || venueObj.name || null,
+        ciudad: venueObj.address?.city || null,
+        pais: venueObj.address?.country || null
+    } : null;
+
+    return {
+        partidoId: String(eventId),
+        ligaId: data.header?.league?.slug || 'soccer',
+        ligaNombre: data.header?.league?.name || 'Fútbol',
+        estado: estadoDetalle,
+        esEnVivo,
+        esFinal,
+        minuto,
+        esTiempoAnadido,
+        sede,
+        local: {
+            id: idLocal,
+            nombre: nombreLocal,
+            goles: golesLocalNum,
+            rojas: statsL.redCards
+        },
+        visitante: {
+            id: idVisita,
+            nombre: nombreVisita,
+            goles: golesVisitaNum,
+            rojas: statsV.redCards
+        },
+        statsL,
+        statsV,
+        telemetriaDisponible,
+        calidadDatos,
+        apiFootball: apiFootballMeta,
+        cuotas,
+        alineaciones,
+        contextoVivo,
+        eliminatoria,
+        tabla: {
+            local: buscarEnTabla(idLocal, nombreLocal),
+            visita: buscarEnTabla(idVisita, nombreVisita)
+        },
+        ultimos5: {
+            local: extraerUltimos5(idLocal, nombreLocal),
+            visita: extraerUltimos5(idVisita, nombreVisita)
+        },
+        eventosClave
+    };
+}
+
+function etiquetaLigaVisible(ligaId, ligaNombre) {
+    const raw = `${ligaId || ''} ${ligaNombre || ''}`;
+    const base = ligaNombre || ligaId || 'Fútbol';
+    if (/\bncaa\b/i.test(raw)) return /ncaa/i.test(base) ? base : `NCAA · ${base}`;
+    if (/(?:^|\.)w(?:\.|$)|women|femenin|feminin|nwsl/i.test(raw)) {
+        return /femenin/i.test(base) ? base : `Femenino · ${base}`;
+    }
+    if (/\bu21\b|\bu20\b|\bu19\b|sub-?2[01]/i.test(raw)) {
+        return /u2[01]|sub/i.test(base) ? base : `Sub-21 · ${base}`;
+    }
+    return base;
+}
+
+function esLigaUniversitaria(ligaId, ligaNombre) {
+    return /\bncaa\b/i.test(`${ligaId || ''} ${ligaNombre || ''}`);
+}
+
+
+function resumirIncidenciasVivas(info) {
+    if (!info) return '';
+    const partes = [];
+    const loc = info.local?.nombre || 'Local';
+    const vis = info.visitante?.nombre || 'Visita';
+    const cv = info.contextoVivo;
+    if (cv && cv.disponible) {
+        if (Array.isArray(cv.lesiones) && cv.lesiones.length) {
+            const lista = cv.lesiones.slice(0, 2).map(l => {
+                const quien = l.jugador ? `${l.jugador} (${l.equipo})` : l.equipo;
+                const rol = l.esPortero ? ' [arquero]' : '';
+                return `lesión ${quien}${rol}${l.min ? ` ${l.min}` : ''}`;
+            });
+            partes.push(...lista);
+        }
+        if (cv.porteroSalioL && !cv.lesionPorteroL) partes.push(`salió arquero de ${loc}`);
+        if (cv.porteroSalioV && !cv.lesionPorteroV) partes.push(`salió arquero de ${vis}`);
+        const palos = [];
+        if (cv.palosL > 0) palos.push(`${loc} ${cv.palosL}`);
+        if (cv.palosV > 0) palos.push(`${vis} ${cv.palosV}`);
+        if (palos.length) partes.push(`tiros al palo (${palos.join(' · ')})`);
+        const claras = [];
+        if (cv.ocasionClaraL >= 2) claras.push(`${loc} ${cv.ocasionClaraL}`);
+        if (cv.ocasionClaraV >= 2) claras.push(`${vis} ${cv.ocasionClaraV}`);
+        if (claras.length) partes.push(`ocasiones muy claras (${claras.join(' · ')})`);
+        if (cv.balanceCambiosL >= 1) partes.push(`cambios ofensivos ${loc}`);
+        else if (cv.balanceCambiosL <= -1) partes.push(`cambios defensivos ${loc}`);
+        if (cv.balanceCambiosV >= 1) partes.push(`cambios ofensivos ${vis}`);
+        else if (cv.balanceCambiosV <= -1) partes.push(`cambios defensivos ${vis}`);
+        if (cv.eventosRec10Total >= 3 && Math.abs((cv.sharePresionRec10L ?? 0.5) - 0.5) >= 0.22) {
+            const empuja = cv.sharePresionRec10L > 0.5 ? loc : vis;
+            partes.push(`presión reciente últimos 10 min de ${empuja}`);
+        }
+    }
+    if (info.alineaciones?.disponible) {
+        if (info.alineaciones.rotacionFuerteL) partes.push(`rotación fuerte ${loc} (${info.alineaciones.cambiosL} cambios)`);
+        if (info.alineaciones.rotacionFuerteV) partes.push(`rotación fuerte ${vis} (${info.alineaciones.cambiosV} cambios)`);
+    }
+    if (info.eliminatoria?.esVuelta) {
+        partes.push(info.eliminatoria.notaTexto ? `vuelta eliminatoria (${info.eliminatoria.notaTexto})` : 'partido de vuelta eliminatoria');
+    } else if (info.eliminatoria?.esAmistoso && (info.minuto || 0) >= 45) {
+        partes.push('amistoso 2T (rotación alta)');
+    }
+    return partes.join(' · ');
+}
+
+module.exports = {
+    norm,
+    tokensEquipo,
+    levenshtein,
+    expandirAlias,
+    coincideNombre,
+    parsearMinuto,
+    mapearEventoScoreboard,
+    obtenerPartidosGlobal,
+    buscarEquipoEnESPNSearch,
+    obtenerAgendaEquipoESPN,
+    limpiarConsultaPartido,
+    separarEquiposConsulta,
+    esConsultaSoloMercadoOSeguimiento,
+    buscarPartidoEnVivoGlobal,
+    obtenerFormaEquipoESPN,
+    calcularH2HDesdeFormas,
+    extraerContextoVivoESPN,
+    extraerContextoEliminatoriaESPN,
+    obtenerResumenEnVivoESPN,
+    etiquetaLigaVisible,
+    esLigaUniversitaria,
+    resumirIncidenciasVivas
+};

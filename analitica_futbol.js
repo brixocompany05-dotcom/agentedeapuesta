@@ -806,18 +806,46 @@ async function procesarConsulta(mensaje, partidos) {
     if (/^(\/clear|\/new|\/limpiar|\/reset|limpiar|reiniciar|nueva consulta|empezar de nuevo)$/i.test(texto)) {
         const { limpiarHistorial } = require('./historial');
         limpiarHistorial();
-        return `<b>MEMORIA REINICIADA</b>\nComandos: /radar | /hoy | /ticket | /historial | /aprendizaje`;
+        return `<b>MEMORIA REINICIADA</b>\nComandos: /radar · /hoy · /alertas · /historial`;
     }
 
     // 3. Saludos y bienvenida (/start, /ayuda, "hola", "buenas", etc.)
     if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|que tal|como estas|que haces|saludos|\/start|\/ayuda|menu)$/i.test(texto)) {
-        return `<b>COMANDOS DISPONIBLES</b>\n` +
-               `/radar — Mejores jugadas en vivo\n` +
-               `/hoy — Pronósticos pre-partido de hoy (FT, BTTS, 1T)\n` +
-               `/ticket — Armar ticket con cuotas\n` +
-               `/historial — Aciertos y fallos (en vivo y previa)\n` +
-               `/aprendizaje — Estado del modelo\n` +
-               `O escribe directo un partido (ej: Barca vs Madrid).`;
+        return `<b>PANEL PRINCIPAL</b>\n` +
+               `<pre>\n` +
+               `Comando    │ Uso\n` +
+               `───────────┼──────────────────────\n` +
+               `/radar     │ Jugadas en vivo ahora\n` +
+               `/hoy       │ Tickets de hoy\n` +
+               `/alertas   │ Avisos Oro (on/off)\n` +
+               `/historial │ Mis aciertos y fallos\n` +
+               `</pre>\n` +
+               `O escribe directo un partido (ej: Arsenal vs Chelsea).`;
+    }
+
+    // 3.5 Control de alertas automáticas Nivel Oro (/alertas, /alertas on, /alertas off)
+    if (/^\/?alertas(?:\s+(on|off|activar|desactivar|estado|si|no))?$/i.test(texto)) {
+        const mAl = texto.match(/^\/?alertas(?:\s+(on|off|activar|desactivar|estado|si|no))?$/i);
+        const arg = (mAl && mAl[1]) ? mAl[1].toLowerCase() : 'estado';
+        const { configurarAlertasOro, obtenerEstadoAlertasOro } = require('./centinela_quant');
+        if (arg === 'on' || arg === 'activar' || arg === 'si') {
+            configurarAlertasOro(true);
+        } else if (arg === 'off' || arg === 'desactivar' || arg === 'no') {
+            configurarAlertasOro(false);
+        }
+        const st = obtenerEstadoAlertasOro();
+        const estadoTxt = st.activas ? 'ACTIVAS (ON)' : 'PAUSADAS (OFF)';
+        const cuotaTxt = st.apiFootballRestantes !== null
+            ? `${st.apiFootballRestantes}/${st.apiFootballLimite}`
+            : 'disponible';
+        return `🚨 <b>ALERTAS NIVEL ORO</b>\n` +
+               `<pre>\n` +
+               `Estado       │ ${estadoTxt}\n` +
+               `Hoy enviadas │ ${st.enviadasHoy} / ${st.maxDia}\n` +
+               `Datos Pro    │ ${cuotaTxt}\n` +
+               `</pre>\n` +
+               `<i>Solo te escribo cuando detecto una jugada 🥇 NIVEL ORO confirmada (máx. ${st.maxDia}/día).</i>\n` +
+               `Usa <b>/alertas on</b> o <b>/alertas off</b> para cambiarlo.`;
     }
 
     // 4. Conocimiento vivo y retroalimentación acumulada
@@ -826,8 +854,12 @@ async function procesarConsulta(mensaje, partidos) {
         return formatearResumenAprendizaje();
     }
 
-    // 4.5 Historial de pronósticos (/historial, /paper, /pronosticos)
-    if (/^(historial|paper|pronosticos|aciertos|\/historial|\/paper|\/pronosticos|\/aciertos)$/i.test(texto)) {
+    // 4.5 Historial de pronósticos (/historial, /historial radar, /historial hoy)
+    if (/^\/?(historial|paper|pronosticos|aciertos)(?:\s+(radar|vivo|hoy|previa))?$/i.test(texto)) {
+        const mHist = texto.match(/^\/?(?:historial|paper|pronosticos|aciertos)(?:\s+(radar|vivo|hoy|previa))?$/i);
+        const sub = (mHist && mHist[1]) ? mHist[1].toLowerCase() : 'todos';
+        const filtro = (sub === 'radar' || sub === 'vivo') ? 'radar' : ((sub === 'hoy' || sub === 'previa') ? 'hoy' : 'todos');
+
         if (!process.env.NODE_TEST_CONTEXT) {
             try {
                 const { cerrarPartidosPendientesRapido } = require('./centinela_quant');
@@ -840,26 +872,13 @@ async function procesarConsulta(mensaje, partidos) {
             } catch (e) {}
         }
         const BT = require('./ia/backtest_roi');
-        let out = BT.formatearHistorialTexto(BT.obtenerHistorialReciente(15));
+        const histVivo = BT.obtenerHistorialReciente(20);
+        let rp = null;
         try {
             const PREV_AP = require('./ia/previa_aprendizaje');
-            const rp = PREV_AP.resumenPreviaAuditoria(8);
-            if (rp.cerrados > 0 || (rp.pendientes && rp.pendientes.length > 0)) {
-                const det = (rp.ultimos || []).map(u => {
-                    const icon = u.acierto_jugada === 1 ? '✅ GANADA' : '❌ PERDIDA';
-                    const cTxt = Number.isFinite(Number(u.cuota)) && Number(u.cuota) > 1 ? ` · Ref. ${Number(u.cuota).toFixed(2)}` : '';
-                    return `${icon} | ${u.local} ${u.goles_l}-${u.goles_v} ${u.visitante} (${u.mercado}${cTxt})`;
-                }).join('\n');
-                const pend = (rp.pendientes || []).map(p => {
-                    const cTxt = Number.isFinite(Number(p.cuota)) && Number(p.cuota) > 1 ? ` · Ref. ${Number(p.cuota).toFixed(2)}` : '';
-                    return `⏳ PENDIENTE | ${p.local} vs ${p.visitante} (${p.mercado}${cTxt})`;
-                }).join('\n');
-                out += `\n\n<b>PRE-PARTIDO (/hoy) AUDITADO</b>\nJugadas: ${rp.jugadaG}G / ${rp.jugadaP}P | BTTS: ${rp.bttsG}G / ${rp.bttsP}P | 1T: ${rp.htG || 0}G / ${rp.htP || 0}P`
-                    + (det ? `\n${det}` : '')
-                    + (pend ? `\n<b>Pendientes /hoy:</b>\n${pend}` : '');
-            }
+            rp = PREV_AP.resumenPreviaAuditoria(12);
         } catch (e) {}
-        return out;
+        return BT.formatearInformeUsuario(histVivo, rp, { filtro });
     }
 
     // 6.5 Ratings online

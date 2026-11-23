@@ -814,11 +814,11 @@ function entrenarWalkForward(dbOverride = null) {
             l2: 12.0
         });
 
-        let ll1X2 = Infinity, ll1X2Base = Infinity;
+        let ll1X2 = Infinity, ll1X2Base = Infinity, ll1X2Prior = Infinity;
         let s1X2Mkt = 0, s1X2ModMkt = 0, n1X2Mkt = 0;
         const setHLive = new Set();
         if (gbm1X2) {
-            let sG = 0, sB = 0;
+            let sG = 0, sB = 0, sP = 0;
             for (let i = 0; i < test.length; i++) {
                 const pBase3 = bases.pBase1X2(test[i]);
                 const pPrior3 = bases.pPrior1X2(test[i]);
@@ -826,6 +826,7 @@ function entrenarWalkForward(dbOverride = null) {
                 const y = yTest3[i];
                 sG += -Math.log(Math.max(p3[y], 1e-6));
                 sB += -Math.log(Math.max(pBase3[y], 1e-6));
+                sP += -Math.log(Math.max(pPrior3[y], 1e-6));
 
                 const lh = Number(test[i].live_h), ld = Number(test[i].live_d), la = Number(test[i].live_a);
                 if (lh > 1.01 && ld > 1.01 && la > 1.01) {
@@ -840,13 +841,17 @@ function entrenarWalkForward(dbOverride = null) {
             }
             ll1X2 = +(sG / test.length).toFixed(5);
             ll1X2Base = +(sB / test.length).toFixed(5);
+            ll1X2Prior = +(sP / test.length).toFixed(5);
         }
         const ll1X2MercadoLive = n1X2Mkt ? +(s1X2Mkt / n1X2Mkt).toFixed(5) : null;
         const ll1X2ModeloEnMuestraLive = n1X2Mkt ? +(s1X2ModMkt / n1X2Mkt).toFixed(5) : null;
         const superaMercado1X2 = (n1X2Mkt >= 30 && setHLive.size >= 5)
             ? (ll1X2ModeloEnMuestraLive < ll1X2MercadoLive)
             : true;
-        const validado1X2 = Number.isFinite(ll1X2) && ll1X2 < (ll1X2Base - 0.01) && superaMercado1X2;
+        const validado1X2 = Number.isFinite(ll1X2) &&
+            ll1X2 < (ll1X2Base - 0.01) &&
+            ll1X2 < (ll1X2Prior - 0.002) &&
+            superaMercado1X2;
 
         const payload = {
             actualizadoEn: new Date().toISOString(),
@@ -874,6 +879,7 @@ function entrenarWalkForward(dbOverride = null) {
             validado1X2,
             logLoss1X2OutOfSample: ll1X2,
             logLoss1X2Baseline: ll1X2Base,
+            logLoss1X2Prior: ll1X2Prior,
             muestraLive1X2Test: n1X2Mkt,
             logLoss1X2MercadoLive: ll1X2MercadoLive,
             logLoss1X2ModeloEnMuestraLive: ll1X2ModeloEnMuestraLive,

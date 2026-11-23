@@ -124,7 +124,59 @@ function guardarAlertaEnHistorial(alerta) {
 }
 
 // Comandos locales de consulta directa (cero tickets, cero bankroll, cero sermones)
-const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|aprendizaje|conocimiento|historial|paper|pronosticos|aciertos|\/start|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/paper|\/pronosticos|\/aciertos)\b/i;
+const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|aprendizaje|conocimiento|historial|paper|pronosticos|aciertos|alertas|\/start|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/paper|\/pronosticos|\/aciertos|\/alertas)\b/i;
+
+const MAX_ALERTAS_ORO_DIA = 5;
+const estadoAlertasOro = {
+    activasCache: null,
+    diaUtc: '',
+    enviadasHoy: 0,
+    partidosAlertados: new Set()
+};
+
+function configurarAlertasOro(activas) {
+    const val = activas ? '1' : '0';
+    estadoAlertasOro.activasCache = Boolean(activas);
+    if (process.env.NODE_TEST_CONTEXT) return estadoAlertasOro.activasCache;
+    try {
+        const db = require('./base_datos_quant').obtenerDB();
+        db.prepare(`
+            INSERT INTO memoria_usuario (clave, valor, actualizado_el)
+            VALUES ('alertas_oro_activas', ?, ?)
+            ON CONFLICT(clave) DO UPDATE SET valor = excluded.valor, actualizado_el = excluded.actualizado_el
+        `).run(val, new Date().toISOString());
+    } catch (_) {}
+    return estadoAlertasOro.activasCache;
+}
+
+function obtenerEstadoAlertasOro() {
+    const hoy = new Date().toISOString().slice(0, 10);
+    if (estadoAlertasOro.diaUtc !== hoy) {
+        estadoAlertasOro.diaUtc = hoy;
+        estadoAlertasOro.enviadasHoy = 0;
+        estadoAlertasOro.partidosAlertados.clear();
+    }
+    if (estadoAlertasOro.activasCache === null) {
+        let activas = true;
+        if (!process.env.NODE_TEST_CONTEXT) {
+            try {
+                const db = require('./base_datos_quant').obtenerDB();
+                const row = db.prepare(`SELECT valor FROM memoria_usuario WHERE clave = 'alertas_oro_activas'`).get();
+                if (row && row.valor === '0') activas = false;
+            } catch (_) {}
+        }
+        estadoAlertasOro.activasCache = activas;
+    }
+    let cuotaAF = { restantes: null, limiteDia: 100 };
+    try { cuotaAF = VIVO.apiFootball?.obtenerEstadoCuota?.() || cuotaAF; } catch (_) {}
+    return {
+        activas: estadoAlertasOro.activasCache,
+        enviadasHoy: estadoAlertasOro.enviadasHoy,
+        maxDia: MAX_ALERTAS_ORO_DIA,
+        apiFootballRestantes: cuotaAF.restantes,
+        apiFootballLimite: cuotaAF.limiteDia
+    };
+}
 
 /**
  * Motor único EN VIVO: busca cualquier partido/equipo del mundo jugándose AHORA
@@ -245,7 +297,12 @@ async function procesarUpdateTelegram(item, conf) {
     let texto = textoOriginal;
 
     if (texto === '/aprendizaje' || texto === '/conocimiento' || texto === '/lecciones') texto = 'aprendizaje';
-    if (texto === '/historial' || texto === '/paper' || texto === '/pronosticos' || texto === '/aciertos') texto = 'historial';
+    if (/^\/(historial|paper|pronosticos|aciertos)(\s+.+)?$/i.test(texto)) {
+        texto = texto.replace(/^\//, '');
+    }
+    if (/^\/alertas(\s+.+)?$/i.test(texto)) {
+        texto = texto.replace(/^\//, '');
+    }
     if (texto === '/start') texto = 'hola';
 
     registrarLog(`📩 Consulta recibida por Telegram: "${textoOriginal}"`);
@@ -270,8 +327,8 @@ async function procesarUpdateTelegram(item, conf) {
         } catch (e) {
             respuesta = `Error al resolver comando: ${e.message}`;
         }
-    } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal)) {
-        respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Pronósticos pre-partido\n/ticket — Armar ticket con cuotas\n/historial — Aciertos y fallos\n/aprendizaje — Estado del modelo`;
+    } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa|alertas|historial)\b/i.test(textoOriginal)) {
+        respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Top 5 pre-partido\n/alertas — Avisos Nivel Oro (on/off)\n/historial — Mis aciertos y fallos`;
     } else {
         try {
             respuesta = await Promise.race([
@@ -398,10 +455,63 @@ async function cicloCentinela() {
             })
             .slice(0, 25);
 
+        const analizadosCiclo = [];
         for (let i = 0; i < enVivo.length; i += 5) {
-            await Promise.all(
+            const loteRes = await Promise.all(
                 enVivo.slice(i, i + 5).map(p => VIVO.analizarPartidoEnVivo(p, { guardarSnapshot: true, origen: 'CENTINELA' }).catch(() => null))
             );
+            analizadosCiclo.push(...loteRes.filter(Boolean));
+        }
+
+        // 1A-ORO) Alertas automáticas 🥇 NIVEL ORO para el usuario (vigila gratis con ESPN,
+        // confirma SOLO el top 1-2 con API-Football y te escribe únicamente si es Nivel Oro)
+        try {
+            const confTg = obtenerConfigTelegram();
+            const stAl = obtenerEstadoAlertasOro();
+            const yaMostrados = (typeof AA.obtenerPartidosMostradosAlUsuario === 'function')
+                ? new Set(AA.obtenerPartidosMostradosAlUsuario().map(String))
+                : new Set();
+            if (!process.env.NODE_TEST_CONTEXT && confTg.activo && confTg.chatId && stAl.activas &&
+                stAl.enviadasHoy < MAX_ALERTAS_ORO_DIA && VIVO.apiFootball?.estaDisponible?.()) {
+                const candidatosOro = analizadosCiclo
+                    .filter(an => {
+                        const pid = String(an?.info?.partidoId || '');
+                        const min = Number(an?.estado?.minuto) || 0;
+                        return pid &&
+                            an.seleccion?.operar &&
+                            an.seleccion?.jugada &&
+                            min >= 18 && min <= 55 &&
+                            (an.seleccion?.scoreInterno || 0) >= 0.78 &&
+                            !yaMostrados.has(pid) &&
+                            !estadoAlertasOro.partidosAlertados.has(pid);
+                    })
+                    .sort((a, b) => (b.seleccion?.scoreInterno || 0) - (a.seleccion?.scoreInterno || 0))
+                    .slice(0, Math.min(2, MAX_ALERTAS_ORO_DIA - stAl.enviadasHoy));
+
+                for (const cand of candidatosOro) {
+                    const pid = String(cand.info.partidoId);
+                    const seed = enVivo.find(p => String(p.id || p.partidoId) === pid) || { id: pid };
+                    const verif = await VIVO.analizarPartidoEnVivo(seed, {
+                        guardarSnapshot: false,
+                        origen: 'ALERTA',
+                        registrarOficial: false,
+                        enriquecerAF: true
+                    }).catch(() => null);
+                    if (!verif || !VIVO.clasificarNivelJugada?.(verif)?.esOro) continue;
+
+                    VIVO.registrarJugadaOficialAnalisis?.(verif, { origen: 'ALERTA' });
+                    if (typeof AA.marcarJugadaMostradaAlUsuario === 'function') {
+                        AA.marcarJugadaMostradaAlUsuario(pid, 'ALERTA');
+                    }
+                    const txtOro = VIVO.formatearTarjetaAlertaOro(verif);
+                    await enviarMensajeTelegram(confTg, confTg.chatId, txtOro);
+                    estadoAlertasOro.partidosAlertados.add(pid);
+                    estadoAlertasOro.enviadasHoy += 1;
+                    registrarLog(`🚨 [ALERTA ORO] Enviada: ${verif.info.local.nombre} vs ${verif.info.visitante.nombre} -> ${verif.seleccion.jugada.jugadaLimpia}`);
+                }
+            }
+        } catch (errAl) {
+            registrarLog(`⚠️ Error evaluando alertas Oro: ${errAl.message}`);
         }
 
         // 1B) predicciones_previa registra exclusivamente los pronósticos oficiales emitidos en /hoy o consultas previas del usuario
@@ -439,7 +549,7 @@ async function cicloCentinela() {
             for (const row of pendientes) {
                 const pid = String(row.partido_id);
                 if (finalizadosMap.has(pid)) continue;
-                const info = await VIVO.obtenerResumenEnVivoESPN(pid).catch(() => null);
+                const info = await VIVO.obtenerResumenEnVivoESPN(pid, { enriquecerAF: false }).catch(() => null);
                 if (info && info.esFinal) {
                     finalizadosMap.set(pid, {
                         id: info.partidoId,
@@ -603,10 +713,9 @@ async function configurarComandosBot() {
         const url = `https://api.telegram.org/bot${conf.botToken}/setMyCommands`;
         const comandos = [
             { command: "radar", description: "Jugadas en vivo ahora" },
-            { command: "hoy", description: "Pronosticos pre-partido de hoy (FT, BTTS, 1T)" },
-            { command: "ticket", description: "Armar ticket con cuotas" },
-            { command: "historial", description: "Aciertos y fallos" },
-            { command: "aprendizaje", description: "Estado del modelo" }
+            { command: "hoy", description: "Tickets pre-partido de hoy" },
+            { command: "alertas", description: "Avisos automáticos Nivel Oro (on/off)" },
+            { command: "historial", description: "Mis aciertos y fallos (en tablas)" }
         ];
 
         const res = await fetch(url, {
@@ -838,7 +947,7 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
 
         let cerrados = 0;
         const revisados = await Promise.all(
-            pendientes.map(row => VIVO.obtenerResumenEnVivoESPN(String(row.partido_id)).catch(() => null))
+            pendientes.map(row => VIVO.obtenerResumenEnVivoESPN(String(row.partido_id), { enriquecerAF: false }).catch(() => null))
         );
         for (const info of revisados) {
             if (!info || !info.esFinal) continue;
@@ -900,6 +1009,8 @@ module.exports = {
     iniciarCentinela,
     cicloCentinela,
     cerrarPartidosPendientesRapido,
+    configurarAlertasOro,
+    obtenerEstadoAlertasOro,
     responderEnVivo,
     COMANDOS_DE_ESTADO
 };

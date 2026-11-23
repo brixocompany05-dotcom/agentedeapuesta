@@ -13,9 +13,9 @@ const U = require('./util');
 const GBM = require('./ml_gbm');
 const MEMORIA_CASOS = require('./memoria_casos');
 
-// Corte limpio desde el despliegue del motor predictor puro v2 (sin caza de cuotas);
+// Corte limpio desde el despliegue del motor blindado v2.1 (corte >=75', SOT íntegro, 0-0 temprano);
 // NO borra nada de SQLite/Turso: todos los registros anteriores siguen sirviendo para ML/calibración.
-const FECHA_REINICIO_HISTORIAL = '2026-11-21T19:00:00Z';
+const FECHA_REINICIO_HISTORIAL = '2026-11-23T21:25:00Z';
 
 function obtenerDBPorDefecto() {
     return require('../base_datos_quant').obtenerDB();
@@ -148,7 +148,8 @@ function evaluarCalibracionWalkForward(dbOverride = null, modeloOverride = null)
             const pBase3 = bases.pBase1X2(r);
             const yk = Number(r.final_l) > Number(r.final_v) ? 0 : (Number(r.final_l) === Number(r.final_v) ? 1 : 2);
             if (modelo?.validado1X2 && modelo.gbm1X2 && modelo.gbm1X2.numFeatures === xTree.length) {
-                const p3 = GBM.predecirMulticlase(modelo.gbm1X2, xTree);
+                const prior3 = modelo.gbm1X2.usaOffset ? bases.pPrior1X2(r) : null;
+                const p3 = GBM.predecirMulticlase(modelo.gbm1X2, xTree, prior3);
                 if (Array.isArray(p3) && p3.length === 3) {
                     for (let k = 0; k < 3; k++) {
                         const ind = k === yk ? 1 : 0;
@@ -697,6 +698,130 @@ function formatearHistorialTexto(hist) {
     return lineas.join('\n');
 }
 
+/**
+ * Informe profesional de historial 100% DEL USUARIO con tabla alineada (<pre>),
+ * separando En Vivo (/radar, Alertas, Chat) y Pre-partido (/hoy), ocultando
+ * totalmente los escaneos internos [Auto] y proyecciones sin apuesta.
+ */
+function formatearInformeUsuario(histVivo, resumenPrevia = null, { filtro = 'todos' } = {}) {
+    const modo = String(filtro || 'todos').toLowerCase();
+    const limpiar = s => String(s || '')
+        .replace(/%/g, ' pct')
+        .replace(/@(\d)/g, '$1')
+        .replace(/@/g, '')
+        .replace(/1\.er/gi, '1er')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+
+    const picksVivoAll = Array.isArray(histVivo?.picksOperadas)
+        ? histVivo.picksOperadas
+        : (Array.isArray(histVivo?.picks) ? histVivo.picks.filter(p => p.operada) : []);
+    // Estrictamente SOLO jugadas entregadas al usuario (nunca [Auto] ni proyecciones internas)
+    const picksVivo = picksVivoAll.filter(p => p.mostradoAlUsuario);
+    const pendVivo = (Array.isArray(histVivo?.pendientes) ? histVivo.pendientes : []).filter(p => p.mostradoAlUsuario);
+
+    const vG = Number(histVivo?.usuario?.acertados) || 0;
+    const vP = Number(histVivo?.usuario?.fallados) || 0;
+    const vNul = Number(histVivo?.usuario?.nulas) || 0;
+
+    const hG = Number(resumenPrevia?.jugadaG) || 0;
+    const hP = Number(resumenPrevia?.jugadaP) || 0;
+    const picksHoy = Array.isArray(resumenPrevia?.ultimos) ? resumenPrevia.ultimos : [];
+    const pendHoy = Array.isArray(resumenPrevia?.pendientes) ? resumenPrevia.pendientes : [];
+
+    const totG = vG + hG;
+    const totP = vP + hP;
+
+    const tasaStr = (g, p) => {
+        const t = g + p;
+        return t > 0 ? String(Math.round((g / t) * 100)).padStart(3) : '  -';
+    };
+    const filaTabla = (lbl, g, p) =>
+        `${lbl.padEnd(11)}│${String(g).padStart(3)} │${String(p).padStart(3)} │ ${tasaStr(g, p)}`;
+
+    const titulo = modo === 'radar'
+        ? '📋 <b>MI HISTORIAL · EN VIVO</b>'
+        : (modo === 'hoy' ? '📋 <b>MI HISTORIAL · PRE-PARTIDO (/hoy)</b>' : '📋 <b>MI HISTORIAL DE PRONÓSTICOS</b>');
+
+    if (totG + totP === 0 && pendVivo.length === 0 && pendHoy.length === 0) {
+        return `${titulo}\n` +
+            `<pre>\n` +
+            `Sección    │ OK │  X │ Tasa\n` +
+            `───────────┼────┼────┼─────\n` +
+            `${filaTabla('En Vivo', 0, 0)}\n` +
+            `${filaTabla('Pre-partido', 0, 0)}\n` +
+            `───────────┼────┼────┼─────\n` +
+            `${filaTabla('TOTAL', 0, 0)}\n` +
+            `</pre>\n` +
+            `<i>Historial limpio desde cero. Aquí solo aparecen tus jugadas de /radar, /alertas y /hoy.</i>`;
+    }
+
+    const tablaLineas = [
+        'Sección    │ OK │  X │ Tasa',
+        '───────────┼────┼────┼─────'
+    ];
+    if (modo !== 'hoy') tablaLineas.push(filaTabla('En Vivo', vG, vP));
+    if (modo !== 'radar') tablaLineas.push(filaTabla('Pre-partido', hG, hP));
+    if (modo === 'todos') {
+        tablaLineas.push('───────────┼────┼────┼─────');
+        tablaLineas.push(filaTabla('TOTAL', totG, totP));
+    }
+
+    const partes = [
+        titulo,
+        `<pre>\n${tablaLineas.join('\n')}\n</pre>`
+    ];
+    const notaNula = (vNul > 0 && modo !== 'hoy') ? ` · ${vNul} reembolso(s)` : '';
+    partes.push(`<i>Tasa sobre 100 · Solo tus jugadas${notaNula}</i>`);
+
+    // Pendientes unificados
+    const pendMostrar = [];
+    if (modo !== 'hoy') {
+        for (const p of pendVivo.slice(0, 5)) {
+            const tag = p.origen === 'ALERTA' ? 'Alerta' : (p.origen === 'RADAR' ? 'Radar' : 'Vivo');
+            const minTxt = p.minuto !== null ? ` ${p.minuto}'` : '';
+            pendMostrar.push(`• <b>${limpiar(p.local)} vs ${limpiar(p.visitante)}</b> [${tag}${minTxt}]\n  🎯 ${limpiar(p.mercado)}`);
+        }
+    }
+    if (modo !== 'radar') {
+        for (const p of pendHoy.slice(0, 5)) {
+            pendMostrar.push(`• <b>${limpiar(p.local)} vs ${limpiar(p.visitante)}</b> [/hoy]\n  🎯 ${limpiar(p.mercado)}`);
+        }
+    }
+    if (pendMostrar.length > 0) {
+        partes.push('', `⏳ <b>En curso (${pendMostrar.length})</b>`, ...pendMostrar);
+    }
+
+    // Últimos cerrados En Vivo
+    if (modo !== 'hoy' && picksVivo.length > 0) {
+        const limV = modo === 'radar' ? 12 : 6;
+        partes.push('', `📡 <b>Últimos En Vivo</b>`);
+        for (const p of picksVivo.slice(0, limV)) {
+            const ico = p.esNula ? '⚪' : (p.gano ? '✅' : '❌');
+            const marc = p.marcadorFinal ? ` (${limpiar(p.marcadorFinal)})` : '';
+            const tag = p.origen === 'ALERTA' ? ' [Oro]' : '';
+            const extra = p.esNula ? ' · Reembolso' : '';
+            partes.push(`${ico} <b>${limpiar(p.local)} vs ${limpiar(p.visitante)}</b>${marc}${tag}\n   ${limpiar(p.mercado)}${extra}`);
+        }
+    }
+
+    // Últimos cerrados Pre-partido (/hoy)
+    if (modo !== 'radar' && picksHoy.length > 0) {
+        const limH = modo === 'hoy' ? 12 : 6;
+        partes.push('', `📅 <b>Últimos Pre-partido (/hoy)</b>`);
+        for (const u of picksHoy.slice(0, limH)) {
+            const ico = Number(u.acierto_jugada) === 1 ? '✅' : '❌';
+            const marc = (u.goles_l !== null && u.goles_v !== null) ? ` (${u.goles_l}-${u.goles_v})` : '';
+            partes.push(`${ico} <b>${limpiar(u.local)} vs ${limpiar(u.visitante)}</b>${marc}\n   ${limpiar(u.mercado)}`);
+        }
+    }
+
+    if (modo === 'todos') {
+        partes.push('', `<i>Ver por separado: /historial radar · /historial hoy</i>`);
+    }
+    return partes.join('\n');
+}
+
 module.exports = {
     FECHA_REINICIO_HISTORIAL,
     evaluarCalibracionWalkForward,
@@ -704,5 +829,6 @@ module.exports = {
     auditarSistemaCompleto,
     formatearAuditoriaTexto,
     obtenerHistorialReciente,
-    formatearHistorialTexto
+    formatearHistorialTexto,
+    formatearInformeUsuario
 };

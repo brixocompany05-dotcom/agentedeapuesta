@@ -66,6 +66,7 @@ function asegurarTablaPrevia(dbOverride = null) {
 function bucketMercadoPrevia(clave) {
     const c = String(clave || '').toUpperCase();
     if (!c) return null;
+    if (c === 'GOL_L_0.5' || c === 'GOL_V_0.5') return 'GOL_EQUIPO';
     if (c === 'BTTS_SI' || c === 'BTTS_NO') return c;
     if (c.startsWith('HT_')) return c.startsWith('HT_OVER') ? 'HT_OVER' : (c === 'HT_E' ? 'HT_E' : 'HT_1X2');
     if (c.startsWith('OVER_')) return 'OVER';
@@ -276,9 +277,21 @@ function obtenerBonosMercadoPrevia(dbOverride = null) {
     }
 }
 
-function resumenPreviaAuditoria(limite = 8, dbOverride = null) {
+function resumenPreviaAuditoria(limite = 8, dbOverride = null, opts = {}) {
     try {
         const db = asegurarTablaPrevia(dbOverride);
+        let desdeFecha = opts?.desde;
+        if (desdeFecha === undefined) {
+            if (dbOverride) {
+                desdeFecha = null;
+            } else {
+                try { desdeFecha = require('./backtest_roi').FECHA_REINICIO_HISTORIAL || null; } catch (_) { desdeFecha = null; }
+            }
+        }
+        const filtroCerr = desdeFecha ? ` AND COALESCE(creado_el, fecha) >= ?` : '';
+        const filtroPend = desdeFecha ? ` AND COALESCE(creado_el, fecha) >= ?` : '';
+        const pFecha = desdeFecha ? [desdeFecha] : [];
+
         const tot = db.prepare(`
             SELECT COUNT(*) AS n,
                    SUM(CASE WHEN acierto_jugada = 1 THEN 1 ELSE 0 END) AS g,
@@ -288,22 +301,22 @@ function resumenPreviaAuditoria(limite = 8, dbOverride = null) {
                    SUM(CASE WHEN acierto_ht = 1 THEN 1 ELSE 0 END) AS hg,
                    SUM(CASE WHEN acierto_ht = 0 THEN 1 ELSE 0 END) AS hp
             FROM predicciones_previa
-            WHERE cerrado = 1
-        `).get();
+            WHERE cerrado = 1${filtroCerr}
+        `).get(...pFecha);
         const ult = db.prepare(`
-            SELECT local, visitante, mercado, cuota, goles_l, goles_v, acierto_jugada, fecha
+            SELECT local, visitante, mercado, clave_jugada, cuota, goles_l, goles_v, acierto_jugada, fecha
             FROM predicciones_previa
-            WHERE cerrado = 1 AND mercado IS NOT NULL AND acierto_jugada IN (0, 1)
+            WHERE cerrado = 1 AND mercado IS NOT NULL AND acierto_jugada IN (0, 1)${filtroCerr}
             ORDER BY fecha DESC, cerrado_el DESC
             LIMIT ?
-        `).all(limite);
+        `).all(...pFecha, limite);
         const pend = db.prepare(`
-            SELECT local, visitante, mercado, cuota, fecha
+            SELECT local, visitante, mercado, clave_jugada, cuota, fecha
             FROM predicciones_previa
-            WHERE cerrado = 0 AND clave_jugada IS NOT NULL AND mercado IS NOT NULL
+            WHERE cerrado = 0 AND clave_jugada IS NOT NULL AND mercado IS NOT NULL${filtroPend}
             ORDER BY fecha ASC
             LIMIT 6
-        `).all();
+        `).all(...pFecha);
         return {
             cerrados: tot?.n || 0,
             jugadaG: tot?.g || 0,

@@ -166,7 +166,7 @@ test('procesarConsulta bloquea próximos partidos y responde /start y /aprendiza
     const rStart = await AF.procesarConsulta('/start', []);
     assert.equal(/\/anotar|\/confirmar|\/tickets|\/bankroll|\/monto/i.test(rStart), false);
     assert.match(rStart, /\/radar/);
-    assert.match(rStart, /\/aprendizaje/);
+    assert.match(rStart, /\/alertas/);
 
     const rApr = await AF.procesarConsulta('/aprendizaje', []);
     assert.match(rApr, /RETROALIMENTACI/i);
@@ -921,7 +921,7 @@ test('19. Historial de pronósticos (todas las jugadas ✅/❌), comandos mínim
     const rStart = await AF.procesarConsulta('/start', []);
     assert.match(rStart, /\/radar/);
     assert.match(rStart, /\/historial/);
-    assert.match(rStart, /\/aprendizaje/);
+    assert.match(rStart, /\/alertas/);
     assert.equal(/\/partidos|\/ratings|\/alineaciones/i.test(rStart), false);
 
     // Rescate de JSON con salto de línea sin escapar + limpieza de ** y %
@@ -2747,6 +2747,693 @@ test('50. Razonamiento conversacional: repreguntas sin pérdida de contexto (Pre
     assert.equal(h2h.total, 1);
     assert.equal(h2h.victoriasL, 1);
     assert.match(h2h.resumen, /Arsenal 2-1 Chelsea/);
+});
+
+test('51. Blindaje de acierto puro en /radar: SOT incompleto (Leicester/Sheffield), Over 1.5 frío en 0-0 <22 y corte 1X/X2/Empate tardío (>=75)', () => {
+    const BT = require('./ia/backtest_roi');
+    const GBM = require('./ia/ml_gbm');
+
+    // 1. SOT incompleto: 1-1 con 25 tiros totales y sot=0-0 (caso Leicester vs Wolves) JAMÁS emite Empate ni Under
+    const estSotRotoEmpate = VIVO.calcularEstadoEnVivo({
+        minuto: 77, golesLocal: 1, golesVisita: 1,
+        statsL: { shotsOnTarget: 0, totalShots: 13, wonCorners: 9, possessionPct: 52 },
+        statsV: { shotsOnTarget: 0, totalShots: 12, wonCorners: 4, possessionPct: 48 },
+        telemetriaDisponible: true, lambdaBaseL: 1.0, lambdaBaseV: 1.0, rho: -0.04
+    });
+    const selSotRotoEmpate = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'LEI_WOL_77', ligaNombre: 'ENG1', minuto: 77, estado: "77'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Leicester', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Wolves', goles: 1, rojas: 0 }
+        },
+        estado: estSotRotoEmpate
+    });
+    assert.notEqual(selSotRotoEmpate.jugada?.clave, 'E', 'Con SOT incompleto (1-1, 25 tiros, 0 SOT) no debe disparar Empate');
+    assert.equal(/^UNDER_/.test(selSotRotoEmpate.jugada?.clave || ''), false, 'Con SOT incompleto no debe disparar Under');
+
+    // 2. 0-0 temprano (<22) con ataque unilateral (caso Karlsruher 2-0 SOT / Francia U17 3-0 SOT) NO dispara OVER_1.5
+    const estUni19 = VIVO.calcularEstadoEnVivo({
+        minuto: 19, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 3, totalShots: 7, wonCorners: 5, possessionPct: 63 },
+        statsV: { shotsOnTarget: 0, totalShots: 1, wonCorners: 0, possessionPct: 37 },
+        telemetriaDisponible: true, lambdaBaseL: 1.70, lambdaBaseV: 1.05, rho: -0.04
+    });
+    const selUni19 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'FRA_SAU_19', ligaNombre: 'U17', minuto: 19, estado: "19'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'France U17', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Saudi Arabia U17', goles: 0, rojas: 0 }
+        },
+        estado: estUni19,
+        formaL: { pj: 8, gfMedio: 1.7, gcMedio: 0.9 },
+        formaV: { pj: 8, gfMedio: 1.0, gcMedio: 1.4 }
+    });
+    assert.notEqual(selUni19.jugada?.clave, 'OVER_1.5', 'En 0-0 al min 19 con un solo equipo rematando (<4 SOT) no debe forzar OVER_1.5');
+
+    // 3. Sin telemetría en 0-0 (caso Real Sociedad / Estrela min 15-25) jamás dispara OVER_1.5 a ciegas
+    const estSinTel00 = VIVO.calcularEstadoEnVivo({
+        minuto: 22, golesLocal: 0, golesVisita: 0,
+        statsL: {}, statsV: {}, telemetriaDisponible: false,
+        lambdaBaseL: 2.1, lambdaBaseV: 1.4, rho: -0.04
+    });
+    const selSinTel00 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'NO_TEL_00', ligaNombre: 'POR1', minuto: 22, estado: "22'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: false,
+            local: { nombre: 'Estrela', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Portimonense', goles: 0, rojas: 0 }
+        },
+        estado: estSinTel00,
+        formaL: { pj: 10, gfMedio: 2.0, gcMedio: 1.2 },
+        formaV: { pj: 10, gfMedio: 1.6, gcMedio: 1.5 }
+    });
+    assert.notEqual(selSinTel00.jugada?.clave, 'OVER_1.5', 'Sin telemetría en vivo en 0-0 nunca debe recomendar OVER_1.5');
+
+    // 4. Tramo final >=75: corta 1X/X2/DNB (caso Tigres vs América min 79 / Anderlecht vs Leuven min 82) y Empate con >2 SOT (Asteras vs Aris min 80)
+    const estTigres79 = VIVO.calcularEstadoEnVivo({
+        minuto: 79, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 2, totalShots: 8, wonCorners: 3, possessionPct: 49 },
+        statsV: { shotsOnTarget: 4, totalShots: 9, wonCorners: 4, possessionPct: 51 },
+        telemetriaDisponible: true, lambdaBaseL: 1.05, lambdaBaseV: 1.55, rho: -0.04
+    });
+    const selTigres79 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'TIG_AME_79', ligaNombre: 'MEX1', minuto: 79, estado: "79'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Tigres', goles: 0, rojas: 0 },
+            visitante: { nombre: 'América', goles: 0, rojas: 0 }
+        },
+        estado: estTigres79
+    });
+    assert.notEqual(selTigres79.jugada?.clave, 'X2', 'Pasado el min 74 no debe lanzar 1X/X2 frágiles ante un gol tardío');
+    assert.notEqual(selTigres79.jugada?.clave, 'DNB_V', 'Pasado el min 74 no debe lanzar DNB tardío');
+
+    const estAsteras80 = VIVO.calcularEstadoEnVivo({
+        minuto: 80, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 2, totalShots: 7, wonCorners: 2, possessionPct: 50 },
+        statsV: { shotsOnTarget: 2, totalShots: 4, wonCorners: 1, possessionPct: 50 },
+        telemetriaDisponible: true, lambdaBaseL: 0.95, lambdaBaseV: 0.95, rho: -0.04
+    });
+    const selAsteras80 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'AST_ARI_80', ligaNombre: 'GRE1', minuto: 80, estado: "80'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Asteras', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Aris', goles: 0, rojas: 0 }
+        },
+        estado: estAsteras80
+    });
+    assert.notEqual(selAsteras80.jugada?.clave, 'E', 'Con 4 tiros al arco y 11 tiros totales al min 80 no debe recomendar Empate');
+
+    // 5. Auditoría de calibración 1X2 con Offset Boosting en backtest_roi pasa el prior3 real (sin sesgo artificial)
+    const dbMem = new DatabaseSync(':memory:');
+    MC.asegurarTablaObservaciones(dbMem);
+    for (let i = 0; i < 65; i++) {
+        const gL = i % 3 === 0 ? 1 : 0;
+        const gV = i % 3 === 2 ? 1 : 0;
+        const finL = gL + (i % 3 === 0 ? 1 : 0);
+        const finV = gV + (i % 3 === 2 ? 1 : 0);
+        dbMem.prepare(`
+            INSERT INTO observaciones_vivo (
+                id, partido_id, fecha, liga_id, minuto, goles_l, goles_v,
+                sot_l, sot_v, shots_l, shots_v, cor_l, cor_v, pos_l, pos_v,
+                rojas_l, rojas_v, lambda_vivo_l, lambda_vivo_v,
+                cerrado, final_l, final_v, goles_restantes_l, goles_restantes_v
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        `).run(
+            `OBS_${i}`, `P_${i}`, `2026-11-${String(1 + (i % 20)).padStart(2, '0')}T12:00:00Z`, 'eng.1',
+            55, gL, gV, gL * 4 + 1, gV * 4 + 1, gL * 8 + 3, gV * 8 + 3, 4, 3, 55, 45,
+            0, 0, gL ? 1.9 : 0.9, gV ? 1.9 : 0.9,
+            1, finL, finV, finL - gL, finV - gV
+        );
+    }
+    const X = [[0.5, 0.2, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.5, 0.5, 0, 0, 0.5, 0.5, 0.5, 0.5, 0, 0, 0, 0, 0]];
+    const modOffset = GBM.entrenarMulticlase({
+        X: [X[0], X[0], X[0]], y: [0, 1, 2],
+        initLogits: [[0, -1, -1], [-1, 0, -1], [-1, -1, 0]],
+        nArboles: 2, maxDepth: 1, lr: 0.01, minHojas: 1, l2: 5
+    });
+    const evalCal = BT.evaluarCalibracionWalkForward(dbMem, { validado1X2: true, gbm1X2: modOffset });
+    assert.equal(evalCal.disponible, true);
+    assert.ok(evalCal.brier1X2Modelo < 0.55, `Auditoría con offset prior3 debe mantener Brier 1X2 coherente (fue ${evalCal.brier1X2Modelo})`);
+
+    // 6. Auto-Gating respeta el corte limpio `desde` para que fallos viejos no contaminen el motor nuevo
+    const CAL = require('./ia/calibrador_vivo');
+    const dbCut = new DatabaseSync(':memory:');
+    dbCut.exec(`
+        CREATE TABLE predicciones_ia (
+            id TEXT PRIMARY KEY, partido_id TEXT, minuto INTEGER, mercado TEXT,
+            aprobado INTEGER, y_real INTEGER, acierto INTEGER, metadata_json TEXT,
+            fecha TEXT, fecha_analisis TEXT
+        );
+    `);
+    for (let i = 0; i < 10; i++) {
+        dbCut.prepare(`INSERT INTO predicciones_ia VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
+            `OLD_${i}`, `P_OLD_${i}`, 60, 'Equipo (Apuesta Sin Empate - DNB)',
+            1, 2, 0, JSON.stringify({ claveJugada: 'DNB_L' }),
+            '2026-11-20', '2026-11-20T10:00:00Z'
+        );
+    }
+    const agSinCorte = CAL.obtenerAutoGatingMercadoMinuto(dbCut, { desde: null });
+    const agConCorte = CAL.obtenerAutoGatingMercadoMinuto(dbCut, { desde: BT.FECHA_REINICIO_HISTORIAL });
+    assert.equal(agSinCorte.evaluar('DNB_L', 60).vetado, true, 'Sin corte debe vetar por los 10 fallos viejos');
+    assert.equal(agConCorte.evaluar('DNB_L', 60).vetado, false, 'Con corte limpio desde FECHA_REINICIO_HISTORIAL no debe heredar vetos viejos');
+    assert.equal(agConCorte.evaluar('DNB_L', 60).n, 0);
+});
+
+test('52. Integración API-Football: parseo xG/insidebox, cuotas live multi-línea, peso real en Dixon-Coles y veto por contradicción con mercado live', () => {
+    const AF = require('./ia/vivo/api_football');
+
+    // 1. Parseo de estadísticas reales (xG + Shots insidebox/outsidebox)
+    const parsedStats = AF.parsearEstadisticasAF([
+        {
+            team: { id: 100, name: 'Universitario de Vinto' },
+            statistics: [
+                { type: 'Shots on Goal', value: 3 },
+                { type: 'Total Shots', value: 8 },
+                { type: 'Shots insidebox', value: 6 },
+                { type: 'Shots outsidebox', value: 2 },
+                { type: 'Corner Kicks', value: 4 },
+                { type: 'Ball Possession', value: '63%' },
+                { type: 'expected_goals', value: '1.45' }
+            ]
+        },
+        {
+            team: { id: 200, name: 'GV San Jose' },
+            statistics: [
+                { type: 'Shots on Goal', value: 1 },
+                { type: 'Total Shots', value: 4 },
+                { type: 'Shots insidebox', value: 0 },
+                { type: 'Shots outsidebox', value: 4 },
+                { type: 'Corner Kicks', value: 1 },
+                { type: 'Ball Possession', value: '37%' },
+                { type: 'expected_goals', value: '0.12' }
+            ]
+        }
+    ], 100, 200);
+    assert.equal(parsedStats.tieneXG, true);
+    assert.equal(parsedStats.tieneArea, true);
+    assert.equal(parsedStats.statsL.expectedGoals, 1.45);
+    assert.equal(parsedStats.statsL.shotsInsideBox, 6);
+    assert.equal(parsedStats.statsV.shotsOutsideBox, 4);
+    assert.equal(parsedStats.statsL.possessionPct, 63);
+
+    // 2. Parseo de cuotas live multi-línea (ignora suspendidas y elige línea inmediata gAct+0.5)
+    const parsedOdds = AF.parsearCuotasLiveAF([{
+        odds: [
+            {
+                id: 59, name: 'Fulltime Result',
+                values: [
+                    { value: 'Home', odd: '1.65', suspended: false },
+                    { value: 'Draw', odd: '3.60', suspended: false },
+                    { value: 'Away', odd: '5.50', suspended: false }
+                ]
+            },
+            {
+                id: 25, name: 'Match Goals',
+                values: [
+                    { value: 'Over', odd: '1.28', handicap: '1.5', suspended: false },
+                    { value: 'Under', odd: '3.50', handicap: '1.5', suspended: false },
+                    { value: 'Over', odd: '1.90', handicap: '2.5', suspended: false },
+                    { value: 'Under', odd: '1.90', handicap: '2.5', suspended: false },
+                    { value: 'Over', odd: '9.99', handicap: '3.5', suspended: true }
+                ]
+            },
+            {
+                id: 49, name: 'Over/Under (1st Half)',
+                values: [
+                    { value: 'Over', odd: '1.80', handicap: '0.5', suspended: false },
+                    { value: 'Under', odd: '1.95', handicap: '0.5', suspended: false }
+                ]
+            },
+            {
+                id: 69, name: 'Both Teams Score',
+                values: [
+                    { value: 'Yes', odd: '1.75', suspended: false },
+                    { value: 'No', odd: '2.05', suspended: false }
+                ]
+            }
+        ]
+    }], 1); // gAct=1 -> línea inmediata 1.5
+    assert.equal(parsedOdds.completo1X2, true);
+    assert.equal(parsedOdds.completosTotales, true);
+    assert.equal(parsedOdds.lineaTotales, 1.5);
+    assert.equal(parsedOdds.Over, 1.28);
+    assert.equal(parsedOdds.Over25, 1.9);
+    assert.equal(parsedOdds.htTotalesPorLinea['0.5'].Over, 1.8);
+    assert.equal(parsedOdds.bttsSi, 1.75);
+    assert.equal(parsedOdds.totalesPorLinea['3.5'], undefined, 'No debe incluir cuotas suspendidas');
+
+    // 3. calcularEstadoEnVivo usa xG real y tiros dentro del área (misma cantidad de tiros totales, distinto peligro)
+    const estArea = VIVO.calcularEstadoEnVivo({
+        minuto: 38, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 3, totalShots: 7, shotsInsideBox: 6, shotsOutsideBox: 1, wonCorners: 4, possessionPct: 60 },
+        statsV: { shotsOnTarget: 3, totalShots: 7, shotsInsideBox: 0, shotsOutsideBox: 7, wonCorners: 1, possessionPct: 40 },
+        telemetriaDisponible: true, lambdaBaseL: 1.35, lambdaBaseV: 1.35, rho: -0.04
+    });
+    assert.ok(estArea.xgVivoL > estArea.xgVivoV + 0.4, '6 tiros dentro del área deben generar mucho más xG que 7 tiros fuera del área');
+    assert.ok(estArea.probs.L > estArea.probs.V + 0.08, 'La ventaja de tiros dentro del área debe reflejarse en probabilidad 1X2');
+
+    const estXGReal = VIVO.calcularEstadoEnVivo({
+        minuto: 40, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 9, shotsInsideBox: 6, shotsOutsideBox: 3, wonCorners: 5, expectedGoals: 1.85 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, shotsInsideBox: 0, shotsOutsideBox: 3, wonCorners: 1, expectedGoals: 0.10 },
+        telemetriaDisponible: true, lambdaBaseL: 1.4, lambdaBaseV: 1.2, rho: -0.04
+    });
+    assert.equal(estXGReal.usaXGReal, true);
+    assert.equal(estXGReal.xgRealL, 1.85);
+    assert.ok(estXGReal.xgVivoL > 1.4, 'xG real alto (1.85) debe dominar xgVivoL');
+
+    // 4. resolverCuotaRealParaMercado soporta totalesPorLinea y HT multi-línea de API-Football
+    const cOver25 = VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, { live: parsedOdds }, { minuto: 35, golesActuales: 1 });
+    const cHt05 = VIVO.resolverCuotaRealParaMercado({ clave: 'HT_OVER_0.5' }, { live: parsedOdds }, { minuto: 25, golesActuales: 0 });
+    const cBtts = VIVO.resolverCuotaRealParaMercado({ clave: 'BTTS_SI' }, { live: parsedOdds }, { minuto: 35, golesActuales: 1 });
+    assert.equal(cOver25, 1.9);
+    assert.equal(cHt05, 1.8);
+    assert.equal(cBtts, 1.75);
+
+    // 5. Veto por contradicción fuerte con el mercado live (modelo >=72% pero mercado live dice <45%)
+    const estTrap = VIVO.calcularEstadoEnVivo({
+        minuto: 35, golesLocal: 1, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 9, wonCorners: 5, possessionPct: 58 },
+        statsV: { shotsOnTarget: 2, totalShots: 6, wonCorners: 3, possessionPct: 42 },
+        telemetriaDisponible: true, lambdaBaseL: 1.7, lambdaBaseV: 1.3, rho: -0.04
+    });
+    const selContrad = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'CONTRAD_AF', ligaNombre: 'TEST', minuto: 35, estado: "35'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: {
+                live: {
+                    proveedor: 'API-Football Live',
+                    lineaTotales: 1.5, Over: 2.85, Under: 1.38,
+                    totalesPorLinea: { '1.5': { Over: 2.85, Under: 1.38 } },
+                    completosTotales: true
+                }
+            },
+            local: { nombre: 'Local FC', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Visita FC', goles: 0, rojas: 0 }
+        },
+        estado: estTrap
+    });
+    assert.notEqual(selContrad.jugada?.clave, 'OVER_1.5', 'Si el mercado live cotiza Over 1.5 a 2.85 (prob <35%), debe vetar la trampa');
+
+    // 6. Formateo muestra xG real y tiros en área sin % ni @
+    const htmlAF = VIVO.formatearAnalisisEnVivo({
+        info: {
+            partidoId: 'FMT_AF', ligaId: 'bol.1', ligaNombre: 'Primera División',
+            minuto: 40, estado: "40'", esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Univ. Vinto', goles: 0, rojas: 0 },
+            visitante: { nombre: 'GV San Jose', goles: 0, rojas: 0 }
+        },
+        estado: estXGReal,
+        seleccion: { operar: false, decision: 'PARTIDO CERRADO', jugada: null, motivos: ['Lectura de prueba'] }
+    });
+    assert.match(htmlAF, /xG real 1\.85-0\.1/);
+    assert.match(htmlAF, /tiros área 6-0/);
+    assert.equal(htmlAF.includes('%'), false);
+    assert.equal(/@\d/.test(htmlAF), false);
+});
+
+test('53. Modo francotirador en /hoy: bloquea Over 1.5 tibio (<0.85) y HT_OVER_0.5, habilita Equipo +0.5 goles y califica GOL_L_0.5 / BTTS_NO', () => {
+    const { evaluarJugadaReal } = require('./ia/conocimiento_vivo');
+
+    // 1. Partido tibio sin cuota (prob over15 ~0.79, 1X ~0.72) NO debe emitir Over 1.5 ni HT_OVER_0.5
+    const estTibio = VIVO.calcularEstadoEnVivo({
+        minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+        lambdaBaseL: 1.50, lambdaBaseV: 1.25, rho: -0.04
+    });
+    estTibio.lambdaBaseL = 1.50;
+    estTibio.lambdaBaseV = 1.25;
+    const selTibio = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'PREV_TIBIO', ligaId: 'ned.1', ligaNombre: 'Eredivisie',
+            local: { nombre: 'Go Ahead' }, visitante: { nombre: 'Fortuna' }, cuotas: null
+        },
+        estado: estTibio,
+        formaL: { pj: 8, gfMedio: 1.5, gcMedio: 1.3, tasaOver15: 0.72 },
+        formaV: { pj: 8, gfMedio: 1.2, gcMedio: 1.4, tasaOver15: 0.70 }
+    });
+    assert.equal(selTibio.operar, false, 'En previa tibia (over15 <0.85 sin cuotas) el modo francotirador debe abstenerse');
+    assert.notEqual(selTibio.jugada?.clave, 'HT_OVER_0.5');
+
+    // 2. Equipo con ataque fuerte (lamL=2.10, lamV=1.30, p.L ~0.55) habilita Equipo +0.5 goles o mercado sólido
+    const estAtaque = VIVO.calcularEstadoEnVivo({
+        minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+        lambdaBaseL: 2.15, lambdaBaseV: 1.35, rho: -0.04
+    });
+    estAtaque.lambdaBaseL = 2.15;
+    estAtaque.lambdaBaseV = 1.35;
+    const selAtaque = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'PREV_GOL_EQ', ligaId: 'eng.1', ligaNombre: 'Premier League',
+            local: { nombre: 'Liverpool' }, visitante: { nombre: 'Fulham' },
+            cuotas: { H: 1.28, D: 5.5, A: 9.0, lineaTotales: 2.5, Over: 1.72, Under: 2.10 }
+        },
+        estado: estAtaque,
+        formaL: { pj: 10, gfMedio: 2.3, gcMedio: 1.1, tasaOver15: 0.90, tasaOver25: 0.55 },
+        formaV: { pj: 10, gfMedio: 1.3, gcMedio: 1.6, tasaOver15: 0.85, tasaOver25: 0.50 }
+    });
+    assert.equal(selAtaque.operar, true);
+    assert.match(selAtaque.jugada.clave, /^(GOL_L_0\.5|OVER_1\.5|OVER_2\.5|HT_L)$/);
+
+    // 3. Evaluación real de GOL_L_0.5, GOL_V_0.5 y BTTS_NO
+    assert.equal(evaluarJugadaReal({ clave: 'GOL_L_0.5', mercado: 'Liverpool anota Más de 0.5 Goles', local: 'Liverpool', visita: 'Fulham', gL: 1, gV: 2 }), 'GANADA');
+    assert.equal(evaluarJugadaReal({ clave: 'GOL_L_0.5', mercado: 'Liverpool anota Más de 0.5 Goles', local: 'Liverpool', visita: 'Fulham', gL: 0, gV: 2 }), 'PERDIDA');
+    assert.equal(evaluarJugadaReal({ clave: 'GOL_V_0.5', mercado: 'Fulham anota Más de 0.5 Goles', local: 'Liverpool', visita: 'Fulham', gL: 2, gV: 1 }), 'GANADA');
+    assert.equal(evaluarJugadaReal({ clave: 'BTTS_NO', mercado: 'Ambos Equipos Anotan (No)', local: 'A', visita: 'B', gL: 2, gV: 0 }), 'GANADA');
+    assert.equal(evaluarJugadaReal({ clave: 'BTTS_NO', mercado: 'Ambos Equipos Anotan (No)', local: 'A', visita: 'B', gL: 1, gV: 1 }), 'PERDIDA');
+
+    // 4. Formateo de previa ambigua avisa "Sin señal clara" en BTTS y 1T
+    const htmlTibio = VIVO.formatearAnalisisPrevia({
+        esPrevia: true,
+        info: {
+            partidoId: 'PREV_TIBIO', ligaId: 'ned.1', ligaNombre: 'Eredivisie',
+            estado: 'Programado', local: { nombre: 'Go Ahead' }, visitante: { nombre: 'Fortuna' }
+        },
+        estado: estTibio,
+        seleccion: selTibio
+    });
+    assert.match(htmlTibio, /Sin señal clara \(no operar BTTS/);
+    assert.match(htmlTibio, /Sin señal clara en 1T/);
+});
+
+test('54. Interfaz profesional en tablas (<pre>): /historial 100% usuario sin [Auto] + /hoy + filtros, /radar Oro/Estándar y /alertas on/off', async () => {
+    const BT = require('./ia/backtest_roi');
+    const AF = require('./analitica_futbol');
+
+    // 1. formatearInformeUsuario oculta totalmente [Auto] y separa En Vivo vs Pre-partido en tabla <pre>
+    const histMock = {
+        usuario: { total: 2, acertados: 2, fallados: 0, nulas: 0 },
+        centinelaBg: { total: 10, acertados: 5, fallados: 5, nulas: 0 },
+        picksOperadas: [
+            { partidoId: 'U1', local: 'Arsenal', visitante: 'Chelsea', mercado: 'Más de 1.5 Goles', operada: true, mostradoAlUsuario: true, origen: 'RADAR', gano: true, esNula: false, marcadorFinal: '2-1' },
+            { partidoId: 'U2', local: 'Inter', visitante: 'Milan', mercado: 'Más de 1.5 Goles', operada: true, mostradoAlUsuario: true, origen: 'ALERTA', gano: true, esNula: false, marcadorFinal: '2-0' },
+            { partidoId: 'BG1', local: 'Oculto A', visitante: 'Oculto B', mercado: 'Más de 2.5 Goles', operada: true, mostradoAlUsuario: false, origen: 'CENTINELA', gano: false, esNula: false, marcadorFinal: '0-0' }
+        ],
+        pendientes: [
+            { partidoId: 'PU1', local: 'Lyon', visitante: 'Lens', mercado: 'Más de 1.5 Goles', minuto: 31, mostradoAlUsuario: true, origen: 'RADAR' },
+            { partidoId: 'PBG', local: 'Auto X', visitante: 'Auto Y', mercado: 'Más de 1.5 Goles', minuto: 25, mostradoAlUsuario: false, origen: 'CENTINELA' }
+        ]
+    };
+    const previaMock = {
+        cerrados: 2, jugadaG: 2, jugadaP: 0,
+        ultimos: [
+            { local: 'Liverpool', visitante: 'Fulham', mercado: 'Liverpool anota Más de 0.5 Goles', goles_l: 2, goles_v: 1, acierto_jugada: 1 }
+        ],
+        pendientes: [
+            { local: 'Napoli', visitante: 'Torino', mercado: 'Napoli o Empate (1X)' }
+        ]
+    };
+
+    const repTodos = BT.formatearInformeUsuario(histMock, previaMock, { filtro: 'todos' });
+    assert.match(repTodos, /<pre>/);
+    assert.match(repTodos, /En Vivo\s*│\s*2\s*│\s*0\s*│\s*100/);
+    assert.match(repTodos, /Pre-partido│\s*2\s*│\s*0\s*│\s*100/);
+    assert.match(repTodos, /TOTAL\s*│\s*4\s*│\s*0\s*│\s*100/);
+    assert.match(repTodos, /Arsenal vs Chelsea/);
+    assert.match(repTodos, /Liverpool vs Fulham/);
+    assert.equal(repTodos.includes('Oculto A'), false, 'Jamás debe mostrar picks [Auto] del segundo plano en /historial');
+    assert.equal(repTodos.includes('Auto X'), false, 'Jamás debe mostrar pendientes [Auto] en /historial');
+    assert.equal(repTodos.includes('%'), false);
+
+    const repHoy = BT.formatearInformeUsuario(histMock, previaMock, { filtro: 'hoy' });
+    assert.match(repHoy, /PRE-PARTIDO \(\/hoy\)/);
+    assert.match(repHoy, /Liverpool vs Fulham/);
+    assert.equal(repHoy.includes('Arsenal vs Chelsea'), false, '/historial hoy no debe mezclar picks en vivo');
+
+    // 2. Clasificación 🥇 NIVEL ORO vs 🥈 ESTÁNDAR y tabla <pre> en tarjeta de alerta/radar
+    const opOro = {
+        info: {
+            partidoId: 'ORO_1', ligaId: 'eng.1', ligaNombre: 'Premier League', minuto: 34, estado: "34'",
+            telemetriaDisponible: true, apiFootball: { tieneXG: true, tieneArea: true },
+            local: { nombre: 'Arsenal', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Chelsea', goles: 0, rojas: 0 }
+        },
+        estado: {
+            minuto: 34, sotL: 4, sotV: 2, shotsL: 10, shotsV: 6,
+            shotsInsideBoxL: 7, shotsInsideBoxV: 3, usaXGReal: true, xgRealL: 1.15, xgRealV: 0.48,
+            probs: { L: 0.62, E: 0.24, V: 0.14, alMenosUnGolMas: 0.88 }
+        },
+        seleccion: { operar: true, scoreInterno: 0.86, jugada: { clave: 'OVER_1.5', jugadaLimpia: 'Más de 1.5 Goles' } }
+    };
+    const nivOro = VIVO.clasificarNivelJugada(opOro);
+    assert.equal(nivOro.esOro, true);
+    assert.equal(nivOro.codigo, 'ORO');
+    const cardOro = VIVO.formatearTarjetaAlertaOro(opOro);
+    assert.match(cardOro, /ALERTA · 🥇 NIVEL ORO/);
+    assert.match(cardOro, /<pre>/);
+    assert.match(cardOro, /En área\s*│\s*7\s*│\s*3/);
+    assert.match(cardOro, /xG real\s*│\s*1\.15\s*│\s*0\.48/);
+    assert.equal(cardOro.includes('%'), false);
+
+    // 3. Comando /alertas on | off y /start con menú limpio en tabla
+    const rOff = await AF.procesarConsulta('/alertas off', []);
+    assert.match(rOff, /PAUSADAS \(OFF\)/);
+    const rOn = await AF.procesarConsulta('/alertas on', []);
+    assert.match(rOn, /ACTIVAS \(ON\)/);
+    const rMenu = await AF.procesarConsulta('/start', []);
+    assert.match(rMenu, /<pre>/);
+    assert.match(rMenu, /\/alertas/);
+    assert.match(rMenu, /\/historial/);
+});
+
+test('55. Tickets de /hoy sin relleno: 0 sin inventar, 3 -> 1 ticket Seguro, 7 -> Ticket 1 Seguro (3) + Ticket 2 Combinado (4) con prob real y tabla <pre>', () => {
+    const mkOp = (id, loc, vis, clave, jugada, prob, cuota = null) => ({
+        info: {
+            partidoId: id, ligaId: 'eng.1', ligaNombre: 'Premier League', estado: '15:00',
+            local: { nombre: loc }, visitante: { nombre: vis }
+        },
+        seleccion: {
+            operar: true,
+            scoreInterno: prob,
+            jugada: { clave, jugadaLimpia: jugada, prob, cuotaMercado: cuota }
+        }
+    });
+
+    // 1. 0 partidos -> 0 tickets y mensaje anti-relleno
+    assert.equal(VIVO.construirTicketsPrevia([]).length, 0);
+    const txt0 = VIVO.formatearTicketsPrevia([], 12, 12);
+    assert.match(txt0, /No armo tickets con relleno/i);
+
+    // 2. 1 partido -> Selección única (jamás inventa una 2.ª pata)
+    const t1Solo = VIVO.construirTicketsPrevia([mkOp('P1', 'Arsenal', 'Chelsea', '1X', 'Arsenal o Empate (1X)', 0.85, 1.40)]);
+    assert.equal(t1Solo.length, 1);
+    assert.equal(t1Solo[0].patas.length, 1);
+    assert.equal(t1Solo[0].probSobre100, 85);
+
+    // 3. 3 partidos -> 1 Ticket Seguro de 3 jugadas con cuota combinada real
+    const ops3 = [
+        mkOp('P1', 'Arsenal', 'Chelsea', '1X', 'Arsenal o Empate (1X)', 0.85, 1.40),
+        mkOp('P2', 'Liverpool', 'Fulham', 'GOL_L_0.5', 'Liverpool anota al menos 1 gol (+0.5)', 0.88, 1.25),
+        mkOp('P3', 'Inter', 'Atalanta', 'OVER_1.5', 'Más de 1.5 Goles', 0.86, 1.30)
+    ];
+    const t3 = VIVO.construirTicketsPrevia(ops3);
+    assert.equal(t3.length, 1);
+    assert.equal(t3[0].patas.length, 3);
+    assert.equal(t3[0].probSobre100, Math.round(0.85 * 0.88 * 0.86 * 100));
+    assert.equal(t3[0].cuotaTotal, +(1.40 * 1.25 * 1.30).toFixed(2));
+
+    // 4. 7 partidos -> Ticket 1 Seguro (3 patas) + Ticket 2 Combinado (4 patas) sin repetir ningún partido
+    const ops7 = [
+        ...ops3,
+        mkOp('P4', 'Milan', 'Lazio', '1X', 'Milan o Empate (1X)', 0.82),
+        mkOp('P5', 'Napoli', 'Torino', 'OVER_1.5', 'Más de 1.5 Goles', 0.86),
+        mkOp('P6', 'Sevilla', 'Betis', 'GOL_L_0.5', 'Sevilla anota al menos 1 gol (+0.5)', 0.87),
+        mkOp('P7', 'Lyon', 'Lens', 'OVER_1.5', 'Más de 1.5 Goles', 0.85)
+    ];
+    const t7 = VIVO.construirTicketsPrevia(ops7);
+    assert.equal(t7.length, 2);
+    assert.equal(t7[0].patas.length, 3);
+    assert.equal(t7[1].patas.length, 4);
+    const idsT1 = new Set(t7[0].patas.map(x => x.info.partidoId));
+    for (const p of t7[1].patas) {
+        assert.equal(idsT1.has(p.info.partidoId), false, 'Ticket 2 no debe repetir partidos del Ticket 1');
+    }
+
+    const html7 = VIVO.formatearTicketsPrevia(t7, 25, 25);
+    assert.match(html7, /TICKETS DE HOY/);
+    assert.match(html7, /TICKET 1 · SEGURO/);
+    assert.match(html7, /TICKET 2 · COMBINADO/);
+    assert.match(html7, /<pre>/);
+    assert.match(html7, /Prob\. real estimada del ticket:/);
+    assert.equal(html7.includes('%'), false);
+    assert.equal(/@\d/.test(html7), false);
+});
+
+test('56. Filtros pre-partido gratis: movimiento de cuota, copa cercana, clima Open-Meteo y lesiones API-Football', () => {
+    const CLIMA = require('./ia/vivo/clima_estadio');
+    const AF_API = require('./ia/vivo/api_football');
+
+    const baseEstado = {
+        lambdaBaseL: 2.15,
+        lambdaBaseV: 0.90,
+        probs: {
+            L: 0.64, E: 0.21, V: 0.15,
+            '1X': 0.85, X2: 0.36, dnbL: 0.81, dnbV: 0.19,
+            btts: 0.55, over15: 0.85, over25: 0.61, under25: 0.39
+        },
+        ht: { pL: 0.48, pE: 0.36, pV: 0.16, pGolAntesDescanso: 0.72 }
+    };
+    const formaOk = { pj: 8, gfMedio: 2.0, gcMedio: 0.9, tasaOver15: 0.85, tasaOver25: 0.65, tasaBtts: 0.55 };
+
+    // 1. Movimiento de cuota apertura -> actual EN CONTRA
+    const movContra = VIVO.detectarMovimientoCuotaContra('L', { H: 2.00, apertura: { H: 1.65 } });
+    assert.equal(movContra.contra, true, 'Caída de prob implícita >= 6.5 pp debe marcar movimiento en contra');
+    const movNormal = VIVO.detectarMovimientoCuotaContra('L', { H: 1.80, apertura: { H: 1.75 } });
+    assert.equal(movNormal.contra, false, 'Variación leve no debe vetar');
+
+    const selBase = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'FILT_BASE', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            local: { nombre: 'Real Madrid' }, visitante: { nombre: 'Getafe' },
+            cuotas: { H: 1.65, D: 3.80, A: 5.20, lineaTotales: 2.5, Over: 1.85, Under: 1.95 }
+        },
+        estado: baseEstado, formaL: formaOk, formaV: formaOk
+    });
+    assert.equal(selBase.operar, true);
+
+    const selMovContra = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'FILT_MOV', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            local: { nombre: 'Real Madrid' }, visitante: { nombre: 'Getafe' },
+            cuotas: { H: 2.05, D: 3.40, A: 3.80, apertura: { H: 1.62, D: 3.80, A: 5.40 } }
+        },
+        estado: baseEstado, formaL: formaOk, formaV: formaOk
+    });
+    assert.notEqual(selMovContra.jugada?.clave, 'L', 'Movimiento fuerte de cuota contra Local debe vetar Gana Local');
+    assert.notEqual(selMovContra.jugada?.clave, 'GOL_L_0.5', 'Movimiento fuerte de cuota contra Local debe vetar GOL_L_0.5');
+
+    // 2. Copa / Champions cercana (<= 3.0 días) veta L / HT_L en liga doméstica
+    const selCopa = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'FILT_COPA', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            local: { nombre: 'Real Madrid' }, visitante: { nombre: 'Getafe' },
+            cuotas: { H: 1.65, D: 3.80, A: 5.20 }
+        },
+        estado: { ...baseEstado, probs: { ...baseEstado.probs, over15: 0.70, over25: 0.45 } },
+        formaL: { ...formaOk, proximoTorneoImportante: { liga: 'UEFA Champions League', dias: 2.5 } },
+        formaV: formaOk
+    });
+    assert.notEqual(selCopa.jugada?.clave, 'L', 'Partido de Champions en 2.5 días debe vetar Gana Local por rotación');
+    assert.notEqual(selCopa.jugada?.clave, 'HT_L', 'Partido de Champions en 2.5 días debe vetar HT_L');
+
+    // 3. Clima adverso (Open-Meteo): lluvia intensa / tormenta / viento veta mercados de goles
+    const cLluvia = CLIMA.evaluarClimaEstadio({ precipitacionMm: 5.5, vientoKmh: 20, weatherCode: 65 });
+    assert.equal(cLluvia.penalizaOver, true);
+    const cViento = CLIMA.evaluarClimaEstadio({ precipitacionMm: 0, vientoKmh: 42, weatherCode: 3 });
+    assert.equal(cViento.penalizaOver, true);
+    const cNormal = CLIMA.evaluarClimaEstadio({ precipitacionMm: 0.2, vientoKmh: 12, weatherCode: 2 });
+    assert.equal(cNormal.penalizaOver, false);
+
+    const selClima = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'FILT_CLIMA', ligaId: 'eng.1', ligaNombre: 'Premier League',
+            local: { nombre: 'Liverpool' }, visitante: { nombre: 'Brighton' },
+            cuotas: { H: 2.10, D: 3.50, A: 3.30, lineaTotales: 2.5, Over: 1.65, Under: 2.20 },
+            clima: cLluvia
+        },
+        estado: {
+            lambdaBaseL: 2.1, lambdaBaseV: 1.6,
+            probs: { L: 0.46, E: 0.26, V: 0.28, '1X': 0.72, X2: 0.54, dnbL: 0.62, dnbV: 0.38, btts: 0.72, over15: 0.89, over25: 0.68, under25: 0.32 }
+        },
+        formaL: formaOk, formaV: formaOk
+    });
+    assert.equal(selClima.operar, false, 'Clima severo debe vetar Over 1.5, Over 2.5, BTTS Sí y GOL_0.5');
+
+    // 4. Lesiones previas (API-Football): deduplicación + bajas masivas (>=3) vetan apostar a favor
+    const parsedInj = AF_API.parsearLesionesAF([
+        { team: { id: 10 }, player: { id: 1, name: 'Vinicius', type: 'Missing Fixture', reason: 'Hamstring' } },
+        { team: { id: 10 }, player: { id: 1, name: 'Vinicius', type: 'Missing Fixture', reason: 'Hamstring' } },
+        { team: { id: 10 }, player: { id: 2, name: 'Bellingham', type: 'Missing Fixture', reason: 'Suspended' } },
+        { team: { id: 10 }, player: { id: 3, name: 'Carvajal', type: 'Missing Fixture', reason: 'Knee' } },
+        { team: { id: 10 }, player: { id: 4, name: 'Rodrygo', type: 'Questionable', reason: 'Knock' } },
+        { team: { id: 20 }, player: { id: 9, name: 'Rival 1', type: 'Missing Fixture', reason: 'Ankle' } }
+    ], 10, 20, false);
+    assert.equal(parsedInj.bajasL.length, 3, 'Debe deduplicar por jugador y separar confirmadas de dudas');
+    assert.equal(parsedInj.dudasL.length, 1);
+    assert.equal(parsedInj.bajasMasivasL, true);
+    assert.equal(parsedInj.bajasMasivasV, false);
+
+    const selLesiones = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'FILT_LES', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            local: { nombre: 'Real Madrid' }, visitante: { nombre: 'Getafe' },
+            cuotas: { H: 1.65, D: 3.80, A: 5.20 },
+            lesionesPrevia: parsedInj
+        },
+        estado: { ...baseEstado, probs: { ...baseEstado.probs, over15: 0.70, over25: 0.45 } },
+        formaL: formaOk, formaV: formaOk
+    });
+    assert.equal(selLesiones.operar, false, 'Con 3 bajas confirmadas en el local no debe recomendar L, DNB_L ni GOL_L_0.5');
+});
+
+test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto juveniles/amistosos y vetos en vivo xG real + 2T muerto', () => {
+    // 1. Calibración honesta pre-partido (encoge sobreconfianza medida en goles)
+    const pOver15Cal = VIVO.calibrarProbPreviaHonesta('OVER_1.5', 0.86);
+    assert.ok(pOver15Cal < 0.83 && pOver15Cal > 0.79, `OVER_1.5 0.86 debe encogerse honestamente (~0.818), dio ${pOver15Cal}`);
+    const pOver25Cal = VIVO.calibrarProbPreviaHonesta('OVER_2.5', 0.72);
+    assert.ok(pOver25Cal < 0.68, `OVER_2.5 0.72 debe encogerse honestamente, dio ${pOver25Cal}`);
+    const p1XCal = VIVO.calibrarProbPreviaHonesta('1X', 0.86);
+    assert.ok(p1XCal >= 0.83 && p1XCal <= 0.86, `1X 0.86 debe mantenerse fiel (~0.844), dio ${p1XCal}`);
+
+    // 2. Pisos duros en tickets: jamás mete 58% L, 60% OVER_2.5 ni HT_L en un ticket, y ordena por prob real (no por cuota)
+    const mk = (id, clave, jugada, prob, cuota = null) => ({
+        info: { partidoId: id, ligaId: 'eng.1', ligaNombre: 'Premier League', local: { nombre: `Loc${id}` }, visitante: { nombre: `Vis${id}` } },
+        seleccion: { operar: true, scoreInterno: prob, jugada: { clave, jugadaLimpia: jugada, prob, cuotaMercado: cuota } }
+    });
+    const mix = [
+        mk('DEBO_SALIR_1', 'L', 'Gana Local', 0.58, 1.72),
+        mk('DEBO_SALIR_2', 'OVER_2.5', 'Más de 2.5 Goles', 0.61, 1.65),
+        mk('DEBO_SALIR_3', 'HT_L', 'Gana 1T', 0.80, null),
+        mk('BUENA_2', '1X', 'Local o Empate (1X)', 0.79, 1.42),
+        mk('BUENA_1', 'OVER_1.5', 'Más de 1.5 Goles', 0.86, null)
+    ];
+    const tks = VIVO.construirTicketsPrevia(mix);
+    assert.equal(tks.length, 1);
+    assert.deepEqual(tks[0].patas.map(x => x.info.partidoId), ['BUENA_1', 'BUENA_2'], 'Solo patas >=0.78 y ordenadas por prob real, no por cuota');
+
+    // 3. Exclusión de juveniles, reservas, universitarios y amistosos de /hoy
+    assert.equal(VIVO.esPartidoAptoParaTicketPrevia({ ligaId: 'fifa.world.u17', ligaNombre: 'FIFA U17 World Cup' }), false);
+    assert.equal(VIVO.esPartidoAptoParaTicketPrevia({ ligaId: 'club.friendly', ligaNombre: 'Club Friendly' }), false);
+    assert.equal(VIVO.esPartidoAptoParaTicketPrevia({ ligaId: 'eng.pl2', ligaNombre: 'Premier League 2 Reserves' }), false);
+    assert.equal(VIVO.esPartidoAptoParaTicketPrevia({ ligaId: 'eng.1', ligaNombre: 'Premier League' }), true);
+    assert.equal(VIVO.esPartidoAptoParaTicketPrevia({ ligaId: 'bra.1', ligaNombre: 'Brasileirão' }), true);
+
+    // 4. En vivo: falso peligro verificado por API-Football (xG real bajo o tiros solo fuera del área) veta OVER
+    const estBaseVivo = {
+        minuto: 55, golesActuales: 1, sotL: 4, sotV: 3, shotsL: 8, shotsV: 6, corL: 4, corV: 3,
+        posL: 54, posV: 46, clrL: 4, clrV: 5, blkL: 1, blkV: 1, ycL: 1, ycV: 1, acrL: 2, crsL: 5, acrV: 1, crsV: 4,
+        rojasL: 0, rojasV: 0, xgVivoL: 0.9, xgVivoV: 0.7,
+        muroDefensivoContraL: false, muroDefensivoContraV: false, posesionEsterilL: false, posesionEsterilV: false,
+        tirosSinPunteriaL: false, tirosSinPunteriaV: false,
+        probs: { L: 0.62, E: 0.24, V: 0.14, '1X': 0.86, X2: 0.38, dnbL: 0.81, dnbV: 0.19, alMenosUnGolMas: 0.80, sinMasGoles: 0.20, proxGolL: 0.45, proxGolV: 0.35, over15: 0.80, btts: 0.72 }
+    };
+    const infoVivo = {
+        partidoId: 'VIVO_AF_VETO', ligaNombre: 'Premier', minuto: 55, estado: "55'",
+        esEnVivo: true, esFinal: false, telemetriaDisponible: true, calidadDatos: 'ALTA',
+        local: { nombre: 'Club A', goles: 1, rojas: 0 }, visitante: { nombre: 'Club B', goles: 0, rojas: 0 }
+    };
+    const selXGRealBajo = VIVO.seleccionarJugadaEnVivo({
+        info: infoVivo,
+        estado: { ...estBaseVivo, usaXGReal: true, xgRealL: 0.24, xgRealV: 0.21 }
+    });
+    assert.equal(selXGRealBajo.operar, false, 'xG real total 0.45 al min 55 debe vetar OVER y BTTS_SI');
+
+    const selSoloLejos = VIVO.seleccionarJugadaEnVivo({
+        info: infoVivo,
+        estado: { ...estBaseVivo, shotsInsideBoxL: 1, shotsInsideBoxV: 1, shotsOutsideBoxL: 5, shotsOutsideBoxV: 4 }
+    });
+    assert.equal(selSoloLejos.operar, false, 'Solo 2 tiros dentro del área y 9 fuera debe vetar OVER y BTTS_SI');
+
+    // 5. En vivo: 2do tiempo muerto (acumulado del 1T pero 0 ataques en los últimos 10 min según comentario ESPN)
+    const sel2TMuerto = VIVO.seleccionarJugadaEnVivo({
+        info: { ...infoVivo, minuto: 62, estado: "62'", contextoVivo: { tieneComentario: true } },
+        estado: { ...estBaseVivo, minuto: 62, eventosRec10Total: 0 }
+    });
+    assert.equal(sel2TMuerto.operar, false, '0 eventos de ataque en los últimos 10 min al min 62 debe vetar OVER');
 });
 
 

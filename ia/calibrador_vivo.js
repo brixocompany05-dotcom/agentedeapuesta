@@ -443,13 +443,13 @@ function franjaMinutoVivo(minuto) {
     return 'F70_89';
 }
 
-function obtenerAutoGatingMercadoMinuto(dbOverride = null) {
+function obtenerAutoGatingMercadoMinuto(dbOverride = null, opts = {}) {
     const neutro = {
         celdas: {},
         evaluar: () => ({ deltaUmbral: 0, bonoScore: 0, vetado: false, tasaBayes: 0.72, n: 0 })
     };
     if (process.env.NODE_TEST_CONTEXT && !dbOverride) return neutro;
-    if (!dbOverride && cacheAutoGating.data && (Date.now() - cacheAutoGating.ts) < 60 * 1000) {
+    if (!dbOverride && opts?.desde === undefined && cacheAutoGating.data && (Date.now() - cacheAutoGating.ts) < 60 * 1000) {
         return cacheAutoGating.data;
     }
 
@@ -458,6 +458,18 @@ function obtenerAutoGatingMercadoMinuto(dbOverride = null) {
         try { db = require('../base_datos_quant').obtenerDB(); } catch (_) { return neutro; }
     }
     if (!db) return neutro;
+
+    let desdeFecha = opts?.desde;
+    if (desdeFecha === undefined) {
+        if (dbOverride) {
+            desdeFecha = null;
+        } else {
+            try { desdeFecha = require('./backtest_roi').FECHA_REINICIO_HISTORIAL || null; } catch (_) { desdeFecha = null; }
+        }
+    }
+    const filtroIa = desdeFecha ? ` AND COALESCE(fecha_analisis, fecha) >= ?` : '';
+    const filtroObs = desdeFecha ? ` AND fecha >= ?` : '';
+    const paramsFecha = desdeFecha ? [desdeFecha] : [];
 
     const vistos = new Set();
     const celdasRaw = {};
@@ -476,9 +488,9 @@ function obtenerAutoGatingMercadoMinuto(dbOverride = null) {
         const rowsIa = db.prepare(`
             SELECT partido_id, minuto, mercado, acierto, metadata_json
             FROM predicciones_ia
-            WHERE y_real IS NOT NULL AND aprobado = 1 AND acierto IN (0, 1) AND mercado IS NOT NULL
+            WHERE y_real IS NOT NULL AND aprobado = 1 AND acierto IN (0, 1) AND mercado IS NOT NULL${filtroIa}
             ORDER BY COALESCE(fecha_analisis, fecha) ASC, COALESCE(minuto, 0) ASC
-        `).all();
+        `).all(...paramsFecha);
         for (const r of rowsIa) {
             let cl = null;
             if (r.metadata_json) {
@@ -494,9 +506,9 @@ function obtenerAutoGatingMercadoMinuto(dbOverride = null) {
         const rowsObs = db.prepare(`
             SELECT partido_id, minuto, jugada_clave, jugada_mercado, acierto_jugada
             FROM observaciones_vivo
-            WHERE cerrado = 1 AND acierto_jugada IN (0, 1) AND (jugada_clave IS NOT NULL OR jugada_mercado IS NOT NULL)
+            WHERE cerrado = 1 AND acierto_jugada IN (0, 1) AND (jugada_clave IS NOT NULL OR jugada_mercado IS NOT NULL)${filtroObs}
             ORDER BY fecha ASC, minuto ASC
-        `).all();
+        `).all(...paramsFecha);
         for (const r of rowsObs) {
             const bucket = bucketMercadoVivo(r.jugada_clave, r.jugada_mercado);
             const franja = franjaMinutoVivo(r.minuto);
