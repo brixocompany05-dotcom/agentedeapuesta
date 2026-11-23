@@ -2709,6 +2709,44 @@ test('50. Razonamiento conversacional: repreguntas sin pérdida de contexto (Pre
         assert.equal(/@\d/.test(txt), false);
         assert.equal(/1\.er/i.test(txt), false);
     }
+
+    // 4. Bloqueo duro anti-cuota basura (<1.35) en previa y en vivo + H2H y split Casa/Visita
+    const estSuperFav = VIVO.calcularEstadoEnVivo({
+        minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+        lambdaBaseL: 2.55, lambdaBaseV: 0.70, rho: -0.04, formaL, formaV
+    });
+    estSuperFav.lambdaBaseL = 2.55;
+    estSuperFav.lambdaBaseV = 0.70;
+    const selSuperFavPrev = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'PREV_NO_104', local: { nombre: 'Hammarby' }, visitante: { nombre: 'Goteborg' },
+            cuotas: { H: 1.18, D: 6.50, A: 12.00, lineaTotales: 2.5, Over: 1.62, Under: 2.25 }
+        },
+        estado: estSuperFav, formaL, formaV
+    });
+    assert.equal(selSuperFavPrev.operar, true);
+    assert.notEqual(selSuperFavPrev.jugada.clave, '1X', 'Jamás debe recomendar 1X de cuota 1.02-1.05 en un favorito');
+    assert.notEqual(selSuperFavPrev.jugada.clave, 'L', 'Jamás debe recomendar L cuando la cuota pre-partido es 1.18 (<1.35)');
+    assert.match(selSuperFavPrev.jugada.clave, /^(OVER_2\.5|HT_L)$/, 'Debe derivar a Más de 2.5 Goles o Gana 1er Tiempo (1T)');
+
+    const selVivoConCuotas = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            ...infoVivo,
+            cuotas: { H: 1.55, D: 4.10, A: 5.80, live: { H: 1.72, D: 3.40, A: 5.50, lineaTotales: 1.5, Over: 1.52, Under: 2.45 } }
+        },
+        estado: estVivo
+    });
+    assert.equal(selVivoConCuotas.operar, true);
+    assert.equal(selVivoConCuotas.jugada.clave, 'L', 'Con dominio 4-1 al arco y cuota live 1.72 debe elegir Gana Liverpool (1.72) en vez de 1X (1.14) o DNB (1.21)');
+
+    const h2h = VIVO.calcularH2HDesdeFormas(
+        { partidosTemporada: [{ id: 'H1', fechaMs: 1000, localId: '1', visitaId: '2', localNombre: 'Arsenal', visitaNombre: 'Chelsea', gL: 2, gV: 1 }] },
+        { partidosTemporada: [] },
+        '1', '2', 'Arsenal', 'Chelsea'
+    );
+    assert.equal(h2h.total, 1);
+    assert.equal(h2h.victoriasL, 1);
+    assert.match(h2h.resumen, /Arsenal 2-1 Chelsea/);
 });
 
 

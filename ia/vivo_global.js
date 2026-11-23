@@ -484,10 +484,10 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
 
     const eventos = await obtenerAgendaEquipoESPN(teamId);
     const ahora = Date.now();
-    const finalizados = eventos
+    const todosFinalizados = eventos
         .filter(e => e.esFinal && e.fecha instanceof Date && !Number.isNaN(e.fecha.getTime()) && e.fecha.getTime() <= ahora)
-        .sort((a, b) => a.fecha.getTime() - b.fecha.getTime())
-        .slice(-limite);
+        .sort((a, b) => a.fecha.getTime() - b.fecha.getTime());
+    const finalizados = todosFinalizados.slice(-limite);
 
     if (!finalizados.length) {
         const vacio = { pj: 0, gfMedio: null, gcMedio: null, victorias: 0, empates: 0, derrotas: 0 };
@@ -497,10 +497,11 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
 
     let sumaW = 0, sumaGf = 0, sumaGc = 0;
     let victorias = 0, empates = 0, derrotas = 0;
+    let cntBtts = 0, cntOver15 = 0, cntOver25 = 0, cntAnote = 0, cntArcoCero = 0;
     const halflifeMs = 60 * 86400000;
 
     for (const ev of finalizados) {
-        const esLocal = ev.local.id === String(teamId);
+        const esLocal = String(ev.local.id) === String(teamId);
         const gf = esLocal ? ev.local.goles : ev.visitante.goles;
         const gc = esLocal ? ev.visitante.goles : ev.local.goles;
         const gfWins = gf > 4 ? 4 + (gf - 4) * 0.35 : gf;
@@ -513,15 +514,79 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
         if (gf > gc) victorias++;
         else if (gf === gc) empates++;
         else derrotas++;
+        if (gf > 0 && gc > 0) cntBtts++;
+        if ((gf + gc) >= 2) cntOver15++;
+        if ((gf + gc) >= 3) cntOver25++;
+        if (gf > 0) cntAnote++;
+        if (gc === 0) cntArcoCero++;
     }
 
+    let ptsTemp = 0, gfTemp = 0, gcTemp = 0;
+    const juegosCasa = [];
+    const juegosFuera = [];
+    const partidosTemporada = [];
+    for (const ev of todosFinalizados) {
+        const esLocal = String(ev.local.id) === String(teamId);
+        const gf = esLocal ? ev.local.goles : ev.visitante.goles;
+        const gc = esLocal ? ev.visitante.goles : ev.local.goles;
+        ptsTemp += gf > gc ? 3 : (gf === gc ? 1 : 0);
+        gfTemp += gf;
+        gcTemp += gc;
+        if (esLocal) juegosCasa.push({ gf, gc });
+        else juegosFuera.push({ gf, gc });
+        partidosTemporada.push({
+            id: String(ev.id),
+            fechaMs: ev.fecha.getTime(),
+            localId: String(ev.local.id || ''),
+            visitaId: String(ev.visitante.id || ''),
+            localNombre: ev.local.nombre || '',
+            visitaNombre: ev.visitante.nombre || '',
+            gL: ev.local.goles,
+            gV: ev.visitante.goles
+        });
+    }
+
+    const calcSplit = (arr) => {
+        const rec = arr.slice(-8);
+        if (!rec.length) return { pj: 0, gf: null, gc: null };
+        let sGf = 0, sGc = 0;
+        for (const m of rec) {
+            sGf += m.gf > 4 ? 4 + (m.gf - 4) * 0.35 : m.gf;
+            sGc += m.gc > 4 ? 4 + (m.gc - 4) * 0.35 : m.gc;
+        }
+        return {
+            pj: rec.length,
+            gf: +(sGf / rec.length).toFixed(2),
+            gc: +(sGc / rec.length).toFixed(2)
+        };
+    };
+    const splitCasa = calcSplit(juegosCasa);
+    const splitFuera = calcSplit(juegosFuera);
+    const nFin = finalizados.length;
+    const nTemp = Math.max(1, todosFinalizados.length);
+
     const res = {
-        pj: finalizados.length,
+        pj: nFin,
         gfMedio: +(sumaGf / Math.max(sumaW, 1e-6)).toFixed(2),
         gcMedio: +(sumaGc / Math.max(sumaW, 1e-6)).toFixed(2),
         victorias,
         empates,
         derrotas,
+        pjCasa: splitCasa.pj,
+        gfCasa: splitCasa.gf,
+        gcCasa: splitCasa.gc,
+        pjFuera: splitFuera.pj,
+        gfFuera: splitFuera.gf,
+        gcFuera: splitFuera.gc,
+        tasaBtts: +(cntBtts / nFin).toFixed(2),
+        tasaOver15: +(cntOver15 / nFin).toFixed(2),
+        tasaOver25: +(cntOver25 / nFin).toFixed(2),
+        tasaAnote: +(cntAnote / nFin).toFixed(2),
+        tasaArcoCero: +(cntArcoCero / nFin).toFixed(2),
+        pjTemporada: todosFinalizados.length,
+        ppgTemporada: +(ptsTemp / nTemp).toFixed(2),
+        dgMedioTemporada: +((gfTemp - gcTemp) / nTemp).toFixed(2),
+        partidosTemporada: partidosTemporada.slice(-30),
         diasDescanso: (() => {
             const ult = finalizados[finalizados.length - 1];
             if (!ult?.fecha) return null;
@@ -532,6 +597,54 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
     res.fatigado = Boolean((res.diasDescanso !== null && res.diasDescanso <= 3.3) || res.partidos14d >= 4);
     cacheForma.set(teamId, { ts: Date.now(), data: res });
     return res;
+}
+
+function calcularH2HDesdeFormas(formaL, formaV, idL = null, idV = null, nombreL = '', nombreV = '') {
+    const listaA = Array.isArray(formaL?.partidosTemporada) ? formaL.partidosTemporada : [];
+    const listaB = Array.isArray(formaV?.partidosTemporada) ? formaV.partidosTemporada : [];
+    const mapa = new Map();
+    for (const p of [...listaA, ...listaB]) {
+        if (p && p.id) mapa.set(String(p.id), p);
+    }
+    if (!mapa.size) return { total: 0, victoriasL: 0, empates: 0, victoriasV: 0, gfL: 0, gfV: 0, resumen: null };
+
+    const esL = (id, nom) => (idL && id && String(id) === String(idL)) || (nombreL && nom && coincideNombre(nombreL, nom));
+    const esV = (id, nom) => (idV && id && String(id) === String(idV)) || (nombreV && nom && coincideNombre(nombreV, nom));
+
+    const cruces = [];
+    for (const p of mapa.values()) {
+        const lEsL = esL(p.localId, p.localNombre);
+        const vEsV = esV(p.visitaId, p.visitaNombre);
+        const lEsV = esV(p.localId, p.localNombre);
+        const vEsL = esL(p.visitaId, p.visitaNombre);
+        if ((lEsL && vEsV) || (lEsV && vEsL)) {
+            const golesL = lEsL ? p.gL : p.gV;
+            const golesV = lEsL ? p.gV : p.gL;
+            cruces.push({ fechaMs: p.fechaMs || 0, golesL, golesV, marcadorTexto: `${p.localNombre} ${p.gL}-${p.gV} ${p.visitaNombre}` });
+        }
+    }
+    if (!cruces.length) return { total: 0, victoriasL: 0, empates: 0, victoriasV: 0, gfL: 0, gfV: 0, resumen: null };
+
+    cruces.sort((a, b) => a.fechaMs - b.fechaMs);
+    let victoriasL = 0, empates = 0, victoriasV = 0, gfL = 0, gfV = 0;
+    for (const c of cruces) {
+        gfL += c.golesL;
+        gfV += c.golesV;
+        if (c.golesL > c.golesV) victoriasL++;
+        else if (c.golesL === c.golesV) empates++;
+        else victoriasV++;
+    }
+    const ult = cruces[cruces.length - 1];
+    return {
+        total: cruces.length,
+        victoriasL,
+        empates,
+        victoriasV,
+        gfL,
+        gfV,
+        ultimoMarcador: ult.marcadorTexto,
+        resumen: `H2H temporada (${cruces.length}): ${victoriasL}G-${empates}E-${victoriasV}P (último: ${ult.marcadorTexto})`
+    };
 }
 
 /**
@@ -1197,12 +1310,19 @@ function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = nul
         }
     }
 
-    // Shrinkage + Winsorizing sobre forma reciente (descuenta goleadas atípicas en muestras >= 4 PJ)
-    const ajusteForma = (f) => {
+    // Shrinkage + Winsorizing sobre forma reciente + Split específico Local (Casa) vs Visitante (Fuera)
+    const ajusteForma = (f, esLocal = true) => {
         if (!f || !f.pj) return { att: 0, def: 0, peso: 0 };
         const w = f.pj / (f.pj + 8);
-        const gfRaw = Number(f.gfMedio) || mediaBaseGol;
-        const gcRaw = Number(f.gcMedio) || mediaBaseGol;
+        let gfRaw = Number(f.gfMedio) || mediaBaseGol;
+        let gcRaw = Number(f.gcMedio) || mediaBaseGol;
+        if (esLocal && (f.pjCasa || 0) >= 3 && Number.isFinite(f.gfCasa) && Number.isFinite(f.gcCasa)) {
+            gfRaw = 0.65 * gfRaw + 0.35 * Number(f.gfCasa);
+            gcRaw = 0.65 * gcRaw + 0.35 * Number(f.gcCasa);
+        } else if (!esLocal && (f.pjFuera || 0) >= 3 && Number.isFinite(f.gfFuera) && Number.isFinite(f.gcFuera)) {
+            gfRaw = 0.65 * gfRaw + 0.35 * Number(f.gfFuera);
+            gcRaw = 0.65 * gcRaw + 0.35 * Number(f.gcFuera);
+        }
         const gfEf = (f.pj >= 4 && gfRaw > 2.6) ? 2.6 + (gfRaw - 2.6) * 0.45 : gfRaw;
         const gcEf = (f.pj >= 4 && gcRaw > 2.6) ? 2.6 + (gcRaw - 2.6) * 0.45 : gcRaw;
         const att = w * Math.log(Math.max(gfEf, 0.35) / mediaBaseGol);
@@ -1210,8 +1330,8 @@ function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = nul
         return { att: U.clamp(att, -0.45, 0.45), def: U.clamp(def, -0.45, 0.45), peso: w };
     };
 
-    const fL = ajusteForma(formaL);
-    const fV = ajusteForma(formaV);
+    const fL = ajusteForma(formaL, true);
+    const fV = ajusteForma(formaV, false);
 
     if (usaMLE) {
         attL = 0.70 * attL + 0.30 * fL.att;
@@ -1225,7 +1345,7 @@ function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = nul
         defV = fV.def;
     }
 
-    // Ajuste por Fuerza de Tabla / Rival (Strength of Schedule cuando hay clasificación disponible)
+    // Ajuste por Fuerza de Tabla / Rival (Strength of Schedule cuando hay clasificación o PPG de temporada completa)
     const rankL = Number(tabla?.local?.rank);
     const rankV = Number(tabla?.visita?.rank);
     if (Number.isFinite(rankL) && Number.isFinite(rankV) && rankL > 0 && rankV > 0) {
@@ -1234,6 +1354,25 @@ function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = nul
         defL += 0.45 * deltaTabla;
         attV -= 0.55 * deltaTabla;
         defV -= 0.45 * deltaTabla;
+    } else if ((formaL?.pjTemporada || 0) >= 5 && (formaV?.pjTemporada || 0) >= 5 && Number.isFinite(formaL?.ppgTemporada) && Number.isFinite(formaV?.ppgTemporada)) {
+        const deltaTemp = U.clamp(
+            (formaL.ppgTemporada - formaV.ppgTemporada) / 14 +
+            ((formaL.dgMedioTemporada || 0) - (formaV.dgMedioTemporada || 0)) / 24,
+            -0.12, 0.12
+        );
+        attL += 0.55 * deltaTemp;
+        defL += 0.45 * deltaTemp;
+        attV -= 0.55 * deltaTemp;
+        defV -= 0.45 * deltaTemp;
+    }
+
+    const h2h = calcularH2HDesdeFormas(formaL, formaV, null, null, local, visita);
+    if (h2h.total >= 1 && h2h.victoriasL !== h2h.victoriasV) {
+        const deltaH2H = U.clamp(((h2h.victoriasL - h2h.victoriasV) / (h2h.total + 2)) * 0.08, -0.05, 0.05);
+        attL += 0.5 * deltaH2H;
+        defL += 0.5 * deltaH2H;
+        attV -= 0.5 * deltaH2H;
+        defV -= 0.5 * deltaH2H;
     }
 
     let lambdaBaseL = U.clamp(Math.exp(mu + home + attL - defV), usaMLE ? 0.38 : 0.55, usaMLE ? 3.4 : 2.55);
@@ -2079,8 +2218,19 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const esAmistoso2T = Boolean(info.eliminatoria?.esAmistoso && min >= 45);
     const deltaCalidad = (calidadDatos === 'MEDIA' ? 0.03 : 0) + (esAmistoso2T ? 0.04 : 0);
 
-    const umbralGanadorL = ((gL <= gV || min < 55) ? 0.74 : 0.76) + deltaCalidad;
-    const umbralGanadorV = ((gV <= gL || min < 55) ? 0.74 : 0.76) + deltaCalidad;
+    const dominaFuerte00L = gL === gV && min >= 20 && min <= 68 &&
+        estado.sotL >= 4 && estado.sotL >= estado.sotV + 3 &&
+        estado.shotsL >= estado.shotsV + 4 &&
+        (estado.corL >= estado.corV + 2 || (estado.xgVivoL || 0) >= (estado.xgVivoV || 0) + 0.55) &&
+        Boolean(cLive?.H >= 1.35 || info.cuotas?.H >= 1.35);
+    const dominaFuerte00V = gL === gV && min >= 20 && min <= 68 &&
+        estado.sotV >= 4 && estado.sotV >= estado.sotL + 3 &&
+        estado.shotsV >= estado.shotsL + 4 &&
+        (estado.corV >= estado.corL + 2 || (estado.xgVivoV || 0) >= (estado.xgVivoL || 0) + 0.55) &&
+        Boolean(cLive?.A >= 1.35 || info.cuotas?.A >= 1.35);
+
+    const umbralGanadorL = (dominaFuerte00L ? 0.55 : ((gL <= gV || min < 55) ? 0.74 : 0.76)) + deltaCalidad;
+    const umbralGanadorV = (dominaFuerte00V ? 0.55 : ((gV <= gL || min < 55) ? 0.74 : 0.76)) + deltaCalidad;
     const acorraladoDefendiendoL = min >= 45 && estado.clrL >= 16 && (
         (gL - gV === 1 && (estado.shotsL <= estado.shotsV + 2 || estado.clrL >= estado.clrV * 2)) ||
         (gL === gV && estado.clrL >= 20 && estado.clrL >= estado.clrV * 1.8 && estado.posV >= 51)
@@ -2262,8 +2412,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const dominioTardioSuficienteL = min < 58 || gL !== gV || estado.shotsL >= estado.shotsV - 1 || estado.sotL >= estado.sotV + 3;
     const dominioTardioSuficienteV = min < 58 || gL !== gV || estado.shotsV >= estado.shotsL - 1 || estado.sotV >= estado.sotL + 3;
 
-    // Evitar doble oportunidad / DNB triviales sobre súper-favoritos (p.L >= 0.65 ya se evalúa como Ganador Directo, nunca como 1X/DNB de cuota ~1.02)
-    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && !acorraladoDefendiendoL && !estado.muroDefensivoContraL && gL <= gV && min >= 25 && dominaL && dominioTardioSuficienteL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.dnbL >= minDnbParaDoble && p.L < 0.65 && diferenciaGoles <= 1) {
+    // Evitar doble oportunidad / DNB triviales sobre favoritos (p.L >= 0.55 o 1T >= 0.50 nunca deben refugiarse en 1X de cuota ~1.04-1.18)
+    if (min <= 82 && !falsoDominioL && !vetadoL && !freezeL && !acorraladoDefendiendoL && !estado.muroDefensivoContraL && gL <= gV && min >= 25 && dominaL && dominioTardioSuficienteL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.dnbL >= minDnbParaDoble && p.L < 0.56 && (min >= 45 || p.L < 0.50) && diferenciaGoles <= 1) {
         candidatos.push({
             clave: '1X',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -2273,7 +2423,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && !acorraladoDefendiendoV && !estado.muroDefensivoContraV && gV <= gL && min >= 25 && dominaV && dominioTardioSuficienteV && estado.sotV >= 3 && p.X2 >= umbralDoble && p.dnbV >= minDnbParaDoble && p.V < 0.65 && diferenciaGoles <= 1) {
+    if (min <= 82 && !falsoDominioV && !vetadoV && !freezeV && !acorraladoDefendiendoV && !estado.muroDefensivoContraV && gV <= gL && min >= 25 && dominaV && dominioTardioSuficienteV && estado.sotV >= 3 && p.X2 >= umbralDoble && p.dnbV >= minDnbParaDoble && p.V < 0.56 && (min >= 45 || p.V < 0.50) && diferenciaGoles <= 1) {
         candidatos.push({
             clave: 'X2',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -2430,12 +2580,23 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         if (ag && ag.n > 0) {
             cand.autoGating = { tasaBayes: ag.tasaBayes, n: ag.n, bonoScore: ag.bonoScore };
         }
-        cand.score = +(probBruta + U.clamp(0.16 * lift, -0.03, 0.04) + (ag?.bonoScore || 0)).toFixed(4);
+        let ajusteValorLive = 0;
+        if (cand.cuotaEsLive && Number.isFinite(cand.cuotaMercado) && cand.cuotaMercado > 1.01) {
+            cand.ev = +(probBruta * cand.cuotaMercado - 1).toFixed(4);
+            if (cand.cuotaMercado < 1.33) {
+                cand.cuotaBasura = true;
+                ajusteValorLive = -0.22;
+            } else {
+                ajusteValorLive = U.clamp(0.22 * cand.ev, -0.04, 0.09);
+            }
+        }
+        cand.score = +(probBruta + U.clamp(0.16 * lift, -0.03, 0.04) + (ag?.bonoScore || 0) + ajusteValorLive).toFixed(4);
         candidatosFiltrados.push(cand);
     }
 
+    const sinCuotaBasura = candidatosFiltrados.filter(c => !c.cuotaBasura);
     candidatos.length = 0;
-    candidatos.push(...candidatosFiltrados);
+    candidatos.push(...(sinCuotaBasura.length ? sinCuotaBasura : candidatosFiltrados));
     candidatos.sort((a, b) => b.score - a.score);
 
     if (!candidatos.length) {
@@ -3060,41 +3221,73 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
         ? (() => { try { return ODDS.derivarDe1X2(c); } catch { return null; } })()
         : null;
 
+    const pBaseMercadoPrevia = (clave) => {
+        const k = String(clave || '');
+        if (k === 'L') return 0.44;
+        if (k === 'V') return 0.40;
+        if (k === 'OVER_2.5') return 0.49;
+        if (k === 'UNDER_2.5') return 0.51;
+        if (k === 'BTTS_SI' || k === 'BTTS_NO') return 0.50;
+        if (k === 'HT_L' || k === 'HT_V') return 0.41;
+        if (k === 'HT_E') return 0.42;
+        if (k === 'DNB_L' || k === 'DNB_V') return 0.57;
+        if (k === '1X' || k === 'X2') return 0.66;
+        if (k === 'OVER_1.5') return 0.68;
+        if (k === 'HT_OVER_0.5') return 0.66;
+        return 0.55;
+    };
+
     const candidatos = [];
-    const addCand = (cand, prob, cuotaDirecta = null) => {
+    const addCand = (cand, prob, cuotaDirecta = null, bonusUtilidad = 0) => {
         if (!Number.isFinite(prob) || prob <= 0) return;
         const cNum = Number(cuotaDirecta);
         const tieneCuota = Number.isFinite(cNum) && cNum > 1.01;
+        // Piso duro anti-cuota basura: jamás recomendar en pre-partido una jugada que paga menos de 1.35
+        if (tieneCuota && cNum < 1.35) return;
+        const pBase = pBaseMercadoPrevia(cand.clave);
+        const lift = +(prob - pBase).toFixed(4);
+        let ajusteValor = Number(bonusUtilidad) || 0;
+        let ev = null;
+        if (tieneCuota) {
+            ev = +(prob * cNum - 1).toFixed(4);
+            ajusteValor += U.clamp(0.32 * ev, -0.05, 0.12);
+        } else if (prob > 0.78) {
+            ajusteValor -= 0.45 * (prob - 0.76);
+        }
+        // Score por ventaja real sobre tasa base del mercado (evita que Over 1.5 o 1X ganen solo por tener mayor prob base)
+        const scoreUtilidad = 0.60 + 1.15 * lift + ajusteValor;
         candidatos.push({
             ...cand,
             prob: +prob.toFixed(4),
             probRef: +prob.toFixed(4),
+            liftPrevia: lift,
             cuotaMercado: tieneCuota ? +cNum.toFixed(2) : null,
             cuotaEsLive: false,
-            score: +prob.toFixed(4)
+            ev,
+            score: +scoreUtilidad.toFixed(4)
         });
     };
 
-    // 1. Ganador directo 1X2 (sin vetar por cuota baja)
-    if (p.L >= 0.60) {
+    // 1. Ganador directo 1X2 (cuando el favorito tiene ventaja real y su cuota es operable >= 1.35)
+    if (p.L >= 0.56) {
         addCand({
             clave: 'L', tipo: '1X2',
             mercado: `${local} (Ganador Directo 1X2)`,
             jugadaLimpia: `Gana ${local}`,
             explicacion: `Ganas si ${local} gana el partido al final de los 90 minutos.`
-        }, p.L, c?.H);
+        }, p.L, c?.H, 0.03);
     }
-    if (p.V >= 0.60) {
+    if (p.V >= 0.56) {
         addCand({
             clave: 'V', tipo: '1X2',
             mercado: `${visita} (Ganador Directo 1X2)`,
             jugadaLimpia: `Gana ${visita}`,
             explicacion: `Ganas si ${visita} gana el partido al final de los 90 minutos.`
-        }, p.V, c?.A);
+        }, p.V, c?.A, 0.03);
     }
 
-    // 2. Doble Oportunidad y Sin Empate (DNB) (sin vetar por cuota baja)
-    if (p['1X'] >= 0.78) {
+    // 2. Doble Oportunidad y Sin Empate (DNB): PROHIBIDO en favoritos claros (p.L >= 0.53 o p.V >= 0.53) donde paga 1.02-1.22
+    if (p['1X'] >= 0.75 && p.L < 0.53) {
         addCand({
             clave: '1X', tipo: 'DOBLE_OPORTUNIDAD',
             mercado: `${local} o Empate (Doble Oportunidad 1X)`,
@@ -3102,7 +3295,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         }, p['1X'], der?.m1X);
     }
-    if (p.X2 >= 0.78) {
+    if (p.X2 >= 0.75 && p.V < 0.53) {
         addCand({
             clave: 'X2', tipo: 'DOBLE_OPORTUNIDAD',
             mercado: `${visita} o Empate (Doble Oportunidad X2)`,
@@ -3110,21 +3303,21 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             explicacion: `Ganas si ${visita} gana o si el partido termina empatado.`
         }, p.X2, der?.mX2);
     }
-    if (p.dnbL >= 0.70) {
+    if (p.dnbL >= 0.68 && p.L < 0.58) {
         addCand({
             clave: 'DNB_L', tipo: 'DNB',
             mercado: `${local} (Apuesta Sin Empate - DNB)`,
             jugadaLimpia: `${local} — Apuesta Sin Empate (DNB)`,
             explicacion: `Ganas si gana ${local}; si empatan te devuelven el importe.`
-        }, p.dnbL, der?.dnbL);
+        }, p.dnbL, der?.dnbL, 0.01);
     }
-    if (p.dnbV >= 0.70) {
+    if (p.dnbV >= 0.68 && p.V < 0.58) {
         addCand({
             clave: 'DNB_V', tipo: 'DNB',
             mercado: `${visita} (Apuesta Sin Empate - DNB)`,
             jugadaLimpia: `${visita} — Apuesta Sin Empate (DNB)`,
             explicacion: `Ganas si gana ${visita}; si empatan te devuelven el importe.`
-        }, p.dnbV, der?.dnbV);
+        }, p.dnbV, der?.dnbV, 0.01);
     }
 
     // 3. Ambos Equipos Anotan (BTTS Sí / No)
@@ -3134,20 +3327,20 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             mercado: 'Ambos Equipos Anotan (Sí)',
             jugadaLimpia: 'Ambos Equipos Anotan (Sí)',
             explicacion: 'Aciertas si ambos equipos anotan al menos 1 gol en el partido.'
-        }, p.btts, null);
+        }, p.btts, null, 0.02);
     } else if (Number.isFinite(p.btts) && (1 - p.btts) >= 0.64 && Math.min(lamL, lamV) <= 0.78) {
         addCand({
             clave: 'BTTS_NO', tipo: 'BTTS',
             mercado: 'Ambos Equipos Anotan (No)',
             jugadaLimpia: 'Ambos Equipos Anotan (No)',
             explicacion: 'Aciertas si al menos uno de los dos equipos termina con 0 goles.'
-        }, 1 - p.btts, null);
+        }, 1 - p.btts, null, 0.01);
     }
 
-    // 4. Totales Over / Under (puramente por probabilidad, sin vetar líneas de alta probabilidad por cuota baja)
+    // 4. Totales Over / Under: cuando Over 2.5 ya es probable (>=0.58), no degradar a Over 1.5 de cuota ~1.18
     const cOver25 = (c?.Over25 > 1.01) ? c.Over25 : (Number.isFinite(c?.lineaTotales) && Math.abs(c.lineaTotales - 2.5) < 0.05 ? c.Over : null);
     const cUnder25 = (c?.Under25 > 1.01) ? c.Under25 : (Number.isFinite(c?.lineaTotales) && Math.abs(c.lineaTotales - 2.5) < 0.05 ? c.Under : null);
-    if (p.over15 >= 0.76) {
+    if (p.over15 >= 0.74 && (p.over25 || 0) < 0.58) {
         addCand({
             clave: 'OVER_1.5', tipo: 'TOTALES',
             mercado: 'Más de 1.5 Goles',
@@ -3155,13 +3348,13 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             explicacion: 'Aciertas si entre ambos equipos suman 2 o más goles en el partido.'
         }, p.over15, null);
     }
-    if (p.over25 >= 0.60) {
+    if (p.over25 >= 0.58) {
         addCand({
             clave: 'OVER_2.5', tipo: 'TOTALES',
             mercado: 'Más de 2.5 Goles',
             jugadaLimpia: 'Más de 2.5 Goles',
             explicacion: 'Aciertas si entre ambos equipos suman 3 o más goles en el partido.'
-        }, p.over25, cOver25);
+        }, p.over25, cOver25, 0.03);
     }
     if (p.under25 >= 0.62) {
         addCand({
@@ -3169,12 +3362,12 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             mercado: 'Menos de 2.5 Goles',
             jugadaLimpia: 'Menos de 2.5 Goles',
             explicacion: 'Aciertas si el partido termina con 2 goles o menos en total.'
-        }, p.under25, cUnder25);
+        }, p.under25, cUnder25, 0.02);
     }
 
-    // 5. 1er Tiempo (1T): Over 0.5 1T, Ganador 1T o Empate 1T
+    // 5. 1er Tiempo (1T): Over 0.5 1T, Ganador 1T (clave cuando el favorito 1X2 paga <1.35) o Empate 1T
     if (h) {
-        if (h.pGolAntesDescanso >= 0.74) {
+        if (h.pGolAntesDescanso >= 0.73 && (p.over25 || 0) < 0.62) {
             addCand({
                 clave: 'HT_OVER_0.5', tipo: 'PRIMER_TIEMPO',
                 mercado: 'Más de 0.5 Goles (1er Tiempo)',
@@ -3182,21 +3375,21 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
                 explicacion: 'Aciertas si cae al menos 1 gol antes del descanso.'
             }, h.pGolAntesDescanso, null);
         }
-        if (h.pL >= 0.58) {
+        if (h.pL >= 0.52 && p.L >= 0.62) {
             addCand({
                 clave: 'HT_L', tipo: 'PRIMER_TIEMPO',
                 mercado: `${local} — Ganador 1er Tiempo (1T)`,
                 jugadaLimpia: `Gana ${local} el 1er Tiempo (1T)`,
                 explicacion: `Aciertas si ${local} se va ganando al término de la primera mitad.`
-            }, h.pL, null);
+            }, Math.max(h.pL, 0.60), null, 0.03);
         }
-        if (h.pV >= 0.58) {
+        if (h.pV >= 0.52 && p.V >= 0.62) {
             addCand({
                 clave: 'HT_V', tipo: 'PRIMER_TIEMPO',
                 mercado: `${visita} — Ganador 1er Tiempo (1T)`,
                 jugadaLimpia: `Gana ${visita} el 1er Tiempo (1T)`,
                 explicacion: `Aciertas si ${visita} se va ganando al término de la primera mitad.`
-            }, h.pV, null);
+            }, Math.max(h.pV, 0.60), null, 0.03);
         }
         if (h.pE >= 0.52 && (lamL + lamV) <= 2.25 && Math.abs(lamL - lamV) <= 0.35) {
             addCand({
@@ -3341,6 +3534,25 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
     });
     estado.lambdaBaseL = base.lambdaBaseL;
     estado.lambdaBaseV = base.lambdaBaseV;
+    info.h2h = calcularH2HDesdeFormas(formaL, formaV, info.local?.id, info.visitante?.id, info.local?.nombre, info.visitante?.nombre);
+
+    // Mezclar 75% distribución Poisson/Dixon-Coles con 25% frecuencia empírica real de los últimos partidos de ambos clubes
+    if (estado.probs && (formaL?.pj || 0) >= 5 && (formaV?.pj || 0) >= 5) {
+        if (Number.isFinite(formaL.tasaBtts) && Number.isFinite(formaV.tasaBtts) && Number.isFinite(estado.probs.btts)) {
+            const empBtts = 0.5 * (formaL.tasaBtts + formaV.tasaBtts);
+            estado.probs.btts = +(0.75 * estado.probs.btts + 0.25 * empBtts).toFixed(4);
+        }
+        if (Number.isFinite(formaL.tasaOver25) && Number.isFinite(formaV.tasaOver25) && Number.isFinite(estado.probs.over25)) {
+            const empO25 = 0.5 * (formaL.tasaOver25 + formaV.tasaOver25);
+            estado.probs.over25 = +(0.75 * estado.probs.over25 + 0.25 * empO25).toFixed(4);
+            estado.probs.under25 = +(1 - estado.probs.over25).toFixed(4);
+        }
+        if (Number.isFinite(formaL.tasaOver15) && Number.isFinite(formaV.tasaOver15) && Number.isFinite(estado.probs.over15)) {
+            const empO15 = 0.5 * (formaL.tasaOver15 + formaV.tasaOver15);
+            estado.probs.over15 = +(0.75 * estado.probs.over15 + 0.25 * empO15).toFixed(4);
+            estado.probs.under15 = +(1 - estado.probs.over15).toFixed(4);
+        }
+    }
 
     if (estado.ht) {
         const h = estado.ht;
@@ -3470,10 +3682,17 @@ function formatearAnalisisPrevia(analisis) {
 
     const basePartes = [];
     if ((formaL?.pj || 0) > 0 || (formaV?.pj || 0) > 0) {
-        basePartes.push(`${loc} (${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} GF/${formaL?.gcMedio ?? '-'} GC) vs ${vis} (${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} GF/${formaV?.gcMedio ?? '-'} GC)`);
+        const splitL = (formaL?.pjCasa >= 3 && Number.isFinite(formaL.gfCasa)) ? `, Casa ${formaL.gfCasa}/${formaL.gcCasa}` : '';
+        const splitV = (formaV?.pjFuera >= 3 && Number.isFinite(formaV.gfFuera)) ? `, Visita ${formaV.gfFuera}/${formaV.gcFuera}` : '';
+        basePartes.push(`${loc} (${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} GF/${formaL?.gcMedio ?? '-'} GC${splitL}) vs ${vis} (${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} GF/${formaV?.gcMedio ?? '-'} GC${splitV})`);
     }
     if (info.tabla?.local?.rank && info.tabla?.visita?.rank) {
         basePartes.push(`Tabla #${info.tabla.local.rank} vs #${info.tabla.visita.rank}`);
+    } else if ((formaL?.pjTemporada || 0) >= 6 && (formaV?.pjTemporada || 0) >= 6 && Number.isFinite(formaL?.ppgTemporada) && Number.isFinite(formaV?.ppgTemporada)) {
+        basePartes.push(`Temporada: ${loc} ${formaL.ppgTemporada} pts/PJ vs ${vis} ${formaV.ppgTemporada} pts/PJ`);
+    }
+    if (info.h2h?.resumen) {
+        basePartes.push(info.h2h.resumen);
     }
     if (basePartes.length) {
         msg += `<b>Base:</b> ${basePartes.join(' · ')}\n`;
@@ -4895,6 +5114,7 @@ module.exports = {
     obtenerPartidosGlobal,
     buscarPartidoEnVivoGlobal,
     obtenerFormaEquipoESPN,
+    calcularH2HDesdeFormas,
     extraerContextoVivoESPN,
     extraerContextoEliminatoriaESPN,
     resumirIncidenciasVivas,

@@ -50,7 +50,36 @@ async function ejecutarValidacionReal() {
     let oldTotal = 0, oldG = 0, oldP = 0;
     let newTotal = 0, newG = 0, newP = 0;
     let oosOldG = 0, oosOldP = 0, oosNewG = 0, oosNewP = 0;
+    let profitUnidadesTotal = 0, profitUnidadesOOS = 0;
+    let sumaCuotasTotal = 0, sumaCuotasOOS = 0;
     const porMercado = {};
+
+    const estimarCuotaConservadora = (clave, min, gL, gV, cuotaLiveReal = null) => {
+        const cNum = Number(cuotaLiveReal);
+        if (Number.isFinite(cNum) && cNum >= 1.35) return +cNum.toFixed(2);
+        const rem = Math.max(0.06, Math.min(1, (90 - (Number(min) || 0)) / 90));
+        const lamRel = 2.60 * rem;
+        const p1 = 1 - Math.exp(-lamRel);
+        const p2 = 1 - Math.exp(-lamRel) * (1 + lamRel);
+        const c = String(clave || '');
+        let pBase = 0.62;
+        if (c.startsWith('OVER_')) {
+            const lin = Number(c.slice(5));
+            const faltan = Math.max(1, Math.ceil(lin - (gL + gV)));
+            pBase = faltan === 1 ? p1 : p2;
+        } else if (c.startsWith('UNDER_')) {
+            const lin = Number(c.slice(6));
+            const maxAdic = Math.floor(lin - (gL + gV));
+            pBase = maxAdic <= 0 ? (1 - p1) : (1 - p2);
+        } else if (c === '1X' || c === 'X2') {
+            pBase = 0.64 + 0.14 * (1 - rem);
+        } else if (c.startsWith('DNB_')) {
+            pBase = 0.56;
+        } else if (c === 'L' || c === 'V') {
+            pBase = 0.45 * rem + 0.18;
+        }
+        return +Math.max(1.36, Math.min(2.65, 0.92 / Math.max(pBase, 0.32))).toFixed(2);
+    };
 
     pids.forEach((pid, idxPid) => {
         const snaps = porPartido.get(pid);
@@ -136,7 +165,8 @@ async function ejecutarValidacionReal() {
                     proximoGolScorer: s.primer_gol_resto === 'local' || s.primer_gol_resto === 'visitante' ? s.primer_gol_resto : null
                 });
                 if (ev === 'GANADA' || ev === 'PERDIDA') {
-                    emitida = { ev, tipo: sel.jugada.tipo, clave: sel.jugada.clave };
+                    const cuotaRef = estimarCuotaConservadora(sel.jugada.clave, min, gL, gV, sel.jugada.cuotaMercado);
+                    emitida = { ev, tipo: sel.jugada.tipo, clave: sel.jugada.clave, cuotaRef };
                     break;
                 }
             }
@@ -144,7 +174,15 @@ async function ejecutarValidacionReal() {
 
         if (emitida) {
             newTotal++;
-            porMercado[emitida.tipo] = porMercado[emitida.tipo] || { g: 0, p: 0 };
+            const deltaU = emitida.ev === 'GANADA' ? (emitida.cuotaRef - 1) : -1;
+            profitUnidadesTotal += deltaU;
+            sumaCuotasTotal += emitida.cuotaRef;
+            if (esOOS) {
+                profitUnidadesOOS += deltaU;
+                sumaCuotasOOS += emitida.cuotaRef;
+            }
+            porMercado[emitida.tipo] = porMercado[emitida.tipo] || { g: 0, p: 0, profitU: 0 };
+            porMercado[emitida.tipo].profitU = +(porMercado[emitida.tipo].profitU + deltaU).toFixed(2);
             if (emitida.ev === 'GANADA') {
                 newG++; if (esOOS) oosNewG++;
                 porMercado[emitida.tipo].g++;
@@ -156,17 +194,34 @@ async function ejecutarValidacionReal() {
     });
 
     const prevResumen = PREV.resumenPreviaAuditoria(8, db);
+    const oosNewTotal = oosNewG + oosNewP;
     const resultado = {
         snapshotsRealesCerrados: snapsRows.length,
         partidosRealesUnicos: pids.length,
         totalHistoricoReal: {
             anterior: { jugadas: oldTotal, aciertos: oldG, fallos: oldP, pct: +(100 * oldG / Math.max(oldTotal, 1)).toFixed(1) },
-            actual: { jugadas: newTotal, aciertos: newG, fallos: newP, pct: +(100 * newG / Math.max(newTotal, 1)).toFixed(1) }
+            actual: {
+                jugadas: newTotal,
+                aciertos: newG,
+                fallos: newP,
+                pct: +(100 * newG / Math.max(newTotal, 1)).toFixed(1),
+                cuotaMedia: +(sumaCuotasTotal / Math.max(newTotal, 1)).toFixed(2),
+                profitUnidades: +profitUnidadesTotal.toFixed(2),
+                roiPct: +(100 * profitUnidadesTotal / Math.max(newTotal, 1)).toFixed(1)
+            }
         },
         outOfSample30PctReciente: {
             partidosEvaluados: pids.length - corte70,
             anterior: { jugadas: oosOldG + oosOldP, aciertos: oosOldG, fallos: oosOldP, pct: +(100 * oosOldG / Math.max(oosOldG + oosOldP, 1)).toFixed(1) },
-            actual: { jugadas: oosNewG + oosNewP, aciertos: oosNewG, fallos: oosNewP, pct: +(100 * oosNewG / Math.max(oosNewG + oosNewP, 1)).toFixed(1) }
+            actual: {
+                jugadas: oosNewTotal,
+                aciertos: oosNewG,
+                fallos: oosNewP,
+                pct: +(100 * oosNewG / Math.max(oosNewTotal, 1)).toFixed(1),
+                cuotaMedia: +(sumaCuotasOOS / Math.max(oosNewTotal, 1)).toFixed(2),
+                profitUnidades: +profitUnidadesOOS.toFixed(2),
+                roiPct: +(100 * profitUnidadesOOS / Math.max(oosNewTotal, 1)).toFixed(1)
+            }
         },
         porMercadoEnVivo: Object.fromEntries(
             Object.entries(porMercado).map(([k, v]) => [k, { ...v, pct: +(100 * v.g / Math.max(v.g + v.p, 1)).toFixed(1) }])
