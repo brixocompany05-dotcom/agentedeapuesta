@@ -514,10 +514,40 @@ async function cicloCentinela() {
             registrarLog(`⚠️ Error evaluando alertas Oro: ${errAl.message}`);
         }
 
-        // 1B) predicciones_previa registra exclusivamente los pronósticos oficiales emitidos en /hoy o consultas previas del usuario
+        // 1B) predicciones_previa + aviso automático 45 min antes del pitazo si surge rotación, estrella en banca o tormenta ($0 API-Football)
         try {
             const PREV_AP = require('./ia/previa_aprendizaje');
             PREV_AP.asegurarTablaPrevia(db);
+            const confTgPrev = obtenerConfigTelegram();
+            const stAlPrev = obtenerEstadoAlertasOro();
+            if (!process.env.NODE_TEST_CONTEXT && confTgPrev.activo && confTgPrev.chatId && stAlPrev.activas) {
+                const proximos = PREV_AP.obtenerPendientesPreviaProximos(25, 70, db)
+                    .filter(p => !partidosPreviaAlertados.has(String(p.partido_id)))
+                    .slice(0, 4);
+                const CLIMA = require('./ia/vivo/clima_estadio');
+                const PXG = require('./ia/vivo/plantilla_xg');
+                for (const pend of proximos) {
+                    const pid = String(pend.partido_id);
+                    const resumen = await VIVO.obtenerResumenEnVivoESPN(pid, { usarTheOdds: false }).catch(() => null);
+                    const [clima, plL, plV] = await Promise.all([
+                        resumen?.sede?.ciudad
+                            ? CLIMA.obtenerClimaEstadio({ ciudad: resumen.sede.ciudad, pais: resumen.sede.pais || '', fecha: pend.fecha }).catch(() => null)
+                            : Promise.resolve(null),
+                        (pend.liga_id && resumen?.local?.id)
+                            ? PXG.obtenerPlantillaXGESPN(pend.liga_id, resumen.local.id).catch(() => null)
+                            : Promise.resolve(null),
+                        (pend.liga_id && resumen?.visitante?.id)
+                            ? PXG.obtenerPlantillaXGESPN(pend.liga_id, resumen.visitante.id).catch(() => null)
+                            : Promise.resolve(null)
+                    ]);
+                    const ev = evaluarAlertaPreviaTicket({ pendiente: pend, resumen, clima, plantillaL: plL, plantillaV: plV });
+                    if (ev.alertar && ev.texto) {
+                        await enviarMensajeTelegram(confTgPrev, confTgPrev.chatId, ev.texto);
+                        partidosPreviaAlertados.add(pid);
+                        registrarLog(`⚠️ [AVISO TICKET /HOY] ${pend.local} vs ${pend.visitante}: ${ev.motivos.join(' | ')}`);
+                    }
+                }
+            }
         } catch (e) {}
 
         // 2) Verificar partidos finalizados (en scoreboard actual + pendientes en BD / observaciones_vivo / predicciones_previa)
@@ -1005,12 +1035,85 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
     }
 }
 
+const partidosPreviaAlertados = new Set();
+
+/**
+ * Evalúa 30-65 min antes del pitazo si una pata guardada de `/hoy` tiene
+ * riesgo nuevo confirmado (rotación fuerte >=5 cambios, estrella/arquero fuera
+ * del XI confirmado o clima severo en el estadio). Costo $0 (sin API-Football).
+ */
+function evaluarAlertaPreviaTicket({ pendiente, resumen = null, clima = null, plantillaL = null, plantillaV = null } = {}) {
+    if (!pendiente || !pendiente.clave_jugada) return { alertar: false, motivos: [], texto: null };
+    const cl = String(pendiente.clave_jugada || '').toUpperCase();
+    const loc = pendiente.local || 'Local';
+    const vis = pendiente.visitante || 'Visitante';
+    const apuestaALocal = ['L', '1X', 'DNB_L', 'GOL_L_0.5', 'HT_L'].includes(cl);
+    const apuestaAVisita = ['V', 'X2', 'DNB_V', 'GOL_V_0.5', 'HT_V'].includes(cl);
+    const esMercadoGoles = cl.startsWith('OVER_') || cl === 'BTTS_SI' || cl.startsWith('GOL_');
+    const esMercadoUnder = cl.startsWith('UNDER_') || cl === 'BTTS_NO';
+
+    const motivos = [];
+    const al = resumen?.alineaciones || null;
+    if (al?.disponible) {
+        if (apuestaALocal && al.rotacionFuerteL) {
+            motivos.push(`Rotación fuerte en ${loc} (${al.cambiosL} cambios en el XI confirmado)`);
+        }
+        if (apuestaAVisita && al.rotacionFuerteV) {
+            motivos.push(`Rotación fuerte en ${vis} (${al.cambiosV} cambios en el XI confirmado)`);
+        }
+
+        const PXG = require('./ia/vivo/plantilla_xg');
+        const revisarAusentesXI = (plantilla, nombresXI, equipoNom, respaldado) => {
+            if (!plantilla?.jugadores?.length || !Array.isArray(nombresXI) || nombresXI.length < 9) return;
+            const enXI = (nom) => nombresXI.some(t => PXG.coincideJugador(nom, t));
+            if (respaldado) {
+                const estrellasFuera = plantilla.jugadores
+                    .filter(j => j.esEstrella && !enXI(j.nombre))
+                    .map(j => j.nombre);
+                if (estrellasFuera.length) {
+                    motivos.push(`Estrella fuera del XI en ${equipoNom}: ${estrellasFuera.join(', ')}`);
+                }
+            }
+            if (respaldado || esMercadoUnder) {
+                const gkTit = plantilla.jugadores.find(j => j.esArqueroTitular);
+                if (gkTit && !enXI(gkTit.nombre)) {
+                    motivos.push(`Arquero titular fuera del XI en ${equipoNom}: ${gkTit.nombre}`);
+                }
+            }
+        };
+        revisarAusentesXI(plantillaL, al.nombresTitularesL, loc, apuestaALocal);
+        revisarAusentesXI(plantillaV, al.nombresTitularesV, vis, apuestaAVisita);
+    }
+
+    if (esMercadoGoles && clima?.penalizaOver) {
+        motivos.push(`Clima severo en estadio (${clima.resumen})`);
+    }
+
+    if (!motivos.length) return { alertar: false, motivos: [], texto: null };
+
+    const minsTxt = Number.isFinite(Number(pendiente.minsParaInicio))
+        ? `en ${pendiente.minsParaInicio} min`
+        : 'próximo a iniciar';
+    const texto = (
+        `⚠️ <b>AVISO PREVIO · TICKET DE HOY</b>\n` +
+        `<b>${loc} vs ${vis}</b> (${minsTxt})\n` +
+        `🎯 Jugada guardada: <b>${pendiente.mercado || cl}</b>\n\n` +
+        `<pre>\n` +
+        motivos.map(m => `• ${m}`).join('\n') +
+        `\n</pre>\n` +
+        `<i>Revisa esta pata antes del pitazo inicial.</i>`
+    ).replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
+
+    return { alertar: true, motivos, texto };
+}
+
 module.exports = {
     iniciarCentinela,
     cicloCentinela,
     cerrarPartidosPendientesRapido,
     configurarAlertasOro,
     obtenerEstadoAlertasOro,
+    evaluarAlertaPreviaTicket,
     responderEnVivo,
     COMANDOS_DE_ESTADO
 };

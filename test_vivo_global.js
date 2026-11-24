@@ -3623,6 +3623,93 @@ test('58. xG histórico pre-partido (ESPN roster $0) + peso real de lesionados (
     assert.equal(selSinMbappe.operar, false, 'La baja de Mbappé debe vetar L / DNB_L / GOL_L_0.5 aunque sea solo 1 baja');
 });
 
+test('59. Auto-gating Beta-Binomial de ligas en /hoy + aviso automático 45 min antes de tickets (rotación/estrella/tormenta)', () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const PREV = require('./ia/previa_aprendizaje');
+    const CENT = require('./centinela_quant');
+
+    const dbMem = new DatabaseSync(':memory:');
+    PREV.asegurarTablaPrevia(dbMem);
+
+    const insCerr = (id, liga, gana) => {
+        dbMem.prepare(`
+            INSERT INTO predicciones_previa (partido_id, liga_id, liga_nombre, local, visitante, fecha, clave_jugada, mercado, cerrado, acierto_jugada, creado_el)
+            VALUES (?, ?, ?, 'Loc', 'Vis', '2026-11-24T12:00:00Z', 'OVER_1.5', 'Más de 1.5 Goles', 1, ?, '2026-11-24T10:00:00Z')
+        `).run(id, liga, liga, gana ? 1 : 0);
+    };
+
+    // bel.1: 3/10 (pPost = 6/14 = 0.428 < 0.60) -> BLOQUEADA
+    for (let i = 1; i <= 10; i++) insCerr(`BEL_${i}`, 'bel.1', i <= 3);
+    // eng.1: 8/10 (pPost = 11/14 = 0.786 >= 0.60) -> PERMITIDA
+    for (let i = 1; i <= 10; i++) insCerr(`ENG_${i}`, 'eng.1', i <= 8);
+    // den.1: 0/4 (muestra insuficiente < 10) -> NO se bloquea por muestra chica
+    for (let i = 1; i <= 4; i++) insCerr(`DEN_${i}`, 'den.1', false);
+
+    const gate = PREV.obtenerAutoGatingLigasPrevia(dbMem);
+    assert.equal(gate.ligasBloqueadas.has('bel.1'), true, 'Liga con 3/10 debe quedar bloqueada por auto-gating');
+    assert.equal(gate.ligasBloqueadas.has('eng.1'), false, 'Liga con 8/10 debe seguir permitida');
+    assert.equal(gate.ligasBloqueadas.has('den.1'), false, 'Liga con n=4 (<10) no debe bloquearse prematuramente');
+
+    // Ventana 25-70 min antes del pitazo
+    const ahora = Date.parse('2026-11-24T19:00:00Z');
+    const insPend = (id, iso) => {
+        dbMem.prepare(`
+            INSERT INTO predicciones_previa (partido_id, liga_id, liga_nombre, local, visitante, fecha, clave_jugada, mercado, cerrado, creado_el)
+            VALUES (?, 'uefa.champions', 'UCL', 'Real Madrid', 'PSV', ?, 'GOL_L_0.5', 'Real Madrid anota +0.5', 0, '2026-11-24T12:00:00Z')
+        `).run(id, iso);
+    };
+    insPend('PROX_10', '2026-11-24T19:10:00Z');  // muy cerca (10 min)
+    insPend('PROX_45', '2026-11-24T19:45:00Z');  // justo en ventana (45 min)
+    insPend('PROX_180', '2026-11-24T22:00:00Z'); // muy lejos (180 min)
+
+    const prox = PREV.obtenerPendientesPreviaProximos(25, 70, dbMem, ahora);
+    assert.equal(prox.length, 1);
+    assert.equal(prox[0].partido_id, 'PROX_45');
+    assert.equal(prox[0].minsParaInicio, 45);
+
+    // Evaluador de alerta pre-partido:
+    const plSim = {
+        jugadores: [
+            { nombre: 'Kylian Mbappé', esEstrella: true, esArqueroTitular: false },
+            { nombre: 'Thibaut Courtois', esEstrella: false, esArqueroTitular: true }
+        ]
+    };
+
+    // 1) Rotación fuerte + Mbappé en banca -> ALERTA limpia con <pre>
+    const evRiesgo = CENT.evaluarAlertaPreviaTicket({
+        pendiente: prox[0],
+        resumen: {
+            alineaciones: {
+                disponible: true, cambiosL: 6, rotacionFuerteL: true,
+                nombresTitularesL: ['Thibaut Courtois', 'Jugador 2', 'Jugador 3', 'Jugador 4', 'Jugador 5', 'Jugador 6', 'Jugador 7', 'Jugador 8', 'Jugador 9', 'Jugador 10', 'Jugador 11']
+            }
+        },
+        clima: { penalizaOver: true, resumen: 'tormenta eléctrica' },
+        plantillaL: plSim
+    });
+    assert.equal(evRiesgo.alertar, true);
+    assert.equal(evRiesgo.motivos.length, 3, 'Debe detectar rotación fuerte, estrella fuera del XI y tormenta');
+    assert.match(evRiesgo.texto, /AVISO PREVIO · TICKET DE HOY/);
+    assert.match(evRiesgo.texto, /Kylian Mbappé/);
+    assert.match(evRiesgo.texto, /<pre>/);
+    assert.equal(evRiesgo.texto.includes('%'), false);
+    assert.equal(/@\d/.test(evRiesgo.texto), false);
+
+    // 2) XI normal con estrellas titulares y clima normal -> NO alerta (cero spam)
+    const evOk = CENT.evaluarAlertaPreviaTicket({
+        pendiente: prox[0],
+        resumen: {
+            alineaciones: {
+                disponible: true, cambiosL: 1, rotacionFuerteL: false,
+                nombresTitularesL: ['Thibaut Courtois', 'Kylian Mbappé', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10', 'J11']
+            }
+        },
+        clima: { penalizaOver: false, resumen: 'normal' },
+        plantillaL: plSim
+    });
+    assert.equal(evOk.alertar, false);
+});
+
 
 
 

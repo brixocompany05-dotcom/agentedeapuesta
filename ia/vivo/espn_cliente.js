@@ -1107,6 +1107,8 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
                 disponible: true,
                 titularesL: titL.length,
                 titularesV: titV.length,
+                nombresTitularesL: titL,
+                nombresTitularesV: titV,
                 cambiosL: cL.cambios || 0,
                 cambiosV: cV.cambios || 0,
                 rotacionFuerteL: (cL.cambios || 0) >= 5,

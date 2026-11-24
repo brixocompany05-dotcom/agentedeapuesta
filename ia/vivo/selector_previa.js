@@ -942,10 +942,18 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
     return msg.trim().replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
 }
 
-async function escanearPreviaHoy(maxAnalizar = 8) {
+async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
     const todos = await obtenerPartidosGlobal({ soloEnVivo: false }).catch(() => []);
+    let ligasBloqueadas = opts?.ligasBloqueadasOverride instanceof Set ? opts.ligasBloqueadasOverride : new Set();
+    if (!opts?.ligasBloqueadasOverride && !process.env.NODE_TEST_CONTEXT) {
+        try {
+            const PREV_AP = require('../previa_aprendizaje');
+            const gate = PREV_AP.obtenerAutoGatingLigasPrevia?.();
+            if (gate?.ligasBloqueadas instanceof Set) ligasBloqueadas = gate.ligasBloqueadas;
+        } catch (_) {}
+    }
     const programados = todos
-        .filter(p => p && !p.esEnVivo && !p.esFinal && esPartidoAptoParaTicketPrevia(p))
+        .filter(p => p && !p.esEnVivo && !p.esFinal && esPartidoAptoParaTicketPrevia(p) && !ligasBloqueadas.has(String(p.ligaId || '').toLowerCase().trim()))
         .sort((a, b) => {
             const pA = prioridadLigaPrevia(a.ligaId, a.ligaNombre);
             const pB = prioridadLigaPrevia(b.ligaId, b.ligaNombre);

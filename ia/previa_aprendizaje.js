@@ -333,6 +333,85 @@ function resumenPreviaAuditoria(limite = 8, dbOverride = null, opts = {}) {
     }
 }
 
+/**
+ * Auto-gating Beta-Binomial por liga en /hoy:
+ * Si una liga acumula >= 10 partidos cerrados post-corte y su media posterior
+ * Beta(g+3, p+1) cae por debajo de 0.60, se bloquea automáticamente de los tickets
+ * de /hoy para no repetir ligas trampa.
+ */
+function obtenerAutoGatingLigasPrevia(dbOverride = null, opts = {}) {
+    const vacio = { disponible: false, ligasBloqueadas: new Set(), detalle: {} };
+    try {
+        const db = asegurarTablaPrevia(dbOverride);
+        let desdeFecha = opts?.desde;
+        if (desdeFecha === undefined) {
+            if (dbOverride) {
+                desdeFecha = null;
+            } else {
+                try { desdeFecha = require('./backtest_roi').FECHA_REINICIO_HISTORIAL || null; } catch (_) { desdeFecha = null; }
+            }
+        }
+        const filtro = desdeFecha ? ` AND COALESCE(creado_el, fecha) >= ?` : '';
+        const params = desdeFecha ? [desdeFecha] : [];
+        const rows = db.prepare(`
+            SELECT LOWER(TRIM(liga_id)) AS liga,
+                   COUNT(*) AS n,
+                   SUM(CASE WHEN acierto_jugada = 1 THEN 1 ELSE 0 END) AS g
+            FROM predicciones_previa
+            WHERE cerrado = 1 AND liga_id IS NOT NULL AND acierto_jugada IN (0, 1)${filtro}
+            GROUP BY LOWER(TRIM(liga_id))
+        `).all(...params);
+
+        const minMuestra = Math.max(5, Number(opts.minMuestra) || 10);
+        const umbralPosterior = Number.isFinite(Number(opts.umbralPosterior)) ? Number(opts.umbralPosterior) : 0.60;
+        const ligasBloqueadas = new Set();
+        const detalle = {};
+
+        for (const r of rows) {
+            const liga = String(r.liga || '').trim();
+            if (!liga) continue;
+            const n = Number(r.n) || 0;
+            const g = Number(r.g) || 0;
+            const pPost = +((g + 3.0) / (n + 4.0)).toFixed(4);
+            const bloqueada = n >= minMuestra && pPost < umbralPosterior;
+            if (bloqueada) ligasBloqueadas.add(liga);
+            detalle[liga] = { n, g, tasa: n ? +(g / n).toFixed(4) : 0, pPost, bloqueada };
+        }
+        return { disponible: rows.length > 0, ligasBloqueadas, detalle };
+    } catch (e) {
+        return vacio;
+    }
+}
+
+/**
+ * Devuelve pronósticos pendientes de `/hoy` cuyo inicio está entre `minMinutos` y `maxMinutos`
+ * desde `ahoraMs` (ventana ideal de 30–65 min antes del pitazo, cuando salen los XI titulares).
+ */
+function obtenerPendientesPreviaProximos(minMinutos = 25, maxMinutos = 70, dbOverride = null, ahoraMs = Date.now()) {
+    try {
+        const db = asegurarTablaPrevia(dbOverride);
+        const rows = db.prepare(`
+            SELECT partido_id, liga_id, liga_nombre, local, visitante, fecha, clave_jugada, mercado, prob_modelo
+            FROM predicciones_previa
+            WHERE cerrado = 0 AND clave_jugada IS NOT NULL AND mercado IS NOT NULL AND fecha IS NOT NULL
+            ORDER BY fecha ASC
+            LIMIT 40
+        `).all();
+        const out = [];
+        for (const r of rows) {
+            const ts = Date.parse(r.fecha);
+            if (!Number.isFinite(ts)) continue;
+            const minsParaInicio = Math.round((ts - ahoraMs) / 60000);
+            if (minsParaInicio >= minMinutos && minsParaInicio <= maxMinutos) {
+                out.push({ ...r, minsParaInicio });
+            }
+        }
+        return out;
+    } catch (e) {
+        return [];
+    }
+}
+
 module.exports = {
     asegurarTablaPrevia,
     bucketMercadoPrevia,
@@ -340,5 +419,7 @@ module.exports = {
     registrarPronosticoPrevia,
     cerrarPronosticoPrevia,
     obtenerBonosMercadoPrevia,
+    obtenerAutoGatingLigasPrevia,
+    obtenerPendientesPreviaProximos,
     resumenPreviaAuditoria
 };
