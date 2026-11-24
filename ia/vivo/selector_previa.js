@@ -462,9 +462,18 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
 
     const principal = candidatos[0];
     const esBttsO1T = (cand) => cand.tipo === 'BTTS' || cand.tipo === 'PRIMER_TIEMPO';
-    const alternativa = candidatos.find(x => x.clave !== principal.clave && x.tipo !== principal.tipo && esBttsO1T(x))
-        || candidatos.find(x => x.clave !== principal.clave && x.tipo !== principal.tipo)
-        || null;
+    const alternativa = modoTicket
+        ? (candidatos
+            .filter(x => x.clave !== principal.clave && !String(x.clave || '').startsWith('HT_') && Number(x.prob) >= 0.74)
+            .sort((a, b) => {
+                const difTipoA = a.tipo !== principal.tipo ? 0 : 1;
+                const difTipoB = b.tipo !== principal.tipo ? 0 : 1;
+                if (difTipoA !== difTipoB) return difTipoA - difTipoB;
+                return (Number(b.prob) || 0) - (Number(a.prob) || 0);
+            })[0] || null)
+        : (candidatos.find(x => x.clave !== principal.clave && x.tipo !== principal.tipo && esBttsO1T(x))
+            || candidatos.find(x => x.clave !== principal.clave && x.tipo !== principal.tipo)
+            || null);
 
     const motivos = [];
     if (formaL?.pj || formaV?.pj) {
@@ -931,8 +940,12 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
         tk.patas.forEach((a, i) => {
             const ligaVis = etiquetaLigaVisible(a.info.ligaId, a.info.ligaNombre);
             const j = a.seleccion.jugada;
+            const alt = a.seleccion.alternativa;
+            const planBTxt = (alt && alt.jugadaLimpia && Number(alt.prob) >= 0.74 && alt.clave !== j.clave)
+                ? `   <i>↪️ Plan B: ${alt.jugadaLimpia}</i>\n`
+                : '';
             msg += `• <b>${i + 1}.</b> ${a.info.local.nombre} vs ${a.info.visitante.nombre} (${ligaVis})\n` +
-                `   🎯 <b>${j.jugadaLimpia}</b>\n`;
+                `   🎯 <b>${j.jugadaLimpia}</b>\n${planBTxt}`;
         });
 
         const cTotTxt = tk.cuotaTotal ? ` · Cuota ref. ${tk.cuotaTotal.toFixed(2)}` : '';
