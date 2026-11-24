@@ -3176,17 +3176,23 @@ test('54. Interfaz profesional en tablas (<pre>): /historial 100% usuario sin [A
     assert.match(repTodos, /HISTORIAL · RADAR EN VIVO \(tuyas\)/);
     assert.match(repTodos, /Pre-partido:<\/b> OK <b>2<\/b> · Fallos <b>0<\/b> · Tasa <b>100\/100<\/b>/);
     assert.match(repTodos, /Radar En Vivo:<\/b> OK <b>2<\/b> · Fallos <b>0<\/b> · Tasa <b>100\/100<\/b>/);
-    assert.match(repTodos, /Arsenal vs Chelsea/);
-    assert.match(repTodos, /Liverpool vs Fulham/);
-    assert.equal(repTodos.includes('Oculto A'), false, 'Jamás debe mostrar picks [Auto] del segundo plano en /historial');
+    assert.match(repTodos, /Arsena-Chelse/);
+    assert.match(repTodos, /Liverp-Fulham/);
+    // Verificar que ninguna línea dentro de <pre> pase de 38 caracteres (cero scroll/salto en Telegram Web y móvil)
+    for (const m of repTodos.matchAll(/<pre>\n([\s\S]*?)\n<\/pre>/g)) {
+        for (const ln of m[1].split('\n')) {
+            assert.ok(ln.length <= 38, `Línea de tabla /historial demasiado ancha (${ln.length} chars): ${ln}`);
+        }
+    }
+    assert.equal(repTodos.includes('Oculto'), false, 'Jamás debe mostrar picks [Auto] del segundo plano en /historial');
     assert.equal(repTodos.includes('Auto X'), false, 'Jamás debe mostrar pendientes [Auto] en /historial');
     assert.equal(repTodos.includes('%'), false);
 
     const repHoy = BT.formatearInformeUsuario(histMock, previaMock, { filtro: 'hoy' });
     assert.equal((repHoy.match(/<pre>/g) || []).length, 1);
     assert.match(repHoy, /PRE-PARTIDO \(\/hoy\)/);
-    assert.match(repHoy, /Liverpool vs Fulham/);
-    assert.equal(repHoy.includes('Arsenal vs Chelsea'), false, '/historial hoy no debe mezclar partidos de Radar');
+    assert.match(repHoy, /Liverp-Fulham/);
+    assert.equal(repHoy.includes('Arsena-Chelse'), false, '/historial hoy no debe mezclar partidos de Radar');
     assert.equal(repHoy.includes('Arsenal vs Chelsea'), false, '/historial hoy no debe mezclar picks en vivo');
 
     // 2. Clasificación 🥇 NIVEL ORO vs 🥈 ESTÁNDAR y tabla <pre> en tarjeta de alerta/radar
@@ -3299,10 +3305,15 @@ test('55. Tickets de /hoy sin relleno: 0 sin inventar, 3 -> 1 ticket Seguro, 7 -
     const htmlPB = VIVO.formatearTicketsPrevia(VIVO.construirTicketsPrevia([conPlanB, mismoTipoNoRep, sinPlanBDebil]), 10, 10);
     assert.match(htmlPB, /PLAN A/);
     assert.match(htmlPB, /PLAN B \(Alternativa\)/);
-    assert.match(htmlPB, /Jugada \(Plan B\)/);
-    assert.match(htmlPB, /RB Leipzig \+0\.5/);
-    assert.match(htmlPB, /86\/100/);
-    assert.equal(/Más 2\.5 Goles/.test(htmlPB), false, 'Jamás debe repetir mismo tipo de jugada entre Plan A y Plan B');
+    assert.match(htmlPB, /Plan B/);
+    assert.match(htmlPB, /Leipz \+0\.5/);
+    assert.match(htmlPB, /86 B/);
+    for (const m of htmlPB.matchAll(/<pre>\n([\s\S]*?)\n<\/pre>/g)) {
+        for (const ln of m[1].split('\n')) {
+            assert.ok(ln.length <= 38, `Línea de tabla /hoy demasiado ancha (${ln.length} chars): ${ln}`);
+        }
+    }
+    assert.equal(/Mas 2\.5/.test(htmlPB), false, 'Jamás debe repetir mismo tipo de jugada entre Plan A y Plan B');
     assert.equal(/Gana Milan/.test(htmlPB), false, 'Jamás debe mostrar un Plan B con prob < 0.74');
     assert.equal(htmlPB.includes('%'), false);
     assert.equal(/@\d/.test(htmlPB), false);

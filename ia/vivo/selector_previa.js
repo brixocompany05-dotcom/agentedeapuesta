@@ -891,39 +891,38 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
             `<i>No armo tickets con relleno cuando no hay ventaja real.</i>`;
     }
 
+    const sinAcento = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
     const trunc = (s, max) => {
-        const t = String(s || '').trim();
-        return t.length > max ? t.slice(0, max - 1) + '…' : t;
+        const t = sinAcento(s);
+        return t.length > max ? t.slice(0, max) : t;
     };
-    const limpiarEquipo = (nombre, max = 12) => {
-        const raw = String(nombre || '').trim();
-        if (/^Manchester City$/i.test(raw)) return 'Man City';
-        if (/^Manchester United$/i.test(raw)) return 'Man United';
+    const limpiarEquipo = (nombre, max = 6) => {
+        const raw = sinAcento(nombre);
+        if (/^Manchester City$/i.test(raw)) return trunc('ManCity', max);
+        if (/^Manchester United$/i.test(raw)) return trunc('ManUtd', max);
+        if (/^Real Madrid$/i.test(raw)) return trunc('Madrid', max);
+        if (/^Real Betis$/i.test(raw)) return trunc('Betis', max);
+        if (/^RB Leipzig$/i.test(raw)) return trunc('Leipz', max);
         const limpio = raw
-            .replace(/^(FC|CF|AC|SC|AS|CD|CA|UD|SD|FK|SK|NK|BK|IF|SV)\s+/i, '')
-            .replace(/\s+(FC|CF|SC|United|City|Rotterdam|Eindhoven|Town|Athletic|North End|Wanderers)$/i, '')
+            .replace(/^(FC|CF|AC|SC|AS|CD|CA|UD|SD|FK|SK|NK|BK|IF|SV|RB)\s+/i, '')
+            .replace(/\s+(FC|CF|SC|United|City|Rotterdam|Eindhoven|Town|Athletic|North End|Wanderers|Linz|Athens|Bratislava)$/i, '')
             .trim();
         return trunc(limpio || raw || '-', max);
     };
     const jugadaLegible = (j, info) => {
         const cl = String(j?.clave || '');
-        if (cl === '1X') return `${limpiarEquipo(info.local.nombre, 13)} 1X`;
-        if (cl === 'X2') return `${limpiarEquipo(info.visitante.nombre, 13)} X2`;
-        if (cl === 'DNB_L') return `${limpiarEquipo(info.local.nombre, 12)} DNB`;
-        if (cl === 'DNB_V') return `${limpiarEquipo(info.visitante.nombre, 12)} DNB`;
-        if (cl === 'GOL_L_0.5') return `${limpiarEquipo(info.local.nombre, 12)} +0.5`;
-        if (cl === 'GOL_V_0.5') return `${limpiarEquipo(info.visitante.nombre, 12)} +0.5`;
-        if (cl === 'OVER_1.5') return 'Más 1.5 Goles';
-        if (cl === 'OVER_2.5') return 'Más 2.5 Goles';
-        if (cl === 'UNDER_2.5') return 'Menos 2.5 Goles';
-        return trunc(j?.jugadaLimpia || '-', 18);
+        if (cl === '1X') return `${limpiarEquipo(info.local.nombre, 7)} 1X`;
+        if (cl === 'X2') return `${limpiarEquipo(info.visitante.nombre, 7)} X2`;
+        if (cl === 'DNB_L') return `${limpiarEquipo(info.local.nombre, 6)} DNB`;
+        if (cl === 'DNB_V') return `${limpiarEquipo(info.visitante.nombre, 6)} DNB`;
+        if (cl === 'GOL_L_0.5') return `${limpiarEquipo(info.local.nombre, 5)} +0.5`;
+        if (cl === 'GOL_V_0.5') return `${limpiarEquipo(info.visitante.nombre, 5)} +0.5`;
+        if (cl === 'OVER_1.5') return 'Mas 1.5';
+        if (cl === 'OVER_2.5') return 'Mas 2.5';
+        if (cl === 'UNDER_2.5') return 'Menos 2.5';
+        return trunc(j?.jugadaLimpia || '-', 10);
     };
-    const riesgoPata = (prob) => {
-        const p = Number(prob) || 0;
-        if (p >= 0.82) return 'BAJO';
-        if (p >= 0.76) return 'MEDIO';
-        return 'MEDIO+';
-    };
+    const riesgoLetra = (prob) => (Number(prob) >= 0.82 ? 'B' : 'M');
     const riesgoTicket = (probConj) => {
         const p = Number(probConj) || 0;
         if (p >= 0.60) return 'BAJO';
@@ -931,22 +930,14 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
         return 'ALTO';
     };
 
-    const construirTablaExcel = (headers, rows) => {
+    // Tabla ASCII pura (<= 36 caracteres de ancho): alineación perfecta en Telegram Web y móvil (cero desfasaje)
+    const construirTablaAscii = (headers, rows, anchosFijos) => {
         const anchos = headers.map((h, col) =>
-            Math.max(h.length, ...rows.map(r => String(r[col] ?? '').length))
+            Math.max(anchosFijos[col] || h.length, h.length, ...rows.map(r => String(r[col] ?? '').length))
         );
-        const sep = (izq, med, der) =>
-            izq + anchos.map(w => '─'.repeat(w + 2)).join(med) + der;
-        const linea = (vals) =>
-            '│' + vals.map((v, col) => ` ${String(v ?? '').padEnd(anchos[col])} `).join('│') + '│';
-
-        return [
-            sep('┌', '┬', '┐'),
-            linea(headers),
-            sep('├', '┼', '┤'),
-            ...rows.map(r => linea(r)),
-            sep('└', '┴', '┘')
-        ].join('\n');
+        const sep = anchos.map(w => '-'.repeat(w)).join('-+-');
+        const linea = (vals) => vals.map((v, col) => String(v ?? '').padEnd(anchos[col])).join(' | ');
+        return [linea(headers), sep, ...rows.map(r => linea(r))].join('\n');
     };
 
     const totalJugadas = tickets.reduce((s, t) => s + t.patas.length, 0);
@@ -958,19 +949,18 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
         let probConjB = 1;
 
         tk.patas.forEach((a, i) => {
-            const par = `${limpiarEquipo(a.info.local.nombre, 11)} vs ${limpiarEquipo(a.info.visitante.nombre, 11)}`;
+            const par = `${limpiarEquipo(a.info.local.nombre, 6)}-${limpiarEquipo(a.info.visitante.nombre, 6)}`;
             const j = a.seleccion.jugada;
             const pA = Number(j?.prob) || 0;
+            const jugATxt = jugadaLegible(j, a.info);
             filasA.push([
                 String(i + 1),
                 par,
-                jugadaLegible(j, a.info),
-                `${Math.round(pA * 100)}/100`,
-                riesgoPata(pA)
+                jugATxt,
+                `${Math.round(pA * 100)} ${riesgoLetra(pA)}`
             ]);
 
             const alt = a.seleccion.alternativa;
-            const jugATxt = jugadaLegible(j, a.info);
             const jugBTxt = alt ? jugadaLegible(alt, a.info) : '';
             const esDistintaA = Boolean(
                 alt && alt.jugadaLimpia && Number(alt.prob) >= 0.74 &&
@@ -985,35 +975,35 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
                     String(i + 1),
                     par,
                     jugBTxt,
-                    `${Math.round(pB * 100)}/100`,
-                    riesgoPata(pB)
+                    `${Math.round(pB * 100)} ${riesgoLetra(pB)}`
                 ]);
             }
         });
 
-        const tablaA = construirTablaExcel(['#', 'Partido', 'Jugada (Plan A)', 'Prob', 'Riesgo'], filasA);
-        const cTotTxt = tk.cuotaTotal ? ` · Cuota ref. ${tk.cuotaTotal.toFixed(2)}` : '';
+        const tablaA = construirTablaAscii(['#', 'Partido', 'Plan A', 'P  R'], filasA, [1, 13, 10, 4]);
+        const cTotTxt = tk.cuotaTotal ? ` · Cuota ${tk.cuotaTotal.toFixed(2)}` : '';
         const rA = riesgoTicket(tk.probConjunta);
 
-        msg += `<b>${tk.titulo} · PLAN A</b> (${tk.patas.length} jugada${tk.patas.length === 1 ? '' : 's'})\n` +
-            `<pre>\n${tablaA}\n</pre>\n` +
-            `📊 <b>Plan A</b> · Prob. real estimada del ticket: <b>~${tk.probSobre100}/100</b> · Riesgo: <b>${rA}</b>${cTotTxt}\n`;
+        msg += `<b>${tk.titulo} · PLAN A</b>\n` +
+            `📊 Prob. real estimada del ticket: <b>~${tk.probSobre100}/100</b> · Riesgo: <b>${rA}</b>${cTotTxt}\n` +
+            `<pre>\n${tablaA}\n</pre>\n`;
 
         if (filasB.length) {
-            const tablaB = construirTablaExcel(['#', 'Partido', 'Jugada (Plan B)', 'Prob', 'Riesgo'], filasB);
+            const tablaB = construirTablaAscii(['#', 'Partido', 'Plan B', 'P  R'], filasB, [1, 13, 10, 4]);
             const probBSobre100 = Math.round(probConjB * 100);
             const rB = riesgoTicket(probConjB);
             const resumenB = filasB.length >= 2
-                ? `📊 <b>Plan B</b> (${filasB.length} patas) · Prob. combinada: <b>~${probBSobre100}/100</b> · Riesgo: <b>${rB}</b>`
-                : `📊 <b>Plan B</b> (1 alternativa) · Prob. individual: <b>~${probBSobre100}/100</b> · Riesgo: <b>${riesgoPata(probConjB)}</b>`;
+                ? `📊 Prob. Plan B (${filasB.length} patas): <b>~${probBSobre100}/100</b> · Riesgo: <b>${rB}</b>`
+                : `📊 Prob. Plan B (1 pata): <b>~${probBSobre100}/100</b> · Riesgo: <b>${probBSobre100 >= 82 ? 'BAJO' : 'MEDIO'}</b>`;
             msg += `\n<b>↪️ ${tk.titulo} · PLAN B (Alternativa)</b>\n` +
-                `<pre>\n${tablaB}\n</pre>\n` +
-                `${resumenB}\n`;
+                `${resumenB}\n` +
+                `<pre>\n${tablaB}\n</pre>\n`;
         }
 
         msg += '\n';
     }
 
+    msg += `<i>P = Prob/100 · R: B=Bajo, M=Medio</i>`;
     return msg.trim().replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
 }
 

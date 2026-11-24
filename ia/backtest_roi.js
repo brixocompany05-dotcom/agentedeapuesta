@@ -714,56 +714,53 @@ function formatearInformeUsuario(histVivo, resumenPrevia = null, { filtro = 'tod
         .trim();
     const trunc = (s, max) => {
         const t = limpiar(s);
-        return t.length > max ? t.slice(0, max - 1) + '…' : t;
+        return t.length > max ? t.slice(0, max) : t;
     };
-    const equipoCorto = (nombre, max = 11) => {
-        const raw = limpiar(nombre);
-        if (/^Manchester City$/i.test(raw)) return 'Man City';
-        if (/^Manchester United$/i.test(raw)) return 'Man United';
+    const sinAcento = s => limpiar(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const equipoCorto = (nombre, max = 6) => {
+        const raw = sinAcento(nombre);
+        if (/^Manchester City$/i.test(raw)) return trunc('ManCity', max);
+        if (/^Manchester United$/i.test(raw)) return trunc('ManUtd', max);
+        if (/^Real Madrid$/i.test(raw)) return trunc('Madrid', max);
+        if (/^Real Betis$/i.test(raw)) return trunc('Betis', max);
         const l = raw
-            .replace(/^(FC|CF|AC|SC|AS|CD|CA|UD|SD|FK|SK|NK|BK|IF|SV)\s+/i, '')
-            .replace(/\s+(FC|CF|SC|United|City|Rotterdam|Eindhoven|Town|Athletic|North End|Wanderers)$/i, '')
+            .replace(/^(FC|CF|AC|SC|AS|CD|CA|UD|SD|FK|SK|NK|BK|IF|SV|RB)\s+/i, '')
+            .replace(/\s+(FC|CF|SC|United|City|Rotterdam|Eindhoven|Town|Athletic|North End|Wanderers|Linz|Athens|Bratislava)$/i, '')
             .trim();
         return trunc(l || raw || '-', max);
     };
+    const parCorto = (loc, vis) => `${equipoCorto(loc, 6)}-${equipoCorto(vis, 6)}`;
     const mercadoCorto = (m) => {
-        const s = limpiar(m);
-        if (/más de 1\.5/i.test(s)) return 'Más 1.5 Goles';
-        if (/más de 2\.5/i.test(s)) return 'Más 2.5 Goles';
-        if (/menos de 2\.5/i.test(s)) return 'Menos 2.5 Goles';
-        if (/anota más de 0\.5|al menos 1 gol/i.test(s)) {
+        const s = sinAcento(m);
+        if (/mas de 1\.5/i.test(s)) return 'Mas 1.5';
+        if (/mas de 2\.5/i.test(s)) return 'Mas 2.5';
+        if (/menos de 2\.5/i.test(s)) return 'Menos 2.5';
+        if (/anota mas de 0\.5|al menos 1 gol/i.test(s)) {
             const eq = s.split(/\s+anota\b/i)[0];
-            return `${equipoCorto(eq, 11)} +0.5`;
+            return `${equipoCorto(eq, 5)} +0.5`;
         }
         if (/doble oportunidad 1x|o empate \(1x\)/i.test(s)) {
             const eq = s.split(/\s+o empate/i)[0];
-            return `${equipoCorto(eq, 12)} 1X`;
+            return `${equipoCorto(eq, 7)} 1X`;
         }
         if (/doble oportunidad x2|o empate \(x2\)/i.test(s)) {
             const eq = s.split(/\s+o empate/i)[0];
-            return `${equipoCorto(eq, 12)} X2`;
+            return `${equipoCorto(eq, 7)} X2`;
         }
         if (/sin empate|dnb/i.test(s)) {
             const eq = s.split(/\s*[\(\-—]/)[0];
-            return `${equipoCorto(eq, 11)} DNB`;
+            return `${equipoCorto(eq, 6)} DNB`;
         }
-        return trunc(s, 16);
+        return trunc(s, 10);
     };
-    const construirTablaExcel = (headers, rows) => {
+    // Tabla ASCII pura (<= 35 caracteres de ancho): alineación perfecta en Telegram Web y móvil sin saltos ni desfasajes
+    const construirTablaAscii = (headers, rows, anchosFijos) => {
         const anchos = headers.map((h, col) =>
-            Math.max(h.length, ...rows.map(r => String(r[col] ?? '').length))
+            Math.max(anchosFijos[col] || h.length, h.length, ...rows.map(r => String(r[col] ?? '').length))
         );
-        const sep = (izq, med, der) =>
-            izq + anchos.map(w => '─'.repeat(w + 2)).join(med) + der;
-        const linea = (vals) =>
-            '│' + vals.map((v, col) => ` ${String(v ?? '').padEnd(anchos[col])} `).join('│') + '│';
-        return [
-            sep('┌', '┬', '┐'),
-            linea(headers),
-            sep('├', '┼', '┤'),
-            ...rows.map(r => linea(r)),
-            sep('└', '┴', '┘')
-        ].join('\n');
+        const sep = anchos.map(w => '-'.repeat(w)).join('-+-');
+        const linea = (vals) => vals.map((v, col) => String(v ?? '').padEnd(anchos[col])).join(' | ');
+        return [linea(headers), sep, ...rows.map(r => linea(r))].join('\n');
     };
     const tasaTxt = (g, p) => (g + p > 0 ? `${Math.round((g / (g + p)) * 100)}/100` : '-');
 
@@ -793,76 +790,52 @@ function formatearInformeUsuario(histVivo, resumenPrevia = null, { filtro = 'tod
         const limH = modo === 'hoy' ? 12 : 6;
         const filasHoy = [];
         for (const p of pendHoy.slice(0, 5)) {
-            filasHoy.push([
-                String(filasHoy.length + 1),
-                `${equipoCorto(p.local, 10)} vs ${equipoCorto(p.visitante, 10)}`,
-                mercadoCorto(p.mercado),
-                '---',
-                'CURSO'
-            ]);
+            filasHoy.push([parCorto(p.local, p.visitante), mercadoCorto(p.mercado), '...']);
         }
         for (const u of picksHoy.slice(0, limH)) {
-            const marc = (u.goles_l !== null && u.goles_v !== null) ? `${u.goles_l}-${u.goles_v}` : '-';
-            const est = Number(u.acierto_jugada) === 1 ? 'OK' : 'FALLO';
-            filasHoy.push([
-                String(filasHoy.length + 1),
-                `${equipoCorto(u.local, 10)} vs ${equipoCorto(u.visitante, 10)}`,
-                mercadoCorto(u.mercado),
-                marc,
-                est
-            ]);
+            const est = Number(u.acierto_jugada) === 1 ? 'OK' : 'X';
+            const marc = (u.goles_l !== null && u.goles_v !== null) ? `${u.goles_l}-${u.goles_v}` : '';
+            filasHoy.push([parCorto(u.local, u.visitante), mercadoCorto(u.mercado), marc ? `${est} ${marc}` : est]);
         }
         if (!filasHoy.length) {
-            filasHoy.push(['-', 'Sin jugadas registradas', '-', '-', '-']);
+            filasHoy.push(['Sin jugadas', '-', '-']);
         }
-        const tablaHoy = construirTablaExcel(['#', 'Partido', 'Jugada', 'Final', 'Est'], filasHoy);
+        const tablaHoy = construirTablaAscii(['Partido', 'Jugada', 'Res'], filasHoy, [13, 10, 6]);
         partes.push(
             `📅 <b>HISTORIAL · PRE-PARTIDO (/hoy)</b>`,
-            `<pre>\n${tablaHoy}\n</pre>`,
-            `📊 <b>Pre-partido:</b> OK <b>${hG}</b> · Fallos <b>${hP}</b> · Tasa <b>${tasaTxt(hG, hP)}</b>`
+            `📊 <b>Pre-partido:</b> OK <b>${hG}</b> · Fallos <b>${hP}</b> · Tasa <b>${tasaTxt(hG, hP)}</b>`,
+            `<pre>\n${tablaHoy}\n</pre>`
         );
     }
 
     // TABLA 2 (TOTALMENTE SEPARADA): RADAR EN VIVO (solo lo que pediste, cero [Auto])
     if (modo !== 'hoy') {
-        if (partes.length) partes.push('');
+        if (partes.length > 2) partes.push('');
         const limV = modo === 'radar' ? 12 : 6;
         const filasVivo = [];
         for (const p of pendVivo.slice(0, 5)) {
-            const minTxt = p.minuto !== null && p.minuto !== undefined ? `${p.minuto}'` : 'VIVO';
-            filasVivo.push([
-                String(filasVivo.length + 1),
-                `${equipoCorto(p.local, 10)} vs ${equipoCorto(p.visitante, 10)}`,
-                mercadoCorto(p.mercado),
-                minTxt,
-                'CURSO'
-            ]);
+            const minTxt = p.minuto !== null && p.minuto !== undefined ? `${p.minuto}'` : '...';
+            filasVivo.push([parCorto(p.local, p.visitante), mercadoCorto(p.mercado), minTxt]);
         }
         for (const p of picksVivo.slice(0, limV)) {
-            const marc = p.marcadorFinal ? limpiar(p.marcadorFinal).replace(/\s+/g, '') : '-';
-            const est = p.esNula ? 'NULA' : (p.gano ? 'OK' : 'FALLO');
-            filasVivo.push([
-                String(filasVivo.length + 1),
-                `${equipoCorto(p.local, 10)} vs ${equipoCorto(p.visitante, 10)}`,
-                mercadoCorto(p.mercado),
-                marc,
-                est
-            ]);
+            const est = p.esNula ? 'NUL' : (p.gano ? 'OK' : 'X');
+            const marc = p.marcadorFinal ? sinAcento(p.marcadorFinal).replace(/\s+/g, '') : '';
+            filasVivo.push([parCorto(p.local, p.visitante), mercadoCorto(p.mercado), marc ? `${est} ${marc}` : est]);
         }
         if (!filasVivo.length) {
-            filasVivo.push(['-', 'Sin jugadas solicitadas', '-', '-', '-']);
+            filasVivo.push(['Sin jugadas', '-', '-']);
         }
-        const tablaVivo = construirTablaExcel(['#', 'Partido', 'Jugada', 'Final', 'Est'], filasVivo);
+        const tablaVivo = construirTablaAscii(['Partido', 'Jugada', 'Res'], filasVivo, [13, 10, 6]);
         const notaNula = vNul > 0 ? ` · Nulas ${vNul}` : '';
         partes.push(
             `📡 <b>HISTORIAL · RADAR EN VIVO (tuyas)</b>`,
-            `<pre>\n${tablaVivo}\n</pre>`,
-            `📊 <b>Radar En Vivo:</b> OK <b>${vG}</b> · Fallos <b>${vP}</b> · Tasa <b>${tasaTxt(vG, vP)}</b>${notaNula}`
+            `📊 <b>Radar En Vivo:</b> OK <b>${vG}</b> · Fallos <b>${vP}</b> · Tasa <b>${tasaTxt(vG, vP)}</b>${notaNula}`,
+            `<pre>\n${tablaVivo}\n</pre>`
         );
     }
 
     if (modo === 'todos') {
-        partes.push('', `<i>Filtros: /historial hoy · /historial radar</i>`);
+        partes.push(`<i>Filtros: /historial hoy · /historial radar</i>`);
     }
     return partes.join('\n');
 }
