@@ -96,7 +96,12 @@ function asegurarTablaObservaciones(db) {
         'cambios_of_l INTEGER DEFAULT 0',
         'cambios_of_v INTEGER DEFAULT 0',
         'presion_rec10_l REAL DEFAULT 0',
-        'presion_rec10_v REAL DEFAULT 0'
+        'presion_rec10_v REAL DEFAULT 0',
+        'xg_l REAL',
+        'xg_v REAL',
+        'inside_box_l INTEGER DEFAULT 0',
+        'inside_box_v INTEGER DEFAULT 0',
+        'es_xg_real INTEGER DEFAULT 0'
     ]) {
         try { db.exec(`ALTER TABLE observaciones_vivo ADD COLUMN ${col}`); } catch (e) {}
     }
@@ -179,6 +184,18 @@ function guardarObservacionVivo(obs, dbOverride = null) {
         const gfL = Number(obs.formaL?.gfMedio), gfV = Number(obs.formaV?.gfMedio);
         const formGfDiff = (Number.isFinite(gfL) && Number.isFinite(gfV)) ? +(gfL - gfV).toFixed(4) : (Number(obs.formGfDiff) || 0);
 
+        const xgLVal = Number.isFinite(Number(obs.xgRealL)) ? Number(obs.xgRealL)
+            : (Number.isFinite(Number(obs.xgL)) ? Number(obs.xgL) : (Number.isFinite(Number(sL.expectedGoals)) ? Number(sL.expectedGoals) : null));
+        const xgVVal = Number.isFinite(Number(obs.xgRealV)) ? Number(obs.xgRealV)
+            : (Number.isFinite(Number(obs.xgV)) ? Number(obs.xgV) : (Number.isFinite(Number(sV.expectedGoals)) ? Number(sV.expectedGoals) : null));
+        const esXgReal = (Number.isFinite(Number(obs.xgRealL)) && Number.isFinite(Number(obs.xgRealV))) ||
+            (Number.isFinite(Number(sL.expectedGoals)) && Number.isFinite(Number(sV.expectedGoals))) ||
+            obs.esXgReal ? 1 : 0;
+        const inBoxL = Number.isFinite(Number(obs.insideBoxL)) ? Number(obs.insideBoxL)
+            : (Number.isFinite(Number(sL.shotsInsideBox)) ? Number(sL.shotsInsideBox) : 0);
+        const inBoxV = Number.isFinite(Number(obs.insideBoxV)) ? Number(obs.insideBoxV)
+            : (Number.isFinite(Number(sV.shotsInsideBox)) ? Number(sV.shotsInsideBox) : 0);
+
         db.prepare(`
             INSERT INTO observaciones_vivo (
                 id, partido_id, liga_id, liga_nombre, local, visita, fecha,
@@ -189,9 +206,10 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 pre_h, pre_d, pre_a, rank_diff, pts_diff, form_gf_diff,
                 delta_min, delta_sot_l, delta_sot_v, delta_shots_l, delta_shots_v, delta_cor_l, delta_cor_v,
                 cambios_of_l, cambios_of_v, presion_rec10_l, presion_rec10_v,
+                xg_l, xg_v, inside_box_l, inside_box_v, es_xg_real,
                 lambda_base_l, lambda_base_v, lambda_vivo_l, lambda_vivo_v,
                 jugada_clave, jugada_mercado
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 goles_l=excluded.goles_l, goles_v=excluded.goles_v,
                 sot_l=excluded.sot_l, sot_v=excluded.sot_v,
@@ -219,8 +237,14 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 delta_cor_l=excluded.delta_cor_l, delta_cor_v=excluded.delta_cor_v,
                 cambios_of_l=excluded.cambios_of_l, cambios_of_v=excluded.cambios_of_v,
                 presion_rec10_l=excluded.presion_rec10_l, presion_rec10_v=excluded.presion_rec10_v,
+                xg_l=CASE WHEN excluded.es_xg_real = 1 OR observaciones_vivo.es_xg_real = 0 THEN COALESCE(excluded.xg_l, observaciones_vivo.xg_l) ELSE observaciones_vivo.xg_l END,
+                xg_v=CASE WHEN excluded.es_xg_real = 1 OR observaciones_vivo.es_xg_real = 0 THEN COALESCE(excluded.xg_v, observaciones_vivo.xg_v) ELSE observaciones_vivo.xg_v END,
+                inside_box_l=CASE WHEN excluded.inside_box_l > 0 THEN excluded.inside_box_l ELSE observaciones_vivo.inside_box_l END,
+                inside_box_v=CASE WHEN excluded.inside_box_v > 0 THEN excluded.inside_box_v ELSE observaciones_vivo.inside_box_v END,
+                es_xg_real=MAX(excluded.es_xg_real, COALESCE(observaciones_vivo.es_xg_real, 0)),
                 lambda_vivo_l=excluded.lambda_vivo_l, lambda_vivo_v=excluded.lambda_vivo_v,
-                jugada_clave=excluded.jugada_clave, jugada_mercado=excluded.jugada_mercado
+                jugada_clave=COALESCE(excluded.jugada_clave, observaciones_vivo.jugada_clave),
+                jugada_mercado=COALESCE(excluded.jugada_mercado, observaciones_vivo.jugada_mercado)
         `).run(
             id, pid, String(obs.ligaId || ''), String(obs.ligaNombre || ''),
             String(obs.local || ''), String(obs.visita || ''),
@@ -244,6 +268,9 @@ function guardarObservacionVivo(obs, dbOverride = null) {
             Number(d.deltaCorL) || 0, Number(d.deltaCorV) || 0,
             Number(obs.cambiosOfL) || 0, Number(obs.cambiosOfV) || 0,
             Number(obs.presionRec10L) || 0, Number(obs.presionRec10V) || 0,
+            U.num(xgLVal), U.num(xgVVal),
+            Math.max(0, Math.round(inBoxL)), Math.max(0, Math.round(inBoxV)),
+            esXgReal,
             U.num(obs.lambdaBaseL), U.num(obs.lambdaBaseV),
             U.num(obs.lambdaVivoL), U.num(obs.lambdaVivoV),
             obs.jugadaClave || null, obs.jugadaMercado || null
@@ -450,11 +477,29 @@ function extraerVectorML(r) {
     const presionRec10Diff = U.clamp((pRecL - pRecV) / 8, -1.5, 1.5);
     const presionRec10Sum = U.clamp((pRecL + pRecV) / 10, 0, 2);
 
+    // Calidad real de peligro: xG (API-Football real o ESPN por zona de tiro, con proxy continuo en filas viejas) + tiros dentro del área
+    const sotLNum = Number(r.sot_l) || 0, sotVNum = Number(r.sot_v) || 0;
+    const shLNum = Number(r.shots_l) || 0, shVNum = Number(r.shots_v) || 0;
+    const corLNum = Number(r.cor_l) || 0, corVNum = Number(r.cor_v) || 0;
+    const xgL = (r.xg_l !== null && r.xg_l !== undefined && Number.isFinite(Number(r.xg_l)))
+        ? Number(r.xg_l)
+        : (0.19 * sotLNum + 0.045 * Math.max(shLNum - sotLNum, 0) + 0.03 * corLNum);
+    const xgV = (r.xg_v !== null && r.xg_v !== undefined && Number.isFinite(Number(r.xg_v)))
+        ? Number(r.xg_v)
+        : (0.19 * sotVNum + 0.045 * Math.max(shVNum - sotVNum, 0) + 0.03 * corVNum);
+    const xgSum = U.clamp((xgL + xgV) / 3.5, 0, 2);
+    const xgDiff = U.clamp((xgL - xgV) / 2.5, -1.5, 1.5);
+    const inL = Number(r.inside_box_l) || 0;
+    const inV = Number(r.inside_box_v) || 0;
+    const insideBoxSum = U.clamp((inL + inV) / 14, 0, 2);
+    const insideBoxDiff = U.clamp((inL - inV) / 10, -1.5, 1.5);
+
     return [
         1, minFrac, gDiff, sotDiff, sotSum, corSum, dSotSum, rojasAbs, lamSum,
         shotsSum, posDiff, clrSum, blkSum, lamDiff, absGDiff,
         preDiff, rankDiffNorm, formGfDiffNorm,
-        cambiosOfDiff, cambiosOfSum, presionRec10Diff, presionRec10Sum
+        cambiosOfDiff, cambiosOfSum, presionRec10Diff, presionRec10Sum,
+        xgSum, xgDiff, insideBoxSum, insideBoxDiff
     ];
 }
 

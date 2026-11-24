@@ -664,17 +664,18 @@ test('Machine Learning real (GBDT binario + GBDT 1X2 multiclase + captura cuotas
     }
 });
 
-test('backtest_roi audita Brier out-of-sample, deduplica Paper Trading y features ML suman 22', () => {
+test('backtest_roi audita Brier out-of-sample, deduplica Paper Trading y features ML suman 26 (incluye xG y tiros en área)', () => {
     const fs = require('fs');
     const { DatabaseSync } = require('node:sqlite');
     const BT = require('./ia/backtest_roi');
 
-    // 1. Vector de 22 features con cuotas pre-partido, tabla, forma, cambios tácticos y presión 10'
-    const vFav = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 1.45, pre_d: 4.5, pre_a: 7.0, rank_diff: 10, form_gf_diff: 1.2, cambios_of_l: 1, presion_rec10_l: 5.0 });
-    const vDog = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 6.5, pre_d: 4.2, pre_a: 1.5, rank_diff: -8, form_gf_diff: -1.0, cambios_of_v: 1, presion_rec10_v: 5.0 });
-    assert.equal(vFav.length, 22);
+    // 1. Vector de 26 features con cuotas pre-partido, tabla, forma, cambios tácticos, presión 10', xG y tiros dentro del área
+    const vFav = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 1.45, pre_d: 4.5, pre_a: 7.0, rank_diff: 10, form_gf_diff: 1.2, cambios_of_l: 1, presion_rec10_l: 5.0, xg_l: 1.85, xg_v: 0.30, inside_box_l: 8, inside_box_v: 1 });
+    const vDog = MC.extraerVectorML({ minuto: 45, goles_l: 0, goles_v: 0, pre_h: 6.5, pre_d: 4.2, pre_a: 1.5, rank_diff: -8, form_gf_diff: -1.0, cambios_of_v: 1, presion_rec10_v: 5.0, xg_l: 0.25, xg_v: 1.70, inside_box_l: 1, inside_box_v: 7 });
+    assert.equal(vFav.length, 26);
     assert.ok(vFav[15] > vDog[15] && vFav[16] > vDog[16] && vFav[17] > vDog[17]);
     assert.ok(vFav[18] > vDog[18] && vFav[20] > vDog[20]);
+    assert.ok(vFav[23] > vDog[23] && vFav[25] > vDog[25], 'xG diff y tiros en área diff deben reflejar dominio real');
 
     // 2. Paper trading deduplicado por partido + calibración en SQLite en memoria
     const dbMem = new DatabaseSync(':memory:');
@@ -725,7 +726,27 @@ test('backtest_roi audita Brier out-of-sample, deduplica Paper Trading y feature
         }
 
         const wf = MC.entrenarWalkForward(dbMem);
-        assert.equal(wf.numFeatures, 22);
+        assert.equal(wf.numFeatures, 26);
+
+        // Verificar persistencia de xG real y que una captura ESPN posterior en el mismo minuto no sobreescribe es_xg_real=1
+        MC.guardarObservacionVivo({
+            partidoId: 'XG_KEEP', ligaId: 'eng.1', ligaNombre: 'Premier', local: 'A', visita: 'B',
+            minuto: 50, golesL: 1, golesV: 0,
+            statsL: { shotsOnTarget: 4, totalShots: 9, expectedGoals: 1.62, shotsInsideBox: 7 },
+            statsV: { shotsOnTarget: 1, totalShots: 3, expectedGoals: 0.28, shotsInsideBox: 2 },
+            xgRealL: 1.62, xgRealV: 0.28, insideBoxL: 7, insideBoxV: 2, esXgReal: true
+        }, dbMem);
+        MC.guardarObservacionVivo({
+            partidoId: 'XG_KEEP', ligaId: 'eng.1', ligaNombre: 'Premier', local: 'A', visita: 'B',
+            minuto: 50, golesL: 1, golesV: 0,
+            statsL: { shotsOnTarget: 4, totalShots: 9 },
+            statsV: { shotsOnTarget: 1, totalShots: 3 },
+            xgL: 0.90, xgV: 0.50, insideBoxL: 0, insideBoxV: 0, esXgReal: false
+        }, dbMem);
+        const rowXG = dbMem.prepare(`SELECT xg_l, xg_v, inside_box_l, inside_box_v, es_xg_real FROM observaciones_vivo WHERE id = 'XG_KEEP_m50'`).get();
+        assert.equal(rowXG.xg_l, 1.62);
+        assert.equal(rowXG.inside_box_l, 7);
+        assert.equal(rowXG.es_xg_real, 1);
         const aud = BT.auditarSistemaCompleto(dbMem, wf);
         assert.equal(aud.calibracion.disponible, true);
         assert.ok(aud.calibracion.brierGolModelo < aud.calibracion.brierGolBaseline);

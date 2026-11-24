@@ -1258,6 +1258,13 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                     cambiosOfV: estado.balanceCambiosV || 0,
                     presionRec10L: estado.presionRec10L || 0,
                     presionRec10V: estado.presionRec10V || 0,
+                    xgRealL: estado.usaXGReal ? estado.xgRealL : null,
+                    xgRealV: estado.usaXGReal ? estado.xgRealV : null,
+                    xgL: estado.xgVivoL,
+                    xgV: estado.xgVivoV,
+                    insideBoxL: Number.isFinite(estado.shotsInsideBoxL) ? estado.shotsInsideBoxL : (info.contextoVivo?.tirosAreaL || 0),
+                    insideBoxV: Number.isFinite(estado.shotsInsideBoxV) ? estado.shotsInsideBoxV : (info.contextoVivo?.tirosAreaV || 0),
+                    esXgReal: Boolean(estado.usaXGReal),
                     lambdaBaseL: base.lambdaBaseL,
                     lambdaBaseV: base.lambdaBaseV,
                     lambdaVivoL: estado.lambdaVivoL,
@@ -1270,6 +1277,48 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                     formaV
                 });
             }
+        } catch (e) {}
+    } else if (!process.env.NODE_TEST_CONTEXT && MEMORIA_CASOS && info.esEnVivo && info.telemetriaDisponible && info.apiFootball?.disponible) {
+        // Aunque /radar corra con guardarSnapshot:false (para no duplicar predicciones_ia),
+        // aprovechamos y guardamos el snapshot oro de API-Football (xG real + tiros en área + cuotas live)
+        // en observaciones_vivo para entrenar el ML a $0.
+        try {
+            MEMORIA_CASOS.guardarObservacionVivo({
+                partidoId: info.partidoId,
+                ligaId: info.ligaId,
+                ligaNombre: info.ligaNombre,
+                local: info.local.nombre,
+                visita: info.visitante.nombre,
+                minuto: info.minuto,
+                golesL: info.local.goles,
+                golesV: info.visitante.goles,
+                statsL: info.statsL,
+                statsV: info.statsV,
+                rojasL: info.local.rojas,
+                rojasV: info.visitante.rojas,
+                delta,
+                cambiosOfL: estado.balanceCambiosL || 0,
+                cambiosOfV: estado.balanceCambiosV || 0,
+                presionRec10L: estado.presionRec10L || 0,
+                presionRec10V: estado.presionRec10V || 0,
+                xgRealL: estado.usaXGReal ? estado.xgRealL : null,
+                xgRealV: estado.usaXGReal ? estado.xgRealV : null,
+                xgL: estado.xgVivoL,
+                xgV: estado.xgVivoV,
+                insideBoxL: Number.isFinite(estado.shotsInsideBoxL) ? estado.shotsInsideBoxL : (info.contextoVivo?.tirosAreaL || 0),
+                insideBoxV: Number.isFinite(estado.shotsInsideBoxV) ? estado.shotsInsideBoxV : (info.contextoVivo?.tirosAreaV || 0),
+                esXgReal: Boolean(estado.usaXGReal),
+                lambdaBaseL: base.lambdaBaseL,
+                lambdaBaseV: base.lambdaBaseV,
+                lambdaVivoL: estado.lambdaVivoL,
+                lambdaVivoV: estado.lambdaVivoV,
+                jugadaClave: seleccion.jugada?.clave || null,
+                jugadaMercado: seleccion.jugada?.mercado || null,
+                cuotas: info.cuotas || null,
+                tabla: info.tabla || null,
+                formaL,
+                formaV
+            });
         } catch (e) {}
     }
 

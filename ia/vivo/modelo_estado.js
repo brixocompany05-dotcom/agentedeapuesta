@@ -604,7 +604,12 @@ function calcularEstadoEnVivo(ctx) {
             cambios_of_l: balanceCambiosL,
             cambios_of_v: balanceCambiosV,
             presion_rec10_l: presionRec10L,
-            presion_rec10_v: presionRec10V
+            presion_rec10_v: presionRec10V,
+            xg_l: usaXGReal ? xgRealL : xgVivoL,
+            xg_v: usaXGReal ? xgRealV : xgVivoV,
+            inside_box_l: insideL !== null ? insideL : (cv?.tirosAreaL || 0),
+            inside_box_v: insideV !== null ? insideV : (cv?.tirosAreaV || 0),
+            es_xg_real: usaXGReal ? 1 : 0
         };
         const pML = MEMORIA_CASOS.predecirProbGolAdicionalML(mlInput);
         if (Number.isFinite(pML)) {
