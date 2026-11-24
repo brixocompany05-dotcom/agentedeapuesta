@@ -3453,6 +3453,42 @@ test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto
     assert.equal(selTicketGoles.operar, true);
     assert.equal(selTicketGoles.jugada.clave, 'OVER_1.5', 'En modoTicket, un partido con over15=0.91 y over25=0.74 debe elegir OVER_1.5 seguro');
     assert.ok(selTicketGoles.jugada.prob >= 0.82, `Prob calibrada de OVER_1.5 debe pasar piso Seguro (>=0.82), dio ${selTicketGoles.jugada.prob}`);
+
+    // 7. Partido abierto goleador (línea 3.5 y ambos anotan >=1.10 GF) prefiere OVER_1.5 sobre GOL_L_0.5;
+    //    contra rival sin gol (0.80 GF) mantiene GOL_L_0.5; y limpiarNombreCiudad corrige "Bodø/Glimt" -> "Bodø"
+    const CLIMA_MOD = require('./ia/vivo/clima_estadio');
+    assert.equal(CLIMA_MOD.limpiarNombreCiudad('Bodø/Glimt'), 'Bodø');
+    const selAbierto = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'TK_OPEN', ligaId: 'uefa.champions', ligaNombre: 'UEFA Champions League',
+            local: { nombre: 'Bodo/Glimt' }, visitante: { nombre: 'LASK Linz' },
+            cuotas: { H: 1.40, D: 5.50, A: 6.50, lineaTotales: 3.5, Over: 1.65, Under: 2.25 }
+        },
+        estado: {
+            lambdaBaseL: 2.65, lambdaBaseV: 1.20,
+            probs: { L: 0.68, E: 0.17, V: 0.15, '1X': 0.85, X2: 0.32, dnbL: 0.82, dnbV: 0.18, over15: 0.89, over25: 0.73, under25: 0.27, btts: 0.64 }
+        },
+        formaL: { pj: 10, gfMedio: 2.0, gcMedio: 1.2, tasaOver15: 0.80, tasaOver25: 0.60 },
+        formaV: { pj: 10, gfMedio: 2.2, gcMedio: 1.6, tasaOver15: 1.00, tasaOver25: 0.90 },
+        modoTicket: true
+    });
+    assert.equal(selAbierto.jugada.clave, 'OVER_1.5', 'En partido abierto línea 3.5 con ambos anotando debe preferir OVER_1.5 sobre GOL_L_0.5');
+
+    const selRivalSinGol = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'TK_ONE_SIDE', ligaId: 'eng.2', ligaNombre: 'Championship',
+            local: { nombre: 'Cardiff City' }, visitante: { nombre: 'Preston' },
+            cuotas: { H: 1.49, D: 5.00, A: 5.75, lineaTotales: 3.5, Over: 2.05, Under: 1.74 }
+        },
+        estado: {
+            lambdaBaseL: 2.36, lambdaBaseV: 1.13,
+            probs: { L: 0.64, E: 0.19, V: 0.17, '1X': 0.83, X2: 0.36, dnbL: 0.80, dnbV: 0.20, over15: 0.84, over25: 0.65, under25: 0.35, btts: 0.61 }
+        },
+        formaL: { pj: 10, gfMedio: 2.0, gcMedio: 2.0, tasaOver15: 0.80, tasaOver25: 0.80 },
+        formaV: { pj: 10, gfMedio: 0.83, gcMedio: 1.85, tasaOver15: 0.70, tasaOver25: 0.40 },
+        modoTicket: true
+    });
+    assert.equal(selRivalSinGol.jugada.clave, 'GOL_L_0.5', 'Contra rival con 0.83 GF debe mantener GOL_L_0.5 en vez de OVER_1.5');
 });
 
 

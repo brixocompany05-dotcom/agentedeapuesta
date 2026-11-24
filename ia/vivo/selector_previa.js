@@ -399,11 +399,27 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
     if (modoTicket) {
         // En /hoy (tickets combinados) prima la certeza calibrada real sobre cazar cuota:
         // jamás descartar un OVER_1.5 (85%) o 1X (86%) porque un Gana Local (63%) tenga más lift.
+        // Además, si el partido es claramente abierto y goleador (línea >= 3.0 o Over 2.5 <= 1.65 y
+        // ambos equipos anotan >= 1.10 GF), prefiere OVER_1.5 sobre GOL_L/V_0.5 (cubre sorpresa 0-2 y paga mejor).
+        const partidoAbiertoGoleador = Boolean(
+            (p.over15 || 0) >= 0.87 &&
+            Math.min(lamL, lamV) >= 1.00 &&
+            (formaL?.gfMedio ?? lamL) >= 1.10 &&
+            (formaV?.gfMedio ?? lamV) >= 1.10 &&
+            ((Number(c?.lineaTotales) >= 3.0) || (Number(cOver25) > 1.01 && Number(cOver25) <= 1.65))
+        );
+        const effProbTicket = (cand) => {
+            let pr = Number(cand.prob) || 0;
+            if (partidoAbiertoGoleador && cand.clave === 'OVER_1.5') pr += 0.06;
+            return pr;
+        };
         candidatos.sort((a, b) => {
             const htA = String(a.clave || '').startsWith('HT_') ? 1 : 0;
             const htB = String(b.clave || '').startsWith('HT_') ? 1 : 0;
             if (htA !== htB) return htA - htB;
-            if (Math.abs((b.prob || 0) - (a.prob || 0)) > 0.015) return (b.prob || 0) - (a.prob || 0);
+            const eA = effProbTicket(a);
+            const eB = effProbTicket(b);
+            if (Math.abs(eB - eA) > 0.015) return eB - eA;
             return b.score - a.score;
         });
     } else {

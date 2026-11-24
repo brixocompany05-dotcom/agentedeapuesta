@@ -39,8 +39,14 @@ function evaluarClimaEstadio({ precipitacionMm = 0, vientoKmh = 0, weatherCode =
     };
 }
 
+function limpiarNombreCiudad(ciudad) {
+    return String(ciudad || '')
+        .split(/[\/,(]/)[0]
+        .trim();
+}
+
 async function geocodificarCiudad(ciudad, pais = '') {
-    const q = String(ciudad || '').trim();
+    const q = limpiarNombreCiudad(ciudad);
     if (!q || q.length < 2) return null;
     const clave = `${q.toLowerCase()}|${String(pais || '').toLowerCase()}`;
     const cached = cacheGeo.get(clave);
@@ -115,6 +121,7 @@ async function obtenerClimaEstadio({ ciudad, pais = '', fecha = null } = {}, opt
 }
 
 module.exports = {
+    limpiarNombreCiudad,
     evaluarClimaEstadio,
     obtenerClimaEstadio
 };
