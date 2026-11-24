@@ -813,12 +813,13 @@ async function procesarConsulta(mensaje, partidos) {
     if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|que tal|como estas|que haces|saludos|\/start|\/ayuda|menu)$/i.test(texto)) {
         return `<b>PANEL PRINCIPAL</b>\n` +
                `<pre>\n` +
-               `Comando    │ Uso\n` +
-               `───────────┼──────────────────────\n` +
-               `/radar     │ Jugadas en vivo ahora\n` +
-               `/hoy       │ Tickets de hoy\n` +
-               `/alertas   │ Avisos Oro (on/off)\n` +
-               `/historial │ Mis aciertos y fallos\n` +
+               `Comando    | Uso\n` +
+               `-----------+----------------------\n` +
+               `/radar     | Jugadas en vivo ahora\n` +
+               `/hoy       | Tickets de hoy\n` +
+               `/encurso   | Mis jugadas activas\n` +
+               `/historial | Mis resultados\n` +
+               `/alertas   | Avisos Oro (on/off)\n` +
                `</pre>\n` +
                `O escribe directo un partido (ej: Arsenal vs Chelsea).`;
     }
@@ -840,9 +841,9 @@ async function procesarConsulta(mensaje, partidos) {
             : 'disponible';
         return `🚨 <b>ALERTAS NIVEL ORO</b>\n` +
                `<pre>\n` +
-               `Estado       │ ${estadoTxt}\n` +
-               `Hoy enviadas │ ${st.enviadasHoy} / ${st.maxDia}\n` +
-               `Datos Pro    │ ${cuotaTxt}\n` +
+               `Estado       | ${estadoTxt}\n` +
+               `Hoy enviadas | ${st.enviadasHoy} / ${st.maxDia}\n` +
+               `Datos Pro    | ${cuotaTxt}\n` +
                `</pre>\n` +
                `<i>Solo te escribo cuando detecto una jugada 🥇 NIVEL ORO confirmada (máx. ${st.maxDia}/día).</i>\n` +
                `Usa <b>/alertas on</b> o <b>/alertas off</b> para cambiarlo.`;
@@ -854,7 +855,22 @@ async function procesarConsulta(mensaje, partidos) {
         return formatearResumenAprendizaje();
     }
 
-    // 4.5 Historial de pronósticos (/historial, /historial radar, /historial hoy)
+    // 4.4 Jugadas en curso / pendientes (/encurso, /pendientes, /activas) — separado de /historial
+    if (/^\/?(encurso|en\s+curso|pendientes|activas)(?:\s+(radar|vivo|hoy|previa))?$/i.test(texto)) {
+        const mCur = texto.match(/^\/?(?:encurso|en\s+curso|pendientes|activas)(?:\s+(radar|vivo|hoy|previa))?$/i);
+        const sub = (mCur && mCur[1]) ? mCur[1].toLowerCase() : 'todos';
+        const filtro = (sub === 'radar' || sub === 'vivo') ? 'radar' : ((sub === 'hoy' || sub === 'previa') ? 'hoy' : 'todos');
+        const BT = require('./ia/backtest_roi');
+        const histVivo = BT.obtenerHistorialReciente(20);
+        let rp = null;
+        try {
+            const PREV_AP = require('./ia/previa_aprendizaje');
+            rp = PREV_AP.resumenPreviaAuditoria(12);
+        } catch (e) {}
+        return BT.formatearEnCursoUsuario(histVivo, rp, { filtro });
+    }
+
+    // 4.5 Historial de pronósticos cerrados (/historial, /historial radar, /historial hoy)
     if (/^\/?(historial|paper|pronosticos|aciertos)(?:\s+(radar|vivo|hoy|previa))?$/i.test(texto)) {
         const mHist = texto.match(/^\/?(?:historial|paper|pronosticos|aciertos)(?:\s+(radar|vivo|hoy|previa))?$/i);
         const sub = (mHist && mHist[1]) ? mHist[1].toLowerCase() : 'todos';

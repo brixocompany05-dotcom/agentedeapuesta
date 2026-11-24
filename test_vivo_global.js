@@ -3186,7 +3186,24 @@ test('54. Interfaz profesional en tablas (<pre>): /historial 100% usuario sin [A
     }
     assert.equal(repTodos.includes('Oculto'), false, 'Jamás debe mostrar picks [Auto] del segundo plano en /historial');
     assert.equal(repTodos.includes('Auto X'), false, 'Jamás debe mostrar pendientes [Auto] en /historial');
+    assert.equal(repTodos.includes('Napoli-Torino'), false, '/historial no debe mezclar partidos pendientes (van en /encurso)');
+    assert.equal(repTodos.includes('Lyon-Lens'), false, '/historial no debe mezclar partidos en vivo activos (van en /encurso)');
     assert.equal(repTodos.includes('%'), false);
+
+    // 1B. /encurso separado en 2 tablas ASCII (solo pendientes del usuario, cero cerrados y cero [Auto])
+    const repCur = BT.formatearEnCursoUsuario(histMock, previaMock, { filtro: 'todos' });
+    assert.equal((repCur.match(/<pre>/g) || []).length, 2, '/encurso debe mostrar 2 tablas separadas');
+    assert.match(repCur, /Napoli-Torino/);
+    assert.match(repCur, /Lyon-Lens/);
+    assert.equal(repCur.includes('Liverp-Fulham'), false, '/encurso no debe mostrar resultados ya cerrados');
+    assert.equal(repCur.includes('Auto X'), false, '/encurso no debe mostrar pendientes [Auto]');
+    for (const m of repCur.matchAll(/<pre>\n([\s\S]*?)\n<\/pre>/g)) {
+        for (const ln of m[1].split('\n')) {
+            assert.ok(ln.length <= 38, `Línea de tabla /encurso demasiado ancha (${ln.length} chars): ${ln}`);
+        }
+    }
+    const rEncursoCmd = await AF.procesarConsulta('/encurso', []);
+    assert.match(rEncursoCmd, /JUGADAS EN CURSO \/ PENDIENTES/);
 
     const repHoy = BT.formatearInformeUsuario(histMock, previaMock, { filtro: 'hoy' });
     assert.equal((repHoy.match(/<pre>/g) || []).length, 1);

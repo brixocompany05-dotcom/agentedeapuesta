@@ -785,20 +785,17 @@ function formatearInformeUsuario(histVivo, resumenPrevia = null, { filtro = 'tod
         : (modo === 'hoy' ? '📋 <b>MI HISTORIAL DE PRONÓSTICOS · PRE-PARTIDO</b>' : '📋 <b>MI HISTORIAL DE PRONÓSTICOS</b>');
     const partes = [titulo, ''];
 
-    // TABLA 1 (TOTALMENTE SEPARADA): PRONÓSTICOS PRE-PARTIDO (/hoy)
+    // TABLA 1 (SOLO CERRADOS): PRONÓSTICOS PRE-PARTIDO (/hoy) — CERO pendientes mezclados
     if (modo !== 'radar') {
         const limH = modo === 'hoy' ? 12 : 6;
         const filasHoy = [];
-        for (const p of pendHoy.slice(0, 5)) {
-            filasHoy.push([parCorto(p.local, p.visitante), mercadoCorto(p.mercado), '...']);
-        }
         for (const u of picksHoy.slice(0, limH)) {
             const est = Number(u.acierto_jugada) === 1 ? 'OK' : 'X';
             const marc = (u.goles_l !== null && u.goles_v !== null) ? `${u.goles_l}-${u.goles_v}` : '';
             filasHoy.push([parCorto(u.local, u.visitante), mercadoCorto(u.mercado), marc ? `${est} ${marc}` : est]);
         }
         if (!filasHoy.length) {
-            filasHoy.push(['Sin jugadas', '-', '-']);
+            filasHoy.push(['Sin cerradas', '-', '-']);
         }
         const tablaHoy = construirTablaAscii(['Partido', 'Jugada', 'Res'], filasHoy, [13, 10, 6]);
         partes.push(
@@ -808,22 +805,18 @@ function formatearInformeUsuario(histVivo, resumenPrevia = null, { filtro = 'tod
         );
     }
 
-    // TABLA 2 (TOTALMENTE SEPARADA): RADAR EN VIVO (solo lo que pediste, cero [Auto])
+    // TABLA 2 (SOLO CERRADOS): RADAR EN VIVO (solo lo que pediste, cero [Auto], cero pendientes)
     if (modo !== 'hoy') {
         if (partes.length > 2) partes.push('');
         const limV = modo === 'radar' ? 12 : 6;
         const filasVivo = [];
-        for (const p of pendVivo.slice(0, 5)) {
-            const minTxt = p.minuto !== null && p.minuto !== undefined ? `${p.minuto}'` : '...';
-            filasVivo.push([parCorto(p.local, p.visitante), mercadoCorto(p.mercado), minTxt]);
-        }
         for (const p of picksVivo.slice(0, limV)) {
             const est = p.esNula ? 'NUL' : (p.gano ? 'OK' : 'X');
             const marc = p.marcadorFinal ? sinAcento(p.marcadorFinal).replace(/\s+/g, '') : '';
             filasVivo.push([parCorto(p.local, p.visitante), mercadoCorto(p.mercado), marc ? `${est} ${marc}` : est]);
         }
         if (!filasVivo.length) {
-            filasVivo.push(['Sin jugadas', '-', '-']);
+            filasVivo.push(['Sin cerradas', '-', '-']);
         }
         const tablaVivo = construirTablaAscii(['Partido', 'Jugada', 'Res'], filasVivo, [13, 10, 6]);
         const notaNula = vNul > 0 ? ` · Nulas ${vNul}` : '';
@@ -835,8 +828,109 @@ function formatearInformeUsuario(histVivo, resumenPrevia = null, { filtro = 'tod
     }
 
     if (modo === 'todos') {
-        partes.push(`<i>Filtros: /historial hoy · /historial radar</i>`);
+        partes.push(`<i>En curso: /encurso · Filtros: /historial hoy · /historial radar</i>`);
     }
+    return partes.join('\n');
+}
+
+/**
+ * Comando separado /encurso: muestra EXCLUSIVAMENTE jugadas activas/pendientes
+ * del usuario en 2 tablas ASCII separadas (Pre-partido y Radar En Vivo), cero cerradas y cero [Auto].
+ */
+function formatearEnCursoUsuario(histVivo, resumenPrevia = null, { filtro = 'todos' } = {}) {
+    const modo = String(filtro || 'todos').toLowerCase();
+    const limpiar = s => String(s || '')
+        .replace(/%/g, ' pct')
+        .replace(/@(\d)/g, '$1')
+        .replace(/@/g, '')
+        .replace(/1\.er/gi, '1er')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+    const sinAcento = s => limpiar(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const trunc = (s, max) => {
+        const t = sinAcento(s);
+        return t.length > max ? t.slice(0, max) : t;
+    };
+    const equipoCorto = (nombre, max = 6) => {
+        const raw = sinAcento(nombre);
+        if (/^Manchester City$/i.test(raw)) return trunc('ManCity', max);
+        if (/^Manchester United$/i.test(raw)) return trunc('ManUtd', max);
+        if (/^Real Madrid$/i.test(raw)) return trunc('Madrid', max);
+        if (/^Real Betis$/i.test(raw)) return trunc('Betis', max);
+        const l = raw
+            .replace(/^(FC|CF|AC|SC|AS|CD|CA|UD|SD|FK|SK|NK|BK|IF|SV|RB)\s+/i, '')
+            .replace(/\s+(FC|CF|SC|United|City|Rotterdam|Eindhoven|Town|Athletic|North End|Wanderers|Linz|Athens|Bratislava)$/i, '')
+            .trim();
+        return trunc(l || raw || '-', max);
+    };
+    const parCorto = (loc, vis) => `${equipoCorto(loc, 6)}-${equipoCorto(vis, 6)}`;
+    const mercadoCorto = (m) => {
+        const s = sinAcento(m);
+        if (/mas de 1\.5/i.test(s)) return 'Mas 1.5';
+        if (/mas de 2\.5/i.test(s)) return 'Mas 2.5';
+        if (/menos de 2\.5/i.test(s)) return 'Menos 2.5';
+        if (/anota mas de 0\.5|al menos 1 gol/i.test(s)) {
+            const eq = s.split(/\s+anota\b/i)[0];
+            return `${equipoCorto(eq, 5)} +0.5`;
+        }
+        if (/doble oportunidad 1x|o empate \(1x\)/i.test(s)) {
+            const eq = s.split(/\s+o empate/i)[0];
+            return `${equipoCorto(eq, 7)} 1X`;
+        }
+        if (/doble oportunidad x2|o empate \(x2\)/i.test(s)) {
+            const eq = s.split(/\s+o empate/i)[0];
+            return `${equipoCorto(eq, 7)} X2`;
+        }
+        if (/sin empate|dnb/i.test(s)) {
+            const eq = s.split(/\s*[\(\-—]/)[0];
+            return `${equipoCorto(eq, 6)} DNB`;
+        }
+        return trunc(s, 10);
+    };
+    const construirTablaAscii = (headers, rows, anchosFijos) => {
+        const anchos = headers.map((h, col) =>
+            Math.max(anchosFijos[col] || h.length, h.length, ...rows.map(r => String(r[col] ?? '').length))
+        );
+        const sep = anchos.map(w => '-'.repeat(w)).join('-+-');
+        const linea = (vals) => vals.map((v, col) => String(v ?? '').padEnd(anchos[col])).join(' | ');
+        return [linea(headers), sep, ...rows.map(r => linea(r))].join('\n');
+    };
+
+    const pendVivo = (Array.isArray(histVivo?.pendientes) ? histVivo.pendientes : []).filter(p => p.mostradoAlUsuario);
+    const pendHoy = Array.isArray(resumenPrevia?.pendientes) ? resumenPrevia.pendientes : [];
+
+    const partes = [`⏳ <b>JUGADAS EN CURSO / PENDIENTES</b>`, ''];
+
+    if (modo !== 'radar') {
+        const filasHoy = pendHoy.slice(0, 10).map(p => [
+            parCorto(p.local, p.visitante),
+            mercadoCorto(p.mercado),
+            'PEND'
+        ]);
+        if (!filasHoy.length) filasHoy.push(['Ninguna', '-', '-']);
+        const tHoy = construirTablaAscii(['Partido', 'Jugada', 'Est'], filasHoy, [13, 10, 4]);
+        partes.push(
+            `📅 <b>PRE-PARTIDO (/hoy)</b> (${pendHoy.length})`,
+            `<pre>\n${tHoy}\n</pre>`
+        );
+    }
+
+    if (modo !== 'hoy') {
+        if (partes.length > 2) partes.push('');
+        const filasVivo = pendVivo.slice(0, 10).map(p => [
+            parCorto(p.local, p.visitante),
+            mercadoCorto(p.mercado),
+            p.minuto !== null && p.minuto !== undefined ? `${p.minuto}'` : 'VIVO'
+        ]);
+        if (!filasVivo.length) filasVivo.push(['Ninguna', '-', '-']);
+        const tVivo = construirTablaAscii(['Partido', 'Jugada', 'Min'], filasVivo, [13, 10, 4]);
+        partes.push(
+            `📡 <b>RADAR EN VIVO (tuyas)</b> (${pendVivo.length})`,
+            `<pre>\n${tVivo}\n</pre>`
+        );
+    }
+
+    partes.push(`<i>Resultados cerrados: /historial</i>`);
     return partes.join('\n');
 }
 
@@ -848,5 +942,6 @@ module.exports = {
     formatearAuditoriaTexto,
     obtenerHistorialReciente,
     formatearHistorialTexto,
-    formatearInformeUsuario
+    formatearInformeUsuario,
+    formatearEnCursoUsuario
 };

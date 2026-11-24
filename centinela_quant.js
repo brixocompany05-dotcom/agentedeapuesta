@@ -124,7 +124,7 @@ function guardarAlertaEnHistorial(alerta) {
 }
 
 // Comandos locales de consulta directa (cero tickets, cero bankroll, cero sermones)
-const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|aprendizaje|conocimiento|historial|paper|pronosticos|aciertos|alertas|\/start|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/paper|\/pronosticos|\/aciertos|\/alertas)\b/i;
+const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|aprendizaje|conocimiento|historial|encurso|en\s+curso|pendientes|activas|paper|pronosticos|aciertos|alertas|\/start|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/encurso|\/pendientes|\/activas|\/paper|\/pronosticos|\/aciertos|\/alertas)\b/i;
 
 const MAX_ALERTAS_ORO_DIA = 5;
 const estadoAlertasOro = {
@@ -327,7 +327,7 @@ async function procesarUpdateTelegram(item, conf) {
         } catch (e) {
             respuesta = `Error al resolver comando: ${e.message}`;
         }
-    } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa|alertas|historial)\b/i.test(textoOriginal)) {
+    } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa|alertas|historial|encurso|pendientes|activas)\b/i.test(textoOriginal)) {
         respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Top 5 pre-partido\n/alertas — Avisos Nivel Oro (on/off)\n/historial — Mis aciertos y fallos`;
     } else {
         try {
@@ -744,8 +744,9 @@ async function configurarComandosBot() {
         const comandos = [
             { command: "radar", description: "Jugadas en vivo ahora" },
             { command: "hoy", description: "Tickets pre-partido de hoy" },
-            { command: "alertas", description: "Avisos automáticos Nivel Oro (on/off)" },
-            { command: "historial", description: "Mis aciertos y fallos (en tablas)" }
+            { command: "encurso", description: "Mis jugadas activas/pendientes" },
+            { command: "historial", description: "Mis resultados cerrados" },
+            { command: "alertas", description: "Avisos automáticos Nivel Oro (on/off)" }
         ];
 
         const res = await fetch(url, {
