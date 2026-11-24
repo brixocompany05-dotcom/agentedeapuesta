@@ -11,6 +11,7 @@ const U = require('../util');
 const ODDS = require('../odds_feed');
 const API_FOOTBALL = require('./api_football');
 const CLIMA = require('./clima_estadio');
+const PLANTILLA_XG = require('./plantilla_xg');
 const {
     obtenerPartidosGlobal,
     obtenerResumenEnVivoESPN,
@@ -168,15 +169,36 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
     const candidatos = [];
     const bloqueosPrevia = [];
     const climaSevero = Boolean(info?.clima?.penalizaOver);
-    const bajasL = info?.lesionesPrevia?.bajasMasivasL ? (info.lesionesPrevia.bajasL?.length || 3) : 0;
-    const bajasV = info?.lesionesPrevia?.bajasMasivasV ? (info.lesionesPrevia.bajasV?.length || 3) : 0;
+    const impLes = info?.impactoLesiones || null;
+    // Si tenemos cruce de lesiones con plantilla ESPN, pesa titulares/estrellas/arquero e ignora suplentes irrelevantes;
+    // si no, cae al conteo crudo de bajasMasivas (>= 3 bajas confirmadas).
+    const bajaCriticaL = impLes
+        ? Boolean(impLes.bajaCriticaL && !impLes.soloSuplentesL)
+        : Boolean(info?.lesionesPrevia?.bajasMasivasL);
+    const bajaCriticaV = impLes
+        ? Boolean(impLes.bajaCriticaV && !impLes.soloSuplentesV)
+        : Boolean(info?.lesionesPrevia?.bajasMasivasV);
+    const faltaArqueroL = Boolean(impLes?.faltaArqueroL);
+    const faltaArqueroV = Boolean(impLes?.faltaArqueroV);
+    const bajasL = info?.lesionesPrevia?.bajasL?.length || 0;
+    const bajasV = info?.lesionesPrevia?.bajasV?.length || 0;
     const esPartidoCopa = /\b(champions|europa|conference|libertadores|sudamericana|copa|cup|pokal|coupe|ta[cç]a)\b/i.test(`${info?.ligaId || ''} ${info?.ligaNombre || ''}`);
     const copaCercaL = !esPartidoCopa && formaL?.proximoTorneoImportante && formaL.proximoTorneoImportante.dias <= 3.5 ? formaL.proximoTorneoImportante : null;
     const copaCercaV = !esPartidoCopa && formaV?.proximoTorneoImportante && formaV.proximoTorneoImportante.dias <= 3.5 ? formaV.proximoTorneoImportante : null;
 
     if (climaSevero) bloqueosPrevia.push(`Clima adverso en estadio (${info.clima.resumen}): mercados de goles vetados.`);
-    if (bajasL >= 3) bloqueosPrevia.push(`${local} llega con ${bajasL} bajas confirmadas por lesión/sanción.`);
-    if (bajasV >= 3) bloqueosPrevia.push(`${visita} llega con ${bajasV} bajas confirmadas por lesión/sanción.`);
+    if (bajaCriticaL) {
+        const nomCritL = [...(impLes?.L?.estrellasFuera || []), impLes?.L?.arqueroTitularFuera].filter(Boolean);
+        bloqueosPrevia.push(nomCritL.length
+            ? `Baja crítica en ${local}: ${nomCritL.join(', ')} fuera.`
+            : `${local} llega con ${bajasL || impLes?.L?.titularesFuera || 3} bajas relevantes confirmadas.`);
+    }
+    if (bajaCriticaV) {
+        const nomCritV = [...(impLes?.V?.estrellasFuera || []), impLes?.V?.arqueroTitularFuera].filter(Boolean);
+        bloqueosPrevia.push(nomCritV.length
+            ? `Baja crítica en ${visita}: ${nomCritV.join(', ')} fuera.`
+            : `${visita} llega con ${bajasV || impLes?.V?.titularesFuera || 3} bajas relevantes confirmadas.`);
+    }
     if (copaCercaL) bloqueosPrevia.push(`Riesgo de rotación en ${local}: juega ${copaCercaL.liga} en ${copaCercaL.dias} días.`);
     if (copaCercaV) bloqueosPrevia.push(`Riesgo de rotación en ${visita}: juega ${copaCercaV.liga} en ${copaCercaV.dias} días.`);
 
@@ -187,11 +209,12 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
         // Filtro 1: Clima severo (tormenta/lluvia intensa/viento fuerte) veta mercados de goles
         if (climaSevero && (cl.startsWith('OVER_') || cl === 'BTTS_SI' || cl.startsWith('GOL_'))) return;
 
-        // Filtro 2: Bajas masivas (>=3 bajas confirmadas en API-Football) veta ir a favor de ese equipo
-        if (bajasL >= 3 && ['L', 'DNB_L', 'HT_L', 'GOL_L_0.5'].includes(cl)) return;
-        if (bajasV >= 3 && ['V', 'DNB_V', 'HT_V', 'GOL_V_0.5'].includes(cl)) return;
-        if (bajasL >= 3 && cl === '1X' && prob < 0.86) return;
-        if (bajasV >= 3 && cl === 'X2' && prob < 0.86) return;
+        // Filtro 2: Bajas críticas (estrella / arquero titular / >=2 titulares o >=3 sin plantilla) veta ir a favor
+        if (bajaCriticaL && ['L', 'DNB_L', 'HT_L', 'GOL_L_0.5'].includes(cl)) return;
+        if (bajaCriticaV && ['V', 'DNB_V', 'HT_V', 'GOL_V_0.5'].includes(cl)) return;
+        if (bajaCriticaL && cl === '1X' && prob < 0.86) return;
+        if (bajaCriticaV && cl === 'X2' && prob < 0.86) return;
+        if ((faltaArqueroL || faltaArqueroV) && (cl.startsWith('UNDER_') || cl === 'BTTS_NO')) return;
 
         // Filtro 3: Copa/Torneo internacional en <= 3.0 días veta ganador directo/1T del equipo que rota
         let penalRotacion = 0;
@@ -473,11 +496,18 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
  * Nunca escribe en predicciones_ia ni observaciones_vivo (separado del live).
  */
 async function analizarPartidoPrevia(partidoBase, opts = {}) {
-    const [formaL, formaV, resumen] = await Promise.all([
+    const ligaBase = partidoBase.ligaId || '';
+    const [formaL, formaV, resumen, plantillaL, plantillaV] = await Promise.all([
         obtenerFormaEquipoESPN(partidoBase.local?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
         obtenerFormaEquipoESPN(partidoBase.visitante?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
         (!partidoBase.esPreviaDirecta && partidoBase.id)
             ? obtenerResumenEnVivoESPN(partidoBase.id, { usarTheOdds: opts.usarTheOdds ?? !opts.silencioso }).catch(() => null)
+            : Promise.resolve(null),
+        (ligaBase && partidoBase.local?.id)
+            ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaBase, partidoBase.local.id).catch(() => null)
+            : Promise.resolve(null),
+        (ligaBase && partidoBase.visitante?.id)
+            ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaBase, partidoBase.visitante.id).catch(() => null)
             : Promise.resolve(null)
     ]);
 
@@ -499,7 +529,13 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         alineaciones: resumen?.alineaciones || null,
         tabla: resumen?.tabla || null,
         ultimos5: resumen?.ultimos5 || null,
-        sede: resumen?.sede || null
+        sede: resumen?.sede || null,
+        xgHistorico: (plantillaL || plantillaV) ? {
+            xGFL: plantillaL?.xGF ?? null,
+            xGAL: plantillaL?.xGA ?? null,
+            xGFV: plantillaV?.xGF ?? null,
+            xGAV: plantillaV?.xGA ?? null
+        } : null
     };
 
     const baseCruda = estimarFuerzaBase({
@@ -509,7 +545,9 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         formaL,
         formaV,
         cuotas: info.cuotas,
-        tabla: info.tabla || null
+        tabla: info.tabla || null,
+        xgL: plantillaL || null,
+        xgV: plantillaV || null
     });
     const base = calibrarLambdasPreviaConTotales(baseCruda, info.cuotas, { ligaId: info.ligaId, ligaNombre: info.ligaNombre });
 
@@ -609,7 +647,7 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
             }
         } catch (e) {}
     }
-    const resultado = { esPrevia: true, info, base, formaL, formaV, estado, seleccion };
+    const resultado = { esPrevia: true, info, base, formaL, formaV, plantillaL, plantillaV, estado, seleccion };
     return resultado;
 }
 
@@ -979,7 +1017,28 @@ async function escanearPreviaHoy(maxAnalizar = 8) {
                 ]);
                 let cambioCtx = false;
                 if (climaRes) { cand.info.clima = climaRes; cambioCtx = true; }
-                if (lesionesRes) { cand.info.lesionesPrevia = lesionesRes; cambioCtx = true; }
+                if (lesionesRes) {
+                    cand.info.lesionesPrevia = lesionesRes;
+                    const impacto = PLANTILLA_XG.evaluarImpactoLesiones(lesionesRes, cand.plantillaL || null, cand.plantillaV || null);
+                    if (impacto) {
+                        cand.info.impactoLesiones = impacto;
+                        // Si falta una estrella goleadora o arquero titular, reajustar lambdas reales antes de decidir
+                        const multL = (impacto.L?.factorAtaque || 1) * (impacto.V?.factorDefensaRival || 1);
+                        const multV = (impacto.V?.factorAtaque || 1) * (impacto.L?.factorDefensaRival || 1);
+                        if (Math.abs(multL - 1) >= 0.03 || Math.abs(multV - 1) >= 0.03) {
+                            const lamLAdj = +U.clamp((cand.base?.lambdaBaseL || cand.estado?.lambdaBaseL || 1.3) * multL, 0.35, 3.4).toFixed(3);
+                            const lamVAdj = +U.clamp((cand.base?.lambdaBaseV || cand.estado?.lambdaBaseV || 1.1) * multV, 0.35, 3.4).toFixed(3);
+                            cand.estado = calcularEstadoEnVivo({
+                                minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+                                lambdaBaseL: lamLAdj, lambdaBaseV: lamVAdj, rho: cand.base?.rho ?? -0.04,
+                                formaL: cand.formaL, formaV: cand.formaV, tabla: cand.info.tabla, cuotasPre: cand.info.cuotas
+                            });
+                            cand.estado.lambdaBaseL = lamLAdj;
+                            cand.estado.lambdaBaseV = lamVAdj;
+                        }
+                    }
+                    cambioCtx = true;
+                }
                 if (cambioCtx) {
                     cand.seleccion = seleccionarJugadaPrevia({
                         info: cand.info,

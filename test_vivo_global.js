@@ -3491,6 +3491,117 @@ test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto
     assert.equal(selRivalSinGol.jugada.clave, 'GOL_L_0.5', 'Contra rival con 0.83 GF debe mantener GOL_L_0.5 en vez de OVER_1.5');
 });
 
+test('58. xG histórico pre-partido (ESPN roster $0) + peso real de lesionados (estrella/arquero vs suplentes)', () => {
+    const PXG = require('./ia/vivo/plantilla_xg');
+
+    // 1. Parseo de plantilla ESPN: calcula xGF, xGA, tasa de atajadas GK y clasifica ESTRELLA / ARQUERO_TITULAR / SUPLENTE
+    const rosterSim = {
+        team: { displayName: 'Real Madrid', recordSummary: '11-0-2' },
+        athletes: [
+            {
+                id: '1', displayName: 'Kylian Mbappé', position: { abbreviation: 'F' },
+                statistics: { splits: { categories: [{ name: 'general', stats: [{ name: 'appearances', value: 13 }, { name: 'subIns', value: 0 }] }, { name: 'offensive', stats: [{ name: 'totalGoals', value: 13 }, { name: 'goalAssists', value: 3 }, { name: 'shotsOnTarget', value: 34 }, { name: 'totalShots', value: 68 }] }] } }
+            },
+            {
+                id: '2', displayName: 'Jude Bellingham', position: { abbreviation: 'M' },
+                statistics: { splits: { categories: [{ name: 'general', stats: [{ name: 'appearances', value: 12 }, { name: 'subIns', value: 1 }] }, { name: 'offensive', stats: [{ name: 'totalGoals', value: 5 }, { name: 'goalAssists', value: 3 }, { name: 'shotsOnTarget', value: 14 }, { name: 'totalShots', value: 30 }] }] } }
+            },
+            {
+                id: '3', displayName: 'Thibaut Courtois', position: { abbreviation: 'G' },
+                statistics: { splits: { categories: [{ name: 'general', stats: [{ name: 'appearances', value: 12 }, { name: 'subIns', value: 0 }] }, { name: 'goalKeeping', stats: [{ name: 'saves', value: 35 }, { name: 'goalsConceded', value: 10 }] }] } }
+            },
+            {
+                id: '4', displayName: 'Suplente Uno', position: { abbreviation: 'M' },
+                statistics: { splits: { categories: [{ name: 'general', stats: [{ name: 'appearances', value: 1 }, { name: 'subIns', value: 1 }] }, { name: 'offensive', stats: [{ name: 'totalGoals', value: 0 }, { name: 'goalAssists', value: 0 }, { name: 'shotsOnTarget', value: 1 }, { name: 'totalShots', value: 2 }] }] } }
+            },
+            {
+                id: '5', displayName: 'Suplente Dos', position: { abbreviation: 'D' },
+                statistics: { splits: { categories: [{ name: 'general', stats: [{ name: 'appearances', value: 0 }, { name: 'subIns', value: 0 }] }] } }
+            },
+            {
+                id: '6', displayName: 'Suplente Tres', position: { abbreviation: 'F' },
+                statistics: { splits: { categories: [{ name: 'general', stats: [{ name: 'appearances', value: 2 }, { name: 'subIns', value: 2 }] }] } }
+            }
+        ]
+    };
+
+    const parsed = PXG.parsearPlantillaXGESPN(rosterSim);
+    assert.ok(parsed && parsed.pj === 13);
+    assert.ok(parsed.xGF > 1.1 && parsed.xGA > 1.0, `Debe calcular xGF (${parsed.xGF}) y xGA (${parsed.xGA})`);
+    const mbappe = parsed.jugadores.find(j => j.nombre === 'Kylian Mbappé');
+    const courtois = parsed.jugadores.find(j => j.nombre === 'Thibaut Courtois');
+    const sup1 = parsed.jugadores.find(j => j.nombre === 'Suplente Uno');
+    assert.equal(mbappe.rol, 'ESTRELLA');
+    assert.equal(courtois.rol, 'ARQUERO_TITULAR');
+    assert.equal(sup1.rol, 'SUPLENTE');
+
+    // 2. estimarFuerzaBase incorpora xG histórico real: equipo inflado por suerte (xGF=0.95 vs gfMedio=2.2) baja lambdaBaseL
+    const formaInflada = { pj: 10, gfMedio: 2.2, gcMedio: 1.0 };
+    const formaNormal = { pj: 10, gfMedio: 1.3, gcMedio: 1.3 };
+    const fSinXG = VIVO.estimarFuerzaBase({ ligaId: 'bra.1', local: 'Equipo Suerte', visita: 'Rival', formaL: formaInflada, formaV: formaNormal });
+    const fConXGBajo = VIVO.estimarFuerzaBase({
+        ligaId: 'bra.1', local: 'Equipo Suerte', visita: 'Rival', formaL: formaInflada, formaV: formaNormal,
+        xgL: { pj: 14, xGF: 0.95, xGA: 1.70 }, xgV: { pj: 14, xGF: 1.35, xGA: 1.25 }
+    });
+    assert.ok(fConXGBajo.lambdaBaseL < fSinXG.lambdaBaseL - 0.10, 'xGF histórico bajo debe desinflar equipo con suerte en goles');
+    assert.match(fConXGBajo.origenFuerza, /xG histórico ESPN/);
+
+    // 3. Cruce lesiones vs plantilla:
+    //    Caso A: 3 suplentes lesionados -> soloSuplentesL = true -> NO veta falsamente al equipo
+    const impSuplentes = PXG.evaluarImpactoLesiones({
+        bajasL: [{ nombre: 'Suplente Uno' }, { nombre: 'Suplente Dos' }, { nombre: 'Suplente Tres' }],
+        bajasV: []
+    }, parsed, null);
+    assert.equal(impSuplentes.soloSuplentesL, true);
+    assert.equal(impSuplentes.bajaCriticaL, false);
+
+    //    Caso B: SOLO 1 baja (K. Mbappe) -> bajaCriticaL = true y factorAtaque < 0.88 -> veta L/GOL_L_0.5
+    const impEstrella = PXG.evaluarImpactoLesiones({
+        bajasL: [{ nombre: 'K. Mbappe' }],
+        bajasV: []
+    }, parsed, null);
+    assert.equal(impEstrella.bajaCriticaL, true, 'La baja de 1 sola estrella (Mbappé) debe disparar bajaCriticaL');
+    assert.ok(impEstrella.L.factorAtaque < 0.88, `Debe penalizar factorAtaque, dio ${impEstrella.L.factorAtaque}`);
+
+    //    Caso C: Arquero titular (T. Courtois) fuera -> faltaArqueroL = true y veta UNDER_2.5
+    const impGK = PXG.evaluarImpactoLesiones({
+        bajasL: [{ nombre: 'T. Courtois' }],
+        bajasV: []
+    }, parsed, null);
+    assert.equal(impGK.faltaArqueroL, true);
+    assert.ok(impGK.L.factorDefensaRival >= 1.10);
+
+    //    Verificar comportamiento en seleccionarJugadaPrevia:
+    const estadoTest = {
+        lambdaBaseL: 2.2, lambdaBaseV: 0.9,
+        probs: { L: 0.64, E: 0.21, V: 0.15, '1X': 0.85, X2: 0.36, dnbL: 0.81, dnbV: 0.19, over15: 0.72, over25: 0.45, under25: 0.72, btts: 0.45 }
+    };
+    const formaOk = { pj: 8, gfMedio: 2.0, gcMedio: 0.9 };
+    const selConSuplentes = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'LES_SUP', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            local: { nombre: 'Real Madrid' }, visitante: { nombre: 'Getafe' },
+            cuotas: { H: 1.65, D: 3.80, A: 5.20 },
+            lesionesPrevia: { bajasMasivasL: true, bajasL: [{}, {}, {}], bajasV: [] },
+            impactoLesiones: impSuplentes
+        },
+        estado: estadoTest, formaL: formaOk, formaV: formaOk
+    });
+    assert.equal(selConSuplentes.operar, true, '3 suplentes irrelevantes NO deben bloquear un partido sólido');
+
+    const selSinMbappe = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'LES_STAR', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            local: { nombre: 'Real Madrid' }, visitante: { nombre: 'Getafe' },
+            cuotas: { H: 1.65, D: 3.80, A: 5.20 },
+            lesionesPrevia: { bajasMasivasL: false, bajasL: [{ nombre: 'K. Mbappe' }], bajasV: [] },
+            impactoLesiones: impEstrella
+        },
+        estado: { ...estadoTest, probs: { ...estadoTest.probs, under25: 0.40 } }, formaL: formaOk, formaV: formaOk
+    });
+    assert.equal(selSinMbappe.operar, false, 'La baja de Mbappé debe vetar L / DNB_L / GOL_L_0.5 aunque sea solo 1 baja');
+});
+
 
 
 

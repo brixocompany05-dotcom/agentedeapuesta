@@ -76,7 +76,7 @@ function shareDesdeCuotasMercado(cuotas, lambdaTotal, rho) {
  *  - Ancla de mercado real (cuotas pre-partido ESPN) cuando exista, para no inflar
  *    equipos chicos que golean rivales débiles (ej: St. Martin vs El Salvador).
  */
-function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = null, tabla = null }) {
+function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = null, tabla = null, xgL = null, xgV = null }) {
     const entrenado = PARAM.leerEntrenado();
     const div = DIV_POR_LIGA[ligaId] || ligaId;
     const ligaMLE = entrenado?.ligas?.[div] || null;
@@ -141,6 +141,31 @@ function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = nul
         defV = fV.def;
     }
 
+    // Mezcla de xG histórico real (tiros al arco/fuera + atajadas/goles GK en ESPN roster, $0):
+    // corrige rachas de goles infladas por suerte o ataques reprimidos antes de que el marcador lo refleje.
+    let usaXGHistorico = false;
+    const aplicarXGHistorico = (xg, attActual, defActual) => {
+        if (!xg || (xg.pj || 0) < 3) return { att: attActual, def: defActual };
+        const wXG = (xg.pj / (xg.pj + 5)) * 0.42;
+        let attOut = attActual;
+        let defOut = defActual;
+        if (Number.isFinite(xg.xGF) && xg.xGF > 0.25) {
+            const attXG = U.clamp(Math.log(Math.max(xg.xGF, 0.35) / mediaBaseGol), -0.45, 0.45);
+            attOut = (1 - wXG) * attActual + wXG * attXG;
+            usaXGHistorico = true;
+        }
+        if (Number.isFinite(xg.xGA) && xg.xGA > 0.25) {
+            const defXG = U.clamp(Math.log(mediaBaseGol / Math.max(xg.xGA, 0.35)), -0.45, 0.45);
+            defOut = (1 - wXG) * defActual + wXG * defXG;
+            usaXGHistorico = true;
+        }
+        return { att: attOut, def: defOut };
+    };
+    const rXgL = aplicarXGHistorico(xgL, attL, defL);
+    const rXgV = aplicarXGHistorico(xgV, attV, defV);
+    attL = rXgL.att; defL = rXgL.def;
+    attV = rXgV.att; defV = rXgV.def;
+
     // Ajuste por Fuerza de Tabla / Rival (Strength of Schedule cuando hay clasificación o PPG de temporada completa)
     const rankL = Number(tabla?.local?.rank);
     const rankV = Number(tabla?.visita?.rank);
@@ -184,6 +209,7 @@ function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = nul
 
     const partes = [];
     if (usaMLE) partes.push('MLE histórico');
+    if (usaXGHistorico) partes.push('xG histórico ESPN');
     if (mkt) partes.push('cuotas reales ESPN');
     if (formaL?.pj || formaV?.pj) partes.push(`forma ESPN (${formaL?.pj || 0} PJ vs ${formaV?.pj || 0} PJ)`);
     if (!partes.length) partes.push('prior neutral (sin histórico reciente)');
