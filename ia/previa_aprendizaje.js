@@ -60,7 +60,107 @@ function asegurarTablaPrevia(dbOverride = null) {
         );
         CREATE INDEX IF NOT EXISTS idx_previa_cerrado ON predicciones_previa(cerrado, creado_el);
     `);
+    for (const col of [
+        'causa_fallo TEXT',
+        'peso_aprendizaje REAL DEFAULT 1.0'
+    ]) {
+        try { db.exec(`ALTER TABLE predicciones_previa ADD COLUMN ${col}`); } catch (_) {}
+    }
     return db;
+}
+
+/**
+ * Clasifica la causa raíz de un fallo en /hoy para separar RUIDO / MALA SUERTE
+ * de un ERROR REAL DE LECTURA del modelo (evita que el bot aprenda al revés).
+ */
+function clasificarCausaFallo({
+    clave,
+    acierto,
+    gL = 0,
+    gV = 0,
+    statsL = null,
+    statsV = null,
+    rojasL = 0,
+    rojasV = 0,
+    xgL = null,
+    xgV = null
+} = {}) {
+    if (acierto !== 0) {
+        return { tipo: 'ACIERTO', pesoAprendizaje: 1.0, motivo: null };
+    }
+    const cl = String(clave || '').toUpperCase();
+    const sL = statsL || {};
+    const sV = statsV || {};
+    const rL = Number(rojasL ?? sL.redCards) || 0;
+    const rV = Number(rojasV ?? sV.redCards) || 0;
+
+    // 1. Tarjeta roja distorsiona radicalmente el guion pre-partido (ruido inevitable)
+    if ((rL + rV) >= 1) {
+        return { tipo: 'RUIDO_ROJA', pesoAprendizaje: 0.25, motivo: 'Tarjeta roja alteró el partido' };
+    }
+
+    const sotL = Number(sL.shotsOnTarget);
+    const sotV = Number(sV.shotsOnTarget);
+    const shL = Number(sL.totalShots);
+    const shV = Number(sV.totalShots);
+    const tieneStats = Number.isFinite(sotL) && Number.isFinite(sotV);
+
+    const xL = Number.isFinite(Number(xgL)) ? Number(xgL)
+        : (tieneStats ? +(0.24 * sotL + 0.045 * Math.max((Number.isFinite(shL) ? shL : sotL) - sotL, 0)).toFixed(2) : null);
+    const xV = Number.isFinite(Number(xgV)) ? Number(xgV)
+        : (tieneStats ? +(0.24 * sotV + 0.045 * Math.max((Number.isFinite(shV) ? shV : sotV) - sotV, 0)).toFixed(2) : null);
+    const xgTot = (xL !== null && xV !== null) ? +(xL + xV).toFixed(2) : null;
+    const sotTot = tieneStats ? (sotL + sotV) : null;
+    const shTot = (Number.isFinite(shL) && Number.isFinite(shV)) ? (shL + shV) : null;
+
+    if (!tieneStats && xgTot === null) {
+        return { tipo: 'SIN_TELEMETRIA', pesoAprendizaje: 0.80, motivo: 'Sin boxscore final para diagnosticar' };
+    }
+
+    const esGolTotal = cl.startsWith('OVER_') || cl === 'BTTS_SI';
+    const esGolLocal = cl === 'GOL_L_0.5';
+    const esGolVisita = cl === 'GOL_V_0.5';
+    const respaldaLocal = ['L', '1X', 'DNB_L', 'HT_L'].includes(cl);
+    const respaldaVisita = ['V', 'X2', 'DNB_V', 'HT_V'].includes(cl);
+
+    if (esGolTotal) {
+        if ((xgTot !== null && xgTot >= 2.20) || (sotTot !== null && sotTot >= 10) || (shTot !== null && shTot >= 22)) {
+            return { tipo: 'MALA_SUERTE_XG', pesoAprendizaje: 0.35, motivo: `Muchas ocasiones sin gol (xG ${xgTot ?? '-'}, SOT ${sotTot ?? '-'})` };
+        }
+        if ((xgTot !== null && xgTot <= 0.95) || (sotTot !== null && sotTot <= 4)) {
+            return { tipo: 'ERROR_REAL_LECTURA', pesoAprendizaje: 1.0, motivo: `Partido apagado (xG ${xgTot ?? '-'}, SOT ${sotTot ?? '-'})` };
+        }
+    } else if (esGolLocal) {
+        if ((xL !== null && xL >= 1.55) || (tieneStats && sotL >= 6)) {
+            return { tipo: 'MALA_SUERTE_XG', pesoAprendizaje: 0.35, motivo: `Local generó mucho sin anotar (xG ${xL ?? '-'}, SOT ${sotL})` };
+        }
+        if ((xL !== null && xL <= 0.55) || (tieneStats && sotL <= 2)) {
+            return { tipo: 'ERROR_REAL_LECTURA', pesoAprendizaje: 1.0, motivo: `Local sin peligro real (xG ${xL ?? '-'}, SOT ${sotL})` };
+        }
+    } else if (esGolVisita) {
+        if ((xV !== null && xV >= 1.55) || (tieneStats && sotV >= 6)) {
+            return { tipo: 'MALA_SUERTE_XG', pesoAprendizaje: 0.35, motivo: `Visita generó mucho sin anotar (xG ${xV ?? '-'}, SOT ${sotV})` };
+        }
+        if ((xV !== null && xV <= 0.55) || (tieneStats && sotV <= 2)) {
+            return { tipo: 'ERROR_REAL_LECTURA', pesoAprendizaje: 1.0, motivo: `Visita sin peligro real (xG ${xV ?? '-'}, SOT ${sotV})` };
+        }
+    } else if (respaldaLocal) {
+        if ((xL !== null && xV !== null && (xL - xV) >= 0.90) || (tieneStats && (sotL - sotV) >= 4)) {
+            return { tipo: 'MALA_SUERTE_XG', pesoAprendizaje: 0.35, motivo: `Local dominó pero perdió (xG ${xL}-${xV})` };
+        }
+        if ((xL !== null && xV !== null && (xV - xL) >= 0.55) || (tieneStats && (sotV - sotL) >= 3)) {
+            return { tipo: 'ERROR_REAL_LECTURA', pesoAprendizaje: 1.0, motivo: `Local fue superado (xG ${xL}-${xV})` };
+        }
+    } else if (respaldaVisita) {
+        if ((xL !== null && xV !== null && (xV - xL) >= 0.90) || (tieneStats && (sotV - sotL) >= 4)) {
+            return { tipo: 'MALA_SUERTE_XG', pesoAprendizaje: 0.35, motivo: `Visita dominó pero perdió (xG ${xL}-${xV})` };
+        }
+        if ((xL !== null && xV !== null && (xL - xV) >= 0.55) || (tieneStats && (sotL - sotV) >= 3)) {
+            return { tipo: 'ERROR_REAL_LECTURA', pesoAprendizaje: 1.0, motivo: `Visita fue superada (xG ${xL}-${xV})` };
+        }
+    }
+
+    return { tipo: 'ERROR_REAL_LECTURA', pesoAprendizaje: 0.85, motivo: 'Fallo estándar de mercado' };
 }
 
 function bucketMercadoPrevia(clave) {
@@ -187,7 +287,10 @@ function registrarPronosticoPrevia(analisis, dbOverride = null) {
     }
 }
 
-function cerrarPronosticoPrevia(partidoId, { gL, gV, gL_HT = null, gV_HT = null }, dbOverride = null) {
+function cerrarPronosticoPrevia(partidoId, {
+    gL, gV, gL_HT = null, gV_HT = null,
+    statsL = null, statsV = null, rojasL = 0, rojasV = 0, xgL = null, xgV = null
+}, dbOverride = null) {
     if (!partidoId || !Number.isFinite(Number(gL)) || !Number.isFinite(Number(gV))) return null;
     try {
         const db = asegurarTablaPrevia(dbOverride);
@@ -225,15 +328,24 @@ function cerrarPronosticoPrevia(partidoId, { gL, gV, gL_HT = null, gV_HT = null 
             }
         }
 
+        const causa = clasificarCausaFallo({
+            clave: row.clave_jugada,
+            acierto: aciertoJugada,
+            gL: gl, gV: gv,
+            statsL, statsV, rojasL, rojasV, xgL, xgV
+        });
+
         const cerradoEl = new Date().toISOString();
         db.prepare(`
             UPDATE predicciones_previa
             SET cerrado = 1, goles_l = ?, goles_v = ?, goles_l_ht = ?, goles_v_ht = ?,
-                acierto_jugada = ?, acierto_ft = ?, acierto_btts = ?, acierto_ht = ?, cerrado_el = ?
+                acierto_jugada = ?, acierto_ft = ?, acierto_btts = ?, acierto_ht = ?,
+                causa_fallo = ?, peso_aprendizaje = ?, cerrado_el = ?
             WHERE partido_id = ?
         `).run(
             gl, gv, tieneHT ? Number(gL_HT) : null, tieneHT ? Number(gV_HT) : null,
-            aciertoJugada, aciertoFT, aciertoBTTS, aciertoHT, cerradoEl, String(partidoId)
+            aciertoJugada, aciertoFT, aciertoBTTS, aciertoHT,
+            causa.tipo, causa.pesoAprendizaje, cerradoEl, String(partidoId)
         );
 
         const actualizada = db.prepare(`SELECT * FROM predicciones_previa WHERE partido_id = ?`).get(String(partidoId));
@@ -251,7 +363,7 @@ function obtenerBonosMercadoPrevia(dbOverride = null) {
     try {
         const db = asegurarTablaPrevia(dbOverride);
         const rows = db.prepare(`
-            SELECT clave_jugada, acierto_jugada
+            SELECT clave_jugada, acierto_jugada, COALESCE(peso_aprendizaje, 1.0) AS peso
             FROM predicciones_previa
             WHERE cerrado = 1 AND clave_jugada IS NOT NULL AND acierto_jugada IN (0, 1)
         `).all();
@@ -259,14 +371,16 @@ function obtenerBonosMercadoPrevia(dbOverride = null) {
         for (const r of rows) {
             const b = bucketMercadoPrevia(r.clave_jugada);
             if (!b) continue;
-            if (!agg[b]) agg[b] = { g: 0, n: 0 };
-            agg[b].n += 1;
-            agg[b].g += r.acierto_jugada === 1 ? 1 : 0;
+            const w = Math.max(0.1, Math.min(1.0, Number(r.peso) || 1.0));
+            if (!agg[b]) agg[b] = { gW: 0, nW: 0, nRaw: 0 };
+            agg[b].nRaw += 1;
+            agg[b].nW += w;
+            agg[b].gW += r.acierto_jugada === 1 ? w : 0;
         }
         const bonos = {};
         for (const [b, st] of Object.entries(agg)) {
-            if (st.n >= 8) {
-                const tasa = st.g / st.n;
+            if (st.nRaw >= 8 && st.nW > 0) {
+                const tasa = st.gW / st.nW;
                 const raw = (tasa - 0.58) * 0.25;
                 bonos[b] = +Math.max(-0.08, Math.min(0.06, raw)).toFixed(4);
             }
@@ -356,6 +470,8 @@ function obtenerAutoGatingLigasPrevia(dbOverride = null, opts = {}) {
         const rows = db.prepare(`
             SELECT LOWER(TRIM(liga_id)) AS liga,
                    COUNT(*) AS n,
+                   SUM(CASE WHEN acierto_jugada = 1 THEN COALESCE(peso_aprendizaje, 1.0) ELSE 0 END) AS gW,
+                   SUM(COALESCE(peso_aprendizaje, 1.0)) AS nW,
                    SUM(CASE WHEN acierto_jugada = 1 THEN 1 ELSE 0 END) AS g
             FROM predicciones_previa
             WHERE cerrado = 1 AND liga_id IS NOT NULL AND acierto_jugada IN (0, 1)${filtro}
@@ -372,7 +488,10 @@ function obtenerAutoGatingLigasPrevia(dbOverride = null, opts = {}) {
             if (!liga) continue;
             const n = Number(r.n) || 0;
             const g = Number(r.g) || 0;
-            const pPost = +((g + 3.0) / (n + 4.0)).toFixed(4);
+            const gW = Number(r.gW) || 0;
+            const nW = Number(r.nW) || 0;
+            // Posterior Beta-Binomial ponderada por peso_aprendizaje (los fallos por roja/mala suerte pesan menos)
+            const pPost = +((gW + 3.0) / (nW + 4.0)).toFixed(4);
             const bloqueada = n >= minMuestra && pPost < umbralPosterior;
             if (bloqueada) ligasBloqueadas.add(liga);
             detalle[liga] = { n, g, tasa: n ? +(g / n).toFixed(4) : 0, pPost, bloqueada };
@@ -412,14 +531,133 @@ function obtenerPendientesPreviaProximos(minMinutos = 25, maxMinutos = 70, dbOve
     }
 }
 
+const _sigm = z => 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z))));
+const _logit = p => {
+    const q = Math.max(0.02, Math.min(0.98, Number(p) || 0.5));
+    return Math.log(q / (1 - q));
+};
+
+function aplicarPlattPrevia(prob, platt) {
+    if (!platt || !Number.isFinite(platt.a) || !Number.isFinite(platt.b)) return prob;
+    const z = platt.a * _logit(prob) + platt.b;
+    return +Math.max(0.05, Math.min(0.94, _sigm(z))).toFixed(4);
+}
+
+let cacheCalPrevia = { ts: 0, data: null };
+const TTL_CAL_PREVIA_MS = 10 * 60 * 1000;
+
+/**
+ * Calibración walk-forward (70/30 cronológico) para `/hoy`:
+ * Ajusta una curva logística Platt `sigmoid(a * logit(p) + b)` ponderada por `peso_aprendizaje`
+ * sobre el 70% histórico y SOLO se activa si mejora el Brier Score out-of-sample en >= 0.003.
+ */
+function calibrarPreviaWalkForward(dbOverride = null, opts = {}) {
+    const minMuestra = Math.max(20, Number(opts.minMuestra) || 80);
+    const vacio = { validado: false, nTotal: 0, nTrain: 0, nTest: 0, platt: null, brierBruto: null, brierCalibrado: null };
+    try {
+        const db = asegurarTablaPrevia(dbOverride);
+        let desdeFecha = opts?.desde;
+        if (desdeFecha === undefined) {
+            if (dbOverride) {
+                desdeFecha = null;
+            } else {
+                try { desdeFecha = require('./backtest_roi').FECHA_REINICIO_HISTORIAL || null; } catch (_) { desdeFecha = null; }
+            }
+        }
+        const filtro = desdeFecha ? ` AND COALESCE(creado_el, fecha) >= ?` : '';
+        const params = desdeFecha ? [desdeFecha] : [];
+        const rows = db.prepare(`
+            SELECT prob_modelo, acierto_jugada, COALESCE(peso_aprendizaje, 1.0) AS peso
+            FROM predicciones_previa
+            WHERE cerrado = 1 AND prob_modelo IS NOT NULL AND prob_modelo > 0.05 AND prob_modelo < 0.99
+              AND acierto_jugada IN (0, 1)${filtro}
+            ORDER BY COALESCE(creado_el, fecha) ASC
+        `).all(...params);
+
+        if (rows.length < minMuestra) {
+            return { ...vacio, nTotal: rows.length };
+        }
+        const corte = Math.floor(rows.length * 0.70);
+        const train = rows.slice(0, corte);
+        const test = rows.slice(corte);
+        if (train.length < 14 || test.length < 6) {
+            return { ...vacio, nTotal: rows.length, nTrain: train.length, nTest: test.length };
+        }
+
+        // Descenso de gradiente regularizado L2 sobre train ponderado por peso_aprendizaje
+        let a = 1.0, b = 0.0;
+        const lr = 0.12;
+        const l2 = 0.02;
+        for (let ep = 0; ep < 280; ep++) {
+            let gA = 0, gB = 0, sumW = 0;
+            for (const r of train) {
+                const x = _logit(r.prob_modelo);
+                const y = Number(r.acierto_jugada);
+                const w = Math.max(0.1, Math.min(1.0, Number(r.peso) || 1.0));
+                const pred = _sigm(a * x + b);
+                const err = (pred - y) * w;
+                gA += err * x;
+                gB += err;
+                sumW += w;
+            }
+            const inv = 1 / Math.max(sumW, 1e-6);
+            a -= lr * (gA * inv + l2 * (a - 1.0));
+            b -= lr * (gB * inv + l2 * b);
+            a = Math.max(0.35, Math.min(1.40, a));
+            b = Math.max(-1.20, Math.min(0.80, b));
+        }
+
+        const platt = { a: +a.toFixed(4), b: +b.toFixed(4) };
+        const calcBrier = (arr, fn) => {
+            let s = 0;
+            for (const r of arr) {
+                const d = fn(Number(r.prob_modelo)) - Number(r.acierto_jugada);
+                s += d * d;
+            }
+            return +(s / arr.length).toFixed(5);
+        };
+        const brierBruto = calcBrier(test, p => p);
+        const brierCalibrado = calcBrier(test, p => aplicarPlattPrevia(p, platt));
+        const validado = (brierCalibrado < brierBruto - 0.003);
+
+        return {
+            validado,
+            nTotal: rows.length,
+            nTrain: train.length,
+            nTest: test.length,
+            platt: validado ? platt : null,
+            plattCandidato: platt,
+            brierBruto,
+            brierCalibrado
+        };
+    } catch (e) {
+        return vacio;
+    }
+}
+
+function obtenerCalibracionPreviaActiva(dbOverride = null) {
+    if (dbOverride) return calibrarPreviaWalkForward(dbOverride);
+    if (process.env.NODE_TEST_CONTEXT) return null;
+    if (cacheCalPrevia.data && (Date.now() - cacheCalPrevia.ts) < TTL_CAL_PREVIA_MS) {
+        return cacheCalPrevia.data;
+    }
+    const res = calibrarPreviaWalkForward(null);
+    cacheCalPrevia = { ts: Date.now(), data: res };
+    return res;
+}
+
 module.exports = {
     asegurarTablaPrevia,
     bucketMercadoPrevia,
+    clasificarCausaFallo,
     obtenerPronosticoPreviaOficial,
     registrarPronosticoPrevia,
     cerrarPronosticoPrevia,
     obtenerBonosMercadoPrevia,
     obtenerAutoGatingLigasPrevia,
     obtenerPendientesPreviaProximos,
+    calibrarPreviaWalkForward,
+    aplicarPlattPrevia,
+    obtenerCalibracionPreviaActiva,
     resumenPreviaAuditoria
 };

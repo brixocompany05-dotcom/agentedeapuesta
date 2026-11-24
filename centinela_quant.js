@@ -697,7 +697,11 @@ async function cicloCentinela() {
                     gL: pf.local?.goles,
                     gV: pf.visitante?.goles,
                     gL_HT,
-                    gV_HT
+                    gV_HT,
+                    statsL: pf.statsL || null,
+                    statsV: pf.statsV || null,
+                    rojasL: pf.local?.rojas || 0,
+                    rojasV: pf.visitante?.rojas || 0
                 });
             } catch (_) {}
             if ((mcRes.cerradas > 0 || (prevCerrado && prevCerrado.cerrado === 1)) && !(r && !r.yaProcesado && !r.sinPrediccion)) {
@@ -1024,7 +1028,13 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                 gV_HT
             });
             try {
-                const prevRes = PREV_AP.cerrarPronosticoPrevia(info.partidoId, { gL, gV, gL_HT, gV_HT });
+                const prevRes = PREV_AP.cerrarPronosticoPrevia(info.partidoId, {
+                    gL, gV, gL_HT, gV_HT,
+                    statsL: info.statsL || null,
+                    statsV: info.statsV || null,
+                    rojasL: info.local?.rojas || 0,
+                    rojasV: info.visitante?.rojas || 0
+                });
                 if (prevRes && prevRes.cerrado === 1 && !(r && r.ok && !r.yaProcesado && !r.sinPrediccion)) {
                     cerrados++;
                 }

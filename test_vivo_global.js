@@ -3762,6 +3762,91 @@ test('59. Auto-gating Beta-Binomial de ligas en /hoy + aviso automático 45 min 
     assert.equal(evOk.alertar, false);
 });
 
+test('60. Algoritmo inteligente: causa raíz (error real vs mala suerte/roja), calibración walk-forward /hoy y diversificación de tickets', () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const PREV = require('./ia/previa_aprendizaje');
+
+    // 1. Clasificación de causa raíz de fallos
+    const cRoja = PREV.clasificarCausaFallo({ clave: 'OVER_1.5', acierto: 0, gL: 1, gV: 0, rojasL: 1 });
+    assert.equal(cRoja.tipo, 'RUIDO_ROJA');
+    assert.equal(cRoja.pesoAprendizaje, 0.25);
+
+    const cMalaSuerte = PREV.clasificarCausaFallo({
+        clave: 'OVER_1.5', acierto: 0, gL: 1, gV: 0,
+        statsL: { shotsOnTarget: 7, totalShots: 16 }, statsV: { shotsOnTarget: 5, totalShots: 10 },
+        xgL: 1.85, xgV: 0.95
+    });
+    assert.equal(cMalaSuerte.tipo, 'MALA_SUERTE_XG');
+    assert.equal(cMalaSuerte.pesoAprendizaje, 0.35);
+
+    const cErrorReal = PREV.clasificarCausaFallo({
+        clave: 'OVER_1.5', acierto: 0, gL: 0, gV: 0,
+        statsL: { shotsOnTarget: 1, totalShots: 4 }, statsV: { shotsOnTarget: 2, totalShots: 5 },
+        xgL: 0.25, xgV: 0.35
+    });
+    assert.equal(cErrorReal.tipo, 'ERROR_REAL_LECTURA');
+    assert.equal(cErrorReal.pesoAprendizaje, 1.0);
+
+    // Verificar en SQLite: fallos por roja (peso 0.25) no bloquean injustamente una liga 4/10, mientras errores reales (peso 1.0) sí
+    const dbMem = new DatabaseSync(':memory:');
+    PREV.asegurarTablaPrevia(dbMem);
+    for (let i = 1; i <= 10; i++) {
+        PREV.registrarPronosticoPrevia({
+            info: { partidoId: `ROJ_${i}`, ligaId: 'liga.rojas', ligaNombre: 'L1', local: { nombre: 'A' }, visitante: { nombre: 'B' }, fecha: '2026-11-24T12:00:00Z' },
+            estado: { probs: { L: 0.5, E: 0.25, V: 0.25 } },
+            seleccion: { operar: true, jugada: { clave: 'OVER_1.5', mercado: 'Más de 1.5 Goles', prob: 0.85 } }
+        }, dbMem);
+        PREV.cerrarPronosticoPrevia(`ROJ_${i}`, { gL: i <= 4 ? 2 : 0, gV: 0, rojasL: i <= 4 ? 0 : 1 }, dbMem);
+
+        PREV.registrarPronosticoPrevia({
+            info: { partidoId: `ERR_${i}`, ligaId: 'liga.errores', ligaNombre: 'L2', local: { nombre: 'C' }, visitante: { nombre: 'D' }, fecha: '2026-11-24T12:00:00Z' },
+            estado: { probs: { L: 0.5, E: 0.25, V: 0.25 } },
+            seleccion: { operar: true, jugada: { clave: 'OVER_1.5', mercado: 'Más de 1.5 Goles', prob: 0.85 } }
+        }, dbMem);
+        PREV.cerrarPronosticoPrevia(`ERR_${i}`, {
+            gL: i <= 4 ? 2 : 0, gV: 0,
+            statsL: { shotsOnTarget: 1, totalShots: 3 }, statsV: { shotsOnTarget: 1, totalShots: 3 }
+        }, dbMem);
+    }
+    const gate = PREV.obtenerAutoGatingLigasPrevia(dbMem);
+    assert.equal(gate.ligasBloqueadas.has('liga.errores'), true, 'Liga con 6/10 errores reales de lectura debe quedar bloqueada');
+    assert.equal(gate.ligasBloqueadas.has('liga.rojas'), false, 'Liga cuyos fallos fueron rojas (peso 0.25) no debe bloquearse injustamente');
+
+    // 2. Calibración walk-forward Platt pre-partido (90 partidos sobreconfiados cronológicos: modelo dice 0.85-0.90, realidad ~60%)
+    const dbCal = new DatabaseSync(':memory:');
+    PREV.asegurarTablaPrevia(dbCal);
+    for (let i = 1; i <= 90; i++) {
+        const gana = (i % 5 !== 0 && i % 5 !== 2); // 60% acierto real uniforme en train y test vs 0.86-0.90 predicho
+        const pMod = 0.85 + (i % 3) * 0.025;
+        const iso = new Date(Date.UTC(2026, 9, 1, i)).toISOString();
+        dbCal.prepare(`
+            INSERT INTO predicciones_previa (partido_id, liga_id, local, visitante, fecha, clave_jugada, mercado, prob_modelo, cerrado, acierto_jugada, peso_aprendizaje, creado_el)
+            VALUES (?, 'eng.1', 'L', 'V', ?, 'OVER_1.5', 'Más de 1.5 Goles', ?, 1, ?, 1.0, ?)
+        `).run(`WF_${i}`, iso, pMod, gana ? 1 : 0, iso);
+    }
+    const wfPrev = PREV.calibrarPreviaWalkForward(dbCal, { minMuestra: 80 });
+    assert.equal(wfPrev.validado, true, `Debe validar calibración Platt OOS (bruto ${wfPrev.brierBruto} vs cal ${wfPrev.brierCalibrado})`);
+    assert.ok(wfPrev.brierCalibrado < wfPrev.brierBruto - 0.003);
+    const pCalWf = VIVO.calibrarProbPreviaHonesta('OVER_1.5', 0.88, { calibracionOverride: wfPrev });
+    assert.ok(pCalWf < 0.78, `Con Platt validado sobre sobreconfianza real, 0.88 debe bajar significativamente, dio ${pCalWf}`);
+
+    // 3. Diversificación anti-correlación en tickets: entre 5 patas casi empatadas (~0.85), Ticket 1 mezcla ligas y mercados
+    const mkDiv = (id, liga, clave, jugada, prob) => ({
+        info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `Loc${id}` }, visitante: { nombre: `Vis${id}` } },
+        seleccion: { operar: true, scoreInterno: prob, jugada: { clave, jugadaLimpia: jugada, prob } }
+    });
+    const poolDiv = [
+        mkDiv('U1', 'uefa.champions', 'OVER_1.5', 'Más de 1.5 Goles', 0.85),
+        mkDiv('U2', 'uefa.champions', 'OVER_1.5', 'Más de 1.5 Goles', 0.85),
+        mkDiv('U3', 'uefa.champions', 'OVER_1.5', 'Más de 1.5 Goles', 0.85),
+        mkDiv('C1', 'eng.2', 'GOL_L_0.5', 'Local +0.5', 0.845),
+        mkDiv('I1', 'ita.1', '1X', 'Local 1X', 0.845)
+    ];
+    const tksDiv = VIVO.construirTicketsPrevia(poolDiv);
+    const ligasT1 = new Set(tksDiv[0].patas.map(p => p.info.ligaId));
+    assert.equal(ligasT1.size, 3, 'Ticket 1 Seguro debe diversificar 3 ligas/mercados distintos en vez de 3 UCL OVER_1.5 iguales');
+});
+
 
 
 

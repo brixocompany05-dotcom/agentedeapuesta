@@ -33,7 +33,7 @@ const { calcularMejorInclinacion } = require('./selector_vivo');
  * mayor varianza en OVER_2.5 / BTTS) para que tanto el filtro de tickets como
  * la probabilidad mostrada al usuario reflejen la realidad sin maquillaje.
  */
-function calibrarProbPreviaHonesta(clave, probRaw) {
+function calibrarProbPreviaHonesta(clave, probRaw, opts = {}) {
     const p = Number(probRaw);
     if (!Number.isFinite(p)) return 0;
     const cl = String(clave || '').toUpperCase();
@@ -50,6 +50,23 @@ function calibrarProbPreviaHonesta(clave, probRaw) {
         cal = p > 0.66 ? 0.66 + (p - 0.66) * 0.92 : p;
     } else {
         cal = p > 0.50 ? 0.50 + (p - 0.50) * 0.90 : p;
+    }
+
+    // Si el calibrador walk-forward pre-partido ya validó out-of-sample (n >= 80), aplicar Platt real
+    let calWf = opts?.calibracionOverride || null;
+    if (!calWf && !process.env.NODE_TEST_CONTEXT) {
+        try {
+            const PREV_AP = require('../previa_aprendizaje');
+            calWf = PREV_AP.obtenerCalibracionPreviaActiva?.() || null;
+        } catch (_) {}
+    }
+    if (calWf?.validado && calWf.platt) {
+        try {
+            const PREV_AP = require('../previa_aprendizaje');
+            const pPlatt = PREV_AP.aplicarPlattPrevia(p, calWf.platt);
+            // Mezcla suave 60% Platt aprendido + 40% curva base segura para estabilidad
+            cal = 0.60 * pPlatt + 0.40 * cal;
+        } catch (_) {}
     }
     return +U.clamp(cal, 0.05, 0.94).toFixed(4);
 }
@@ -856,30 +873,53 @@ function construirTicketsPrevia(oportunidades = []) {
         return [resumirTicket('🥈 TICKET · COMBINADO', 'COMBINADO', aptos.slice(0, 5))];
     }
 
+    // Selector diversificado anti-correlación: sin sacrificar calidad real, prefiere mezclar
+    // ligas y tipos de mercado distintos dentro de un mismo ticket cuando las probs son cercanas.
+    const elegirDiversificadas = (pool, k) => {
+        const disponibles = pool.slice();
+        const elegidas = [];
+        while (elegidas.length < k && disponibles.length > 0) {
+            let bestIdx = 0;
+            let bestScore = -Infinity;
+            for (let idx = 0; idx < disponibles.length; idx++) {
+                const cand = disponibles[idx];
+                const p = Number(cand.seleccion?.jugada?.prob) || 0;
+                const liga = String(cand.info?.ligaId || '').toLowerCase();
+                const clave = String(cand.seleccion?.jugada?.clave || '').toUpperCase();
+                const mismaLiga = elegidas.filter(e => String(e.info?.ligaId || '').toLowerCase() === liga).length;
+                const mismaClave = elegidas.filter(e => String(e.seleccion?.jugada?.clave || '').toUpperCase() === clave).length;
+                const sc = p - (0.018 * mismaLiga) - (0.012 * mismaClave);
+                if (sc > bestScore) {
+                    bestScore = sc;
+                    bestIdx = idx;
+                }
+            }
+            elegidas.push(disponibles.splice(bestIdx, 1)[0]);
+        }
+        return elegidas;
+    };
+
     if (aptos.length === 1) {
         return [resumirTicket('🥇 SELECCIÓN ÚNICA DEL DÍA', 'SEGURO', seguros.slice(0, 1))];
     }
     if (aptos.length <= 3) {
-        if (seguros.length === aptos.length) {
-            return [resumirTicket('🥇 TICKET 1 · SEGURO', 'SEGURO', seguros)];
-        }
-        return [resumirTicket('🥇 TICKET 1 · SEGURO', 'SEGURO', seguros)];
+        return [resumirTicket('🥇 TICKET 1 · SEGURO', 'SEGURO', elegirDiversificadas(seguros, seguros.length))];
     }
     if (aptos.length === 4) {
-        const t1 = seguros.slice(0, Math.min(2, seguros.length));
+        const t1 = elegirDiversificadas(seguros, Math.min(2, seguros.length));
         const t1Set = new Set(t1);
         const resto = aptos.filter(x => !t1Set.has(x));
         const out = [resumirTicket('🥇 TICKET 1 · SEGURO', 'SEGURO', t1)];
-        if (resto.length >= 2) out.push(resumirTicket('🥈 TICKET 2 · ALTERNATIVO', 'COMBINADO', resto.slice(0, 2)));
+        if (resto.length >= 2) out.push(resumirTicket('🥈 TICKET 2 · ALTERNATIVO', 'COMBINADO', elegirDiversificadas(resto, 2)));
         return out;
     }
-    // 5+ partidos aptos: Ticket 1 Seguro (hasta 3 de >=0.78) + Ticket 2 Combinado (siguientes 2 a 5 de >=0.74, sin repetir)
-    const t1 = seguros.slice(0, Math.min(3, seguros.length));
+    // 5+ partidos aptos: Ticket 1 Seguro (hasta 3 diversificados de >=0.78) + Ticket 2 Combinado (siguientes 2 a 5, sin repetir)
+    const t1 = elegirDiversificadas(seguros, Math.min(3, seguros.length));
     const t1Set = new Set(t1);
     const resto = aptos.filter(x => !t1Set.has(x));
     const out = [resumirTicket('🥇 TICKET 1 · SEGURO', 'SEGURO', t1)];
     if (resto.length >= 2) {
-        out.push(resumirTicket('🥈 TICKET 2 · COMBINADO', 'COMBINADO', resto.slice(0, 5)));
+        out.push(resumirTicket('🥈 TICKET 2 · COMBINADO', 'COMBINADO', elegirDiversificadas(resto, 5)));
     }
     return out;
 }
