@@ -836,14 +836,18 @@ async function procesarConsulta(mensaje, partidos) {
         }
         const st = obtenerEstadoAlertasOro();
         const estadoTxt = st.activas ? 'ACTIVAS (ON)' : 'PAUSADAS (OFF)';
-        const cuotaTxt = st.apiFootballRestantes !== null
-            ? `${st.apiFootballRestantes}/${st.apiFootballLimite}`
-            : 'disponible';
+        const cuotaTxt = !st.apiFootballConfigurada
+            ? 'SIN CLAVE'
+            : (st.apiFootballRestantes !== null
+                ? `${st.apiFootballRestantes}/${st.apiFootballLimite}`
+                : `ACTIVA (0/${st.apiFootballLimite})`);
+        const oddsTxt = st.theOddsConfigurada ? 'ACTIVA' : 'SIN CLAVE';
         return `🚨 <b>ALERTAS NIVEL ORO</b>\n` +
                `<pre>\n` +
                `Estado       | ${estadoTxt}\n` +
                `Hoy enviadas | ${st.enviadasHoy} / ${st.maxDia}\n` +
-               `Datos Pro    | ${cuotaTxt}\n` +
+               `API-Football | ${cuotaTxt}\n` +
+               `The Odds API | ${oddsTxt}\n` +
                `</pre>\n` +
                `<i>Solo te escribo cuando detecto una jugada 🥇 NIVEL ORO confirmada (máx. ${st.maxDia}/día).</i>\n` +
                `Usa <b>/alertas on</b> o <b>/alertas off</b> para cambiarlo.`;

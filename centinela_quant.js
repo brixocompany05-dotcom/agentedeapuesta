@@ -167,14 +167,21 @@ function obtenerEstadoAlertasOro() {
         }
         estadoAlertasOro.activasCache = activas;
     }
-    let cuotaAF = { restantes: null, limiteDia: 100 };
+    let cuotaAF = { configurada: false, restantes: null, limiteDia: 100 };
     try { cuotaAF = VIVO.apiFootball?.obtenerEstadoCuota?.() || cuotaAF; } catch (_) {}
+    let oddsConfigurada = false;
+    try {
+        const ODDS = require('./ia/odds_feed');
+        oddsConfigurada = Boolean(process.env.THE_ODDS_API_KEY || (typeof ODDS.obtenerTheOddsApiKey === 'function' && ODDS.obtenerTheOddsApiKey()));
+    } catch (_) {}
     return {
         activas: estadoAlertasOro.activasCache,
         enviadasHoy: estadoAlertasOro.enviadasHoy,
         maxDia: MAX_ALERTAS_ORO_DIA,
+        apiFootballConfigurada: Boolean(cuotaAF.configurada),
         apiFootballRestantes: cuotaAF.restantes,
-        apiFootballLimite: cuotaAF.limiteDia
+        apiFootballLimite: cuotaAF.limiteDia,
+        theOddsConfigurada: oddsConfigurada
     };
 }
 

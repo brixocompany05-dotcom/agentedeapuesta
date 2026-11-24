@@ -405,6 +405,7 @@ module.exports = {
     extraerCuotas,
     derivarDe1X2,
     probImplicitaMercado,
+    obtenerTheOddsApiKey,
     obtenerCuotasTheOddsAPI,
     MAPA_LIGA_THE_ODDS
 };
