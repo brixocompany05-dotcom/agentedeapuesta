@@ -106,7 +106,7 @@ function detectarMovimientoCuotaContra(clave, cuotas) {
  * Evalúa 1X2, Doble Oportunidad, DNB, Ambos Equipos Anotan (BTTS Sí/No),
  * Totales (Over/Under) y 1er Tiempo (1T), exigiendo datos reales previos o cuotas.
  */
-function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null }) {
+function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, modoTicket = false }) {
     const pjL = formaL?.pj || 0;
     const pjV = formaV?.pj || 0;
     const pjTot = pjL + pjV;
@@ -213,8 +213,9 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
 
         const cNum = Number(cuotaDirecta);
         const tieneCuota = Number.isFinite(cNum) && cNum > 1.01;
-        // Piso duro anti-cuota basura: jamás recomendar en pre-partido una jugada que paga menos de 1.35
-        if (tieneCuota && cNum < 1.35) return;
+        // Piso anti-cuota ridícula: en modo ticket (combinadas de alta certeza) admite desde 1.15; en análisis suelto 1.35
+        const pisoCuota = modoTicket ? 1.15 : 1.35;
+        if (tieneCuota && cNum < pisoCuota) return;
         const pCal = calibrarProbPreviaHonesta(cand.clave, prob);
         const pBase = pBaseMercadoPrevia(cand.clave);
         const lift = +(pCal - pBase).toFixed(4);
@@ -259,8 +260,8 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
         }, p.V, c?.A, 0.03);
     }
 
-    // 2. Doble Oportunidad y Sin Empate (DNB): mercado más sólido de /hoy (84.6% real), vetado en súper-favoritos (<1.35)
-    if (p['1X'] >= (0.78 + deltaSinCuotas) && p.L < 0.53) {
+    // 2. Doble Oportunidad y Sin Empate (DNB): mercado más sólido de /hoy (86.4% real en 1X)
+    if (p['1X'] >= (0.78 + deltaSinCuotas) && (modoTicket || p.L < 0.53)) {
         addCand({
             clave: '1X', tipo: 'DOBLE_OPORTUNIDAD',
             mercado: `${local} o Empate (Doble Oportunidad 1X)`,
@@ -268,7 +269,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         }, p['1X'], der?.m1X, 0.03);
     }
-    if (p.X2 >= (0.78 + deltaSinCuotas) && p.V < 0.53) {
+    if (p.X2 >= (0.78 + deltaSinCuotas) && (modoTicket || p.V < 0.53)) {
         addCand({
             clave: 'X2', tipo: 'DOBLE_OPORTUNIDAD',
             mercado: `${visita} o Empate (Doble Oportunidad X2)`,
@@ -276,7 +277,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             explicacion: `Ganas si ${visita} gana o si el partido termina empatado.`
         }, p.X2, der?.mX2, 0.03);
     }
-    if (p.dnbL >= (0.70 + deltaSinCuotas) && p.L < 0.58) {
+    if (p.dnbL >= (0.70 + deltaSinCuotas) && (modoTicket || p.L < 0.58)) {
         addCand({
             clave: 'DNB_L', tipo: 'DNB',
             mercado: `${local} (Apuesta Sin Empate - DNB)`,
@@ -284,7 +285,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
             explicacion: `Ganas si gana ${local}; si empatan te devuelven el importe.`
         }, p.dnbL, der?.dnbL, 0.01);
     }
-    if (p.dnbV >= (0.70 + deltaSinCuotas) && p.V < 0.58) {
+    if (p.dnbV >= (0.70 + deltaSinCuotas) && (modoTicket || p.V < 0.58)) {
         addCand({
             clave: 'DNB_V', tipo: 'DNB',
             mercado: `${visita} (Apuesta Sin Empate - DNB)`,
@@ -293,7 +294,8 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
         }, p.dnbV, der?.dnbV, 0.01);
     }
 
-    // 2B. Equipo favorito anota +0.5 goles (alta certeza cuando ataca fuerte sin depender de que gane el partido)
+    // 2B. Equipo favorito anota +0.5 goles (alta certeza cuando ataca fuerte sin depender de que gane el partido;
+    //     mantiene p.L < 0.72 para evitar cuotas 1.04 de súper-favorito donde OVER_1.5 o 1X/L es mucho mejor)
     const pGolLocal = +(1 - Math.exp(-Math.max(lamL, 0.05))).toFixed(4);
     const pGolVisita = +(1 - Math.exp(-Math.max(lamV, 0.05))).toFixed(4);
     if (pGolLocal >= (0.86 + (tieneCuotasReales ? 0 : 0.02)) && lamL >= 1.95 && (formaL?.gfMedio ?? lamL) >= 1.60 && (p.L || 0) < 0.72) {
@@ -331,12 +333,12 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
         }, 1 - p.btts, null, 0.01);
     }
 
-    // 4. Totales Over / Under: modo francotirador en Over 1.5 (>=0.85 dio 85% real vs 68.5% debajo de 0.85)
+    // 4. Totales Over / Under: en modoTicket permite OVER_1.5 también cuando el partido es muy goleador (p.over25 >= 0.62)
     const cOver25 = (c?.Over25 > 1.01) ? c.Over25 : (Number.isFinite(c?.lineaTotales) && Math.abs(c.lineaTotales - 2.5) < 0.05 ? c.Over : null);
     const cUnder25 = (c?.Under25 > 1.01) ? c.Under25 : (Number.isFinite(c?.lineaTotales) && Math.abs(c.lineaTotales - 2.5) < 0.05 ? c.Under : null);
     const over15EmpOk = tieneCuotasReales || empOver15 === null || empOver15 >= 0.78;
     const over25EmpOk = tieneCuotasReales || empOver25 === null || empOver25 >= 0.60;
-    if (p.over15 >= (tieneCuotasReales ? 0.80 : 0.86) && (p.over25 || 0) < 0.62 && over15EmpOk) {
+    if (p.over15 >= (tieneCuotasReales ? 0.80 : 0.86) && (modoTicket || (p.over25 || 0) < 0.62) && over15EmpOk) {
         addCand({
             clave: 'OVER_1.5', tipo: 'TOTALES',
             mercado: 'Más de 1.5 Goles',
@@ -394,7 +396,19 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null })
         } catch (e) {}
     }
 
-    candidatos.sort((a, b) => b.score - a.score);
+    if (modoTicket) {
+        // En /hoy (tickets combinados) prima la certeza calibrada real sobre cazar cuota:
+        // jamás descartar un OVER_1.5 (85%) o 1X (86%) porque un Gana Local (63%) tenga más lift.
+        candidatos.sort((a, b) => {
+            const htA = String(a.clave || '').startsWith('HT_') ? 1 : 0;
+            const htB = String(b.clave || '').startsWith('HT_') ? 1 : 0;
+            if (htA !== htB) return htA - htB;
+            if (Math.abs((b.prob || 0) - (a.prob || 0)) > 0.015) return (b.prob || 0) - (a.prob || 0);
+            return b.score - a.score;
+        });
+    } else {
+        candidatos.sort((a, b) => b.score - a.score);
+    }
     if (!candidatos.length) {
         const inclinacion = calcularMejorInclinacion(info, estado);
         return {
@@ -552,15 +566,16 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         }
     }
 
-    const seleccion = seleccionarJugadaPrevia({ info, estado, formaL, formaV });
+    const seleccion = seleccionarJugadaPrevia({ info, estado, formaL, formaV, modoTicket: Boolean(opts.modoTicket) });
     if (!process.env.NODE_TEST_CONTEXT && !info.esPreviaDirecta) {
         try {
             const PREV_AP = require('../previa_aprendizaje');
             const oficialPrev = PREV_AP.obtenerPronosticoPreviaOficial
                 ? PREV_AP.obtenerPronosticoPreviaOficial(info.partidoId)
                 : null;
+            const pisoCuotaOficial = opts.modoTicket ? 1.15 : 1.35;
             const esCuotaBasuraVieja = oficialPrev && /^(1X|X2)$/.test(String(oficialPrev.clave_jugada || '')) &&
-                (Number(oficialPrev.cuota) > 1.0 && Number(oficialPrev.cuota) < 1.35);
+                (Number(oficialPrev.cuota) > 1.0 && Number(oficialPrev.cuota) < pisoCuotaOficial);
             if (oficialPrev && oficialPrev.clave_jugada && oficialPrev.mercado && !esCuotaBasuraVieja) {
                 seleccion.operar = true;
                 seleccion.decision = 'JUGADA PRE-PARTIDO OFICIAL';
@@ -821,16 +836,25 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
         const t = String(s || '').trim();
         return t.length > max ? t.slice(0, max - 1) + '…' : t;
     };
+    const equipoCorto = (nombre, max = 8) => {
+        const limpio = String(nombre || '')
+            .replace(/^(FC|CF|AC|SC|AS|CD|CA|UD|SD|FK|SK|NK|BK|IF|SV)\s+/i, '')
+            .replace(/\s+(FC|CF|SC|United|City|Rotterdam|Eindhoven|Town|Athletic)$/i, '')
+            .trim();
+        return trunc(limpio || nombre || '-', max);
+    };
     const jugadaCorta = (j, info) => {
         const cl = String(j?.clave || '');
-        if (cl === '1X') return `${trunc(info.local.nombre, 10)} 1X`;
-        if (cl === 'X2') return `${trunc(info.visitante.nombre, 10)} X2`;
-        if (cl === 'GOL_L_0.5') return `${trunc(info.local.nombre, 9)} +0.5`;
-        if (cl === 'GOL_V_0.5') return `${trunc(info.visitante.nombre, 9)} +0.5`;
+        if (cl === '1X') return `${equipoCorto(info.local.nombre, 10)} 1X`;
+        if (cl === 'X2') return `${equipoCorto(info.visitante.nombre, 10)} X2`;
+        if (cl === 'DNB_L') return `${equipoCorto(info.local.nombre, 9)} DNB`;
+        if (cl === 'DNB_V') return `${equipoCorto(info.visitante.nombre, 9)} DNB`;
+        if (cl === 'GOL_L_0.5') return `${equipoCorto(info.local.nombre, 8)} +0.5`;
+        if (cl === 'GOL_V_0.5') return `${equipoCorto(info.visitante.nombre, 8)} +0.5`;
         if (cl === 'OVER_1.5') return 'Más 1.5 Goles';
         if (cl === 'OVER_2.5') return 'Más 2.5 Goles';
         if (cl === 'UNDER_2.5') return 'Menos 2.5 Goles';
-        return trunc(j?.jugadaLimpia || '-', 14);
+        return trunc(j?.jugadaLimpia || '-', 13);
     };
 
     const totalJugadas = tickets.reduce((s, t) => s + t.patas.length, 0);
@@ -842,7 +866,7 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
             '──┼───────────────────┼──────────────'
         ];
         tk.patas.forEach((a, i) => {
-            const par = trunc(`${a.info.local.nombre.split(' ')[0]} vs ${a.info.visitante.nombre.split(' ')[0]}`, 17);
+            const par = trunc(`${equipoCorto(a.info.local.nombre, 7)} vs ${equipoCorto(a.info.visitante.nombre, 7)}`, 17);
             const jug = trunc(jugadaCorta(a.seleccion.jugada, a.info), 13);
             filasTabla.push(`${i + 1} │ ${par.padEnd(17)} │ ${jug}`);
         });
@@ -891,7 +915,7 @@ async function escanearPreviaHoy(maxAnalizar = 8) {
     const batchSize = 8;
     for (let i = 0; i < objetivos.length; i += batchSize) {
         const lote = objetivos.slice(i, i + batchSize);
-        const resLote = (await Promise.all(lote.map(p => analizarPartidoPrevia(p, { silencioso: true, usarTheOdds: true }).catch(() => null)))).filter(Boolean);
+        const resLote = (await Promise.all(lote.map(p => analizarPartidoPrevia(p, { silencioso: true, usarTheOdds: true, modoTicket: true }).catch(() => null)))).filter(Boolean);
         analizadosPool.push(...resLote);
     }
 
@@ -945,7 +969,8 @@ async function escanearPreviaHoy(maxAnalizar = 8) {
                         info: cand.info,
                         estado: cand.estado,
                         formaL: cand.formaL,
-                        formaV: cand.formaV
+                        formaV: cand.formaV,
+                        modoTicket: true
                     });
                 }
             } catch (_) {}

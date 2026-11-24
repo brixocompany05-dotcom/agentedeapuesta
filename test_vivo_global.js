@@ -3434,6 +3434,25 @@ test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto
         estado: { ...estBaseVivo, minuto: 62, eventosRec10Total: 0 }
     });
     assert.equal(sel2TMuerto.operar, false, '0 eventos de ataque en los últimos 10 min al min 62 debe vetar OVER');
+
+    // 6. modoTicket=true en /hoy: en partido muy goleador (over25 >= 0.62) elige OVER_1.5 seguro en vez de forzar OVER_2.5 y tirarlo
+    const selTicketGoles = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'TK_UCL', ligaId: 'uefa.champions', ligaNombre: 'UEFA Champions League',
+            local: { nombre: 'Real Madrid' }, visitante: { nombre: 'PSV Eindhoven' },
+            cuotas: { H: 1.32, D: 5.50, A: 8.50, lineaTotales: 2.5, Over: 1.48, Under: 2.60 }
+        },
+        estado: {
+            lambdaBaseL: 2.55, lambdaBaseV: 1.05,
+            probs: { L: 0.74, E: 0.16, V: 0.10, '1X': 0.90, X2: 0.26, dnbL: 0.88, dnbV: 0.12, over15: 0.91, over25: 0.74, under25: 0.26, btts: 0.56 }
+        },
+        formaL: { pj: 8, gfMedio: 2.3, gcMedio: 1.0, tasaOver15: 0.90, tasaOver25: 0.75 },
+        formaV: { pj: 8, gfMedio: 1.8, gcMedio: 1.4, tasaOver15: 0.85, tasaOver25: 0.70 },
+        modoTicket: true
+    });
+    assert.equal(selTicketGoles.operar, true);
+    assert.equal(selTicketGoles.jugada.clave, 'OVER_1.5', 'En modoTicket, un partido con over15=0.91 y over25=0.74 debe elegir OVER_1.5 seguro');
+    assert.ok(selTicketGoles.jugada.prob >= 0.82, `Prob calibrada de OVER_1.5 debe pasar piso Seguro (>=0.82), dio ${selTicketGoles.jugada.prob}`);
 });
 
 
