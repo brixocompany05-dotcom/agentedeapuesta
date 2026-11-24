@@ -3283,14 +3283,20 @@ test('55. Tickets de /hoy sin relleno: 0 sin inventar, 3 -> 1 ticket Seguro, 7 -
     assert.equal(html7.includes('%'), false);
     assert.equal(/@\d/.test(html7), false);
 
-    // 5. Plan B verificado: solo se muestra cuando prob >= 0.74 (nunca imprime alternativas débiles)
+    // 5. Plan B separado en su propia tabla estilo Excel con Prob y Riesgo independientes (sin alternativas < 0.74)
     const conPlanB = mkOp('PB1', 'RB Leipzig', 'Lens', 'OVER_1.5', 'Más de 1.5 Goles', 0.84);
     conPlanB.seleccion.alternativa = { clave: 'GOL_L_0.5', jugadaLimpia: 'RB Leipzig anota al menos 1 gol (+0.5)', prob: 0.86 };
     const sinPlanBDebil = mkOp('PB2', 'Milan', 'Lazio', '1X', 'Milan o Empate (1X)', 0.82);
     sinPlanBDebil.seleccion.alternativa = { clave: 'L', jugadaLimpia: 'Gana Milan', prob: 0.62 };
     const htmlPB = VIVO.formatearTicketsPrevia(VIVO.construirTicketsPrevia([conPlanB, sinPlanBDebil]), 10, 10);
-    assert.match(htmlPB, /Plan B: RB Leipzig anota al menos 1 gol/);
-    assert.equal(/Plan B: Gana Milan/.test(htmlPB), false, 'Jamás debe mostrar un Plan B con prob < 0.74');
+    assert.match(htmlPB, /PLAN A/);
+    assert.match(htmlPB, /PLAN B \(Alternativa\)/);
+    assert.match(htmlPB, /Jugada \(Plan B\)/);
+    assert.match(htmlPB, /RB Leipzig \+0\.5/);
+    assert.match(htmlPB, /86\/100/);
+    assert.equal(/Gana Milan/.test(htmlPB), false, 'Jamás debe mostrar un Plan B con prob < 0.74');
+    assert.equal(htmlPB.includes('%'), false);
+    assert.equal(/@\d/.test(htmlPB), false);
 });
 
 test('56. Filtros pre-partido gratis: movimiento de cuota, copa cercana, clima Open-Meteo y lesiones API-Football', () => {

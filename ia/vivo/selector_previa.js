@@ -899,57 +899,115 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
         const t = String(s || '').trim();
         return t.length > max ? t.slice(0, max - 1) + '…' : t;
     };
-    const equipoCorto = (nombre, max = 8) => {
-        const limpio = String(nombre || '')
+    const limpiarEquipo = (nombre, max = 12) => {
+        const raw = String(nombre || '').trim();
+        if (/^Manchester City$/i.test(raw)) return 'Man City';
+        if (/^Manchester United$/i.test(raw)) return 'Man United';
+        const limpio = raw
             .replace(/^(FC|CF|AC|SC|AS|CD|CA|UD|SD|FK|SK|NK|BK|IF|SV)\s+/i, '')
-            .replace(/\s+(FC|CF|SC|United|City|Rotterdam|Eindhoven|Town|Athletic)$/i, '')
+            .replace(/\s+(FC|CF|SC|United|City|Rotterdam|Eindhoven|Town|Athletic|North End|Wanderers)$/i, '')
             .trim();
-        return trunc(limpio || nombre || '-', max);
+        return trunc(limpio || raw || '-', max);
     };
-    const jugadaCorta = (j, info) => {
+    const jugadaLegible = (j, info) => {
         const cl = String(j?.clave || '');
-        if (cl === '1X') return `${equipoCorto(info.local.nombre, 10)} 1X`;
-        if (cl === 'X2') return `${equipoCorto(info.visitante.nombre, 10)} X2`;
-        if (cl === 'DNB_L') return `${equipoCorto(info.local.nombre, 9)} DNB`;
-        if (cl === 'DNB_V') return `${equipoCorto(info.visitante.nombre, 9)} DNB`;
-        if (cl === 'GOL_L_0.5') return `${equipoCorto(info.local.nombre, 8)} +0.5`;
-        if (cl === 'GOL_V_0.5') return `${equipoCorto(info.visitante.nombre, 8)} +0.5`;
+        if (cl === '1X') return `${limpiarEquipo(info.local.nombre, 13)} 1X`;
+        if (cl === 'X2') return `${limpiarEquipo(info.visitante.nombre, 13)} X2`;
+        if (cl === 'DNB_L') return `${limpiarEquipo(info.local.nombre, 12)} DNB`;
+        if (cl === 'DNB_V') return `${limpiarEquipo(info.visitante.nombre, 12)} DNB`;
+        if (cl === 'GOL_L_0.5') return `${limpiarEquipo(info.local.nombre, 12)} +0.5`;
+        if (cl === 'GOL_V_0.5') return `${limpiarEquipo(info.visitante.nombre, 12)} +0.5`;
         if (cl === 'OVER_1.5') return 'Más 1.5 Goles';
         if (cl === 'OVER_2.5') return 'Más 2.5 Goles';
         if (cl === 'UNDER_2.5') return 'Menos 2.5 Goles';
-        return trunc(j?.jugadaLimpia || '-', 13);
+        return trunc(j?.jugadaLimpia || '-', 18);
+    };
+    const riesgoPata = (prob) => {
+        const p = Number(prob) || 0;
+        if (p >= 0.82) return 'BAJO';
+        if (p >= 0.76) return 'MEDIO';
+        return 'MEDIO+';
+    };
+    const riesgoTicket = (probConj) => {
+        const p = Number(probConj) || 0;
+        if (p >= 0.60) return 'BAJO';
+        if (p >= 0.45) return 'MEDIO';
+        return 'ALTO';
+    };
+
+    const construirTablaExcel = (headers, rows) => {
+        const anchos = headers.map((h, col) =>
+            Math.max(h.length, ...rows.map(r => String(r[col] ?? '').length))
+        );
+        const sep = (izq, med, der) =>
+            izq + anchos.map(w => '─'.repeat(w + 2)).join(med) + der;
+        const linea = (vals) =>
+            '│' + vals.map((v, col) => ` ${String(v ?? '').padEnd(anchos[col])} `).join('│') + '│';
+
+        return [
+            sep('┌', '┬', '┐'),
+            linea(headers),
+            sep('├', '┼', '┤'),
+            ...rows.map(r => linea(r)),
+            sep('└', '┴', '┘')
+        ].join('\n');
     };
 
     const totalJugadas = tickets.reduce((s, t) => s + t.patas.length, 0);
     let msg = `📅 <b>TICKETS DE HOY</b> · ${tickets.length} ticket${tickets.length === 1 ? '' : 's'} (${totalJugadas} jugada${totalJugadas === 1 ? '' : 's'})\n\n`;
 
     for (const tk of tickets) {
-        const filasTabla = [
-            '# │ Partido           │ Jugada',
-            '──┼───────────────────┼──────────────'
-        ];
-        tk.patas.forEach((a, i) => {
-            const par = trunc(`${equipoCorto(a.info.local.nombre, 7)} vs ${equipoCorto(a.info.visitante.nombre, 7)}`, 17);
-            const jug = trunc(jugadaCorta(a.seleccion.jugada, a.info), 13);
-            filasTabla.push(`${i + 1} │ ${par.padEnd(17)} │ ${jug}`);
-        });
-
-        msg += `<b>${tk.titulo}</b> (${tk.patas.length} jugada${tk.patas.length === 1 ? '' : 's'})\n` +
-            `<pre>\n${filasTabla.join('\n')}\n</pre>\n`;
+        const filasA = [];
+        const filasB = [];
+        let probConjB = 1;
 
         tk.patas.forEach((a, i) => {
-            const ligaVis = etiquetaLigaVisible(a.info.ligaId, a.info.ligaNombre);
+            const par = `${limpiarEquipo(a.info.local.nombre, 11)} vs ${limpiarEquipo(a.info.visitante.nombre, 11)}`;
             const j = a.seleccion.jugada;
+            const pA = Number(j?.prob) || 0;
+            filasA.push([
+                String(i + 1),
+                par,
+                jugadaLegible(j, a.info),
+                `${Math.round(pA * 100)}/100`,
+                riesgoPata(pA)
+            ]);
+
             const alt = a.seleccion.alternativa;
-            const planBTxt = (alt && alt.jugadaLimpia && Number(alt.prob) >= 0.74 && alt.clave !== j.clave)
-                ? `   <i>↪️ Plan B: ${alt.jugadaLimpia}</i>\n`
-                : '';
-            msg += `• <b>${i + 1}.</b> ${a.info.local.nombre} vs ${a.info.visitante.nombre} (${ligaVis})\n` +
-                `   🎯 <b>${j.jugadaLimpia}</b>\n${planBTxt}`;
+            if (alt && alt.jugadaLimpia && Number(alt.prob) >= 0.74 && alt.clave !== j.clave) {
+                const pB = Number(alt.prob);
+                probConjB *= U.clamp(pB, 0.50, 0.94);
+                filasB.push([
+                    String(i + 1),
+                    par,
+                    jugadaLegible(alt, a.info),
+                    `${Math.round(pB * 100)}/100`,
+                    riesgoPata(pB)
+                ]);
+            }
         });
 
+        const tablaA = construirTablaExcel(['#', 'Partido', 'Jugada (Plan A)', 'Prob', 'Riesgo'], filasA);
         const cTotTxt = tk.cuotaTotal ? ` · Cuota ref. ${tk.cuotaTotal.toFixed(2)}` : '';
-        msg += `<i>Prob. real estimada del ticket: ~${tk.probSobre100}/100${cTotTxt}</i>\n\n`;
+        const rA = riesgoTicket(tk.probConjunta);
+
+        msg += `<b>${tk.titulo} · PLAN A</b> (${tk.patas.length} jugada${tk.patas.length === 1 ? '' : 's'})\n` +
+            `<pre>\n${tablaA}\n</pre>\n` +
+            `📊 <b>Plan A</b> · Prob. real estimada del ticket: <b>~${tk.probSobre100}/100</b> · Riesgo: <b>${rA}</b>${cTotTxt}\n`;
+
+        if (filasB.length) {
+            const tablaB = construirTablaExcel(['#', 'Partido', 'Jugada (Plan B)', 'Prob', 'Riesgo'], filasB);
+            const probBSobre100 = Math.round(probConjB * 100);
+            const rB = riesgoTicket(probConjB);
+            const resumenB = filasB.length >= 2
+                ? `📊 <b>Plan B</b> (${filasB.length} patas) · Prob. combinada: <b>~${probBSobre100}/100</b> · Riesgo: <b>${rB}</b>`
+                : `📊 <b>Plan B</b> (1 alternativa) · Prob. individual: <b>~${probBSobre100}/100</b> · Riesgo: <b>${riesgoPata(probConjB)}</b>`;
+            msg += `\n<b>↪️ ${tk.titulo} · PLAN B (Alternativa)</b>\n` +
+                `<pre>\n${tablaB}\n</pre>\n` +
+                `${resumenB}\n`;
+        }
+
+        msg += '\n';
     }
 
     return msg.trim().replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
