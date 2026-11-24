@@ -464,13 +464,9 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
     const esBttsO1T = (cand) => cand.tipo === 'BTTS' || cand.tipo === 'PRIMER_TIEMPO';
     const alternativa = modoTicket
         ? (candidatos
-            .filter(x => x.clave !== principal.clave && !String(x.clave || '').startsWith('HT_') && Number(x.prob) >= 0.74)
-            .sort((a, b) => {
-                const difTipoA = a.tipo !== principal.tipo ? 0 : 1;
-                const difTipoB = b.tipo !== principal.tipo ? 0 : 1;
-                if (difTipoA !== difTipoB) return difTipoA - difTipoB;
-                return (Number(b.prob) || 0) - (Number(a.prob) || 0);
-            })[0] || null)
+            // Regla estricta: Plan B JAMÁS repite la jugada ni el mismo tipo de mercado que Plan A
+            .filter(x => x.clave !== principal.clave && x.tipo !== principal.tipo && !String(x.clave || '').startsWith('HT_') && Number(x.prob) >= 0.74)
+            .sort((a, b) => (Number(b.prob) || 0) - (Number(a.prob) || 0))[0] || null)
         : (candidatos.find(x => x.clave !== principal.clave && x.tipo !== principal.tipo && esBttsO1T(x))
             || candidatos.find(x => x.clave !== principal.clave && x.tipo !== principal.tipo)
             || null);
@@ -974,13 +970,21 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
             ]);
 
             const alt = a.seleccion.alternativa;
-            if (alt && alt.jugadaLimpia && Number(alt.prob) >= 0.74 && alt.clave !== j.clave) {
+            const jugATxt = jugadaLegible(j, a.info);
+            const jugBTxt = alt ? jugadaLegible(alt, a.info) : '';
+            const esDistintaA = Boolean(
+                alt && alt.jugadaLimpia && Number(alt.prob) >= 0.74 &&
+                alt.clave !== j.clave &&
+                (!alt.tipo || !j.tipo || alt.tipo !== j.tipo) &&
+                jugBTxt !== jugATxt
+            );
+            if (esDistintaA) {
                 const pB = Number(alt.prob);
                 probConjB *= U.clamp(pB, 0.50, 0.94);
                 filasB.push([
                     String(i + 1),
                     par,
-                    jugadaLegible(alt, a.info),
+                    jugBTxt,
                     `${Math.round(pB * 100)}/100`,
                     riesgoPata(pB)
                 ]);

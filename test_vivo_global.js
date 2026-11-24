@@ -3170,10 +3170,12 @@ test('54. Interfaz profesional en tablas (<pre>): /historial 100% usuario sin [A
     };
 
     const repTodos = BT.formatearInformeUsuario(histMock, previaMock, { filtro: 'todos' });
-    assert.match(repTodos, /<pre>/);
-    assert.match(repTodos, /En Vivo\s*│\s*2\s*│\s*0\s*│\s*100/);
-    assert.match(repTodos, /Pre-partido│\s*2\s*│\s*0\s*│\s*100/);
-    assert.match(repTodos, /TOTAL\s*│\s*4\s*│\s*0\s*│\s*100/);
+    const bloquesPre = repTodos.match(/<pre>/g) || [];
+    assert.equal(bloquesPre.length, 2, '/historial debe mostrar 2 tablas <pre> completamente separadas (Pre-partido y Radar)');
+    assert.match(repTodos, /HISTORIAL · PRE-PARTIDO \(\/hoy\)/);
+    assert.match(repTodos, /HISTORIAL · RADAR EN VIVO \(tuyas\)/);
+    assert.match(repTodos, /Pre-partido:<\/b> OK <b>2<\/b> · Fallos <b>0<\/b> · Tasa <b>100\/100<\/b>/);
+    assert.match(repTodos, /Radar En Vivo:<\/b> OK <b>2<\/b> · Fallos <b>0<\/b> · Tasa <b>100\/100<\/b>/);
     assert.match(repTodos, /Arsenal vs Chelsea/);
     assert.match(repTodos, /Liverpool vs Fulham/);
     assert.equal(repTodos.includes('Oculto A'), false, 'Jamás debe mostrar picks [Auto] del segundo plano en /historial');
@@ -3181,8 +3183,10 @@ test('54. Interfaz profesional en tablas (<pre>): /historial 100% usuario sin [A
     assert.equal(repTodos.includes('%'), false);
 
     const repHoy = BT.formatearInformeUsuario(histMock, previaMock, { filtro: 'hoy' });
+    assert.equal((repHoy.match(/<pre>/g) || []).length, 1);
     assert.match(repHoy, /PRE-PARTIDO \(\/hoy\)/);
     assert.match(repHoy, /Liverpool vs Fulham/);
+    assert.equal(repHoy.includes('Arsenal vs Chelsea'), false, '/historial hoy no debe mezclar partidos de Radar');
     assert.equal(repHoy.includes('Arsenal vs Chelsea'), false, '/historial hoy no debe mezclar picks en vivo');
 
     // 2. Clasificación 🥇 NIVEL ORO vs 🥈 ESTÁNDAR y tabla <pre> en tarjeta de alerta/radar
@@ -3283,17 +3287,22 @@ test('55. Tickets de /hoy sin relleno: 0 sin inventar, 3 -> 1 ticket Seguro, 7 -
     assert.equal(html7.includes('%'), false);
     assert.equal(/@\d/.test(html7), false);
 
-    // 5. Plan B separado en su propia tabla estilo Excel con Prob y Riesgo independientes (sin alternativas < 0.74)
+    // 5. Plan B separado en su propia tabla estilo Excel con Prob y Riesgo independientes (sin repetir jugada ni tipo de Plan A)
     const conPlanB = mkOp('PB1', 'RB Leipzig', 'Lens', 'OVER_1.5', 'Más de 1.5 Goles', 0.84);
-    conPlanB.seleccion.alternativa = { clave: 'GOL_L_0.5', jugadaLimpia: 'RB Leipzig anota al menos 1 gol (+0.5)', prob: 0.86 };
+    conPlanB.seleccion.jugada.tipo = 'TOTALES';
+    conPlanB.seleccion.alternativa = { clave: 'GOL_L_0.5', tipo: 'GOL_EQUIPO', jugadaLimpia: 'RB Leipzig anota al menos 1 gol (+0.5)', prob: 0.86 };
+    const mismoTipoNoRep = mkOp('PB3', 'Inter', 'Atalanta', 'OVER_1.5', 'Más de 1.5 Goles', 0.85);
+    mismoTipoNoRep.seleccion.jugada.tipo = 'TOTALES';
+    mismoTipoNoRep.seleccion.alternativa = { clave: 'OVER_2.5', tipo: 'TOTALES', jugadaLimpia: 'Más de 2.5 Goles', prob: 0.78 };
     const sinPlanBDebil = mkOp('PB2', 'Milan', 'Lazio', '1X', 'Milan o Empate (1X)', 0.82);
-    sinPlanBDebil.seleccion.alternativa = { clave: 'L', jugadaLimpia: 'Gana Milan', prob: 0.62 };
-    const htmlPB = VIVO.formatearTicketsPrevia(VIVO.construirTicketsPrevia([conPlanB, sinPlanBDebil]), 10, 10);
+    sinPlanBDebil.seleccion.alternativa = { clave: 'L', tipo: '1X2', jugadaLimpia: 'Gana Milan', prob: 0.62 };
+    const htmlPB = VIVO.formatearTicketsPrevia(VIVO.construirTicketsPrevia([conPlanB, mismoTipoNoRep, sinPlanBDebil]), 10, 10);
     assert.match(htmlPB, /PLAN A/);
     assert.match(htmlPB, /PLAN B \(Alternativa\)/);
     assert.match(htmlPB, /Jugada \(Plan B\)/);
     assert.match(htmlPB, /RB Leipzig \+0\.5/);
     assert.match(htmlPB, /86\/100/);
+    assert.equal(/Más 2\.5 Goles/.test(htmlPB), false, 'Jamás debe repetir mismo tipo de jugada entre Plan A y Plan B');
     assert.equal(/Gana Milan/.test(htmlPB), false, 'Jamás debe mostrar un Plan B con prob < 0.74');
     assert.equal(htmlPB.includes('%'), false);
     assert.equal(/@\d/.test(htmlPB), false);
