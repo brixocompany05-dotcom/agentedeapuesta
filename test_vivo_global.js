@@ -4090,6 +4090,72 @@ test('64. Blindaje anti-trampas de hoy: veto vivo min <24 sin roja, filtro GOL_V
     assert.equal(clavesT1.includes('3'), false, 'GOL_V_0.5 en copa europea debe ceder prioridad en Ticket 1 Seguro frente a local/Over 1.5 equivalentes');
 });
 
+test('65. Descarga de historial completo en documento (HTML/CSV) por día y por mes sin truncar nombres', () => {
+    const BT = require('./ia/backtest_roi');
+    const PREV_AP = require('./ia/previa_aprendizaje');
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(':memory:');
+
+    db.exec(`
+        CREATE TABLE predicciones_ia (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            partido_id TEXT, liga TEXT, fecha TEXT, fecha_analisis TEXT, minuto INTEGER,
+            local TEXT, visitante TEXT, mercado TEXT, cuota REAL, cuotas_json TEXT,
+            aprobado INTEGER, y_real REAL, acierto INTEGER,
+            prob_local REAL, prob_empate REAL, prob_visita REAL,
+            marcador_final TEXT, metadata_json TEXT
+        );
+    `);
+    PREV_AP.asegurarTablaPrevia(db);
+
+    db.prepare(`
+        INSERT INTO predicciones_ia (partido_id, liga, fecha, fecha_analisis, minuto, local, visitante, mercado, cuota, aprobado, y_real, acierto, marcador_final, metadata_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)
+    `).run('V1', 'Bundesliga', '2026-11-26', '2026-11-26T15:00:00Z', 35, 'SC Freiburg', 'FC Twente Enschede', 'Más de 1.5 Goles', 1.65, 1, '2-1', JSON.stringify({ mostradoAlUsuario: true, origen: 'RADAR' }));
+    db.prepare(`
+        INSERT INTO predicciones_ia (partido_id, liga, fecha, fecha_analisis, minuto, local, visitante, mercado, cuota, aprobado, y_real, acierto, marcador_final, metadata_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?)
+    `).run('V2', 'Serie A', '2026-10-15', '2026-10-15T15:00:00Z', 40, 'Juventus Turin', 'Omonia Nicosia', 'Más de 1.5 Goles', 1.50, 1, '4-1', JSON.stringify({ mostradoAlUsuario: true, origen: 'RADAR' }));
+
+    db.prepare(`
+        INSERT INTO predicciones_previa (partido_id, fecha, local, visitante, mercado, clave_jugada, cuota, goles_l, goles_v, acierto_jugada, cerrado, creado_el, cerrado_el)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run('P1', '2026-11-26', 'Torpedo Kutaisi', 'Celtic Glasgow', 'Celtic Glasgow anota Más de 0.5 Goles', 'GOL_V_0.5', 1.35, 1, 2, 1, '2026-11-26T10:00:00Z', '2026-11-26T16:00:00Z');
+    db.prepare(`
+        INSERT INTO predicciones_previa (partido_id, fecha, local, visitante, mercado, clave_jugada, cuota, goles_l, goles_v, acierto_jugada, cerrado, creado_el, cerrado_el)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+    `).run('P2', '2026-11-25', 'Borac Banja Luka', 'Atalanta Bergamo', 'Atalanta Bergamo anota Más de 0.5 Goles', 'GOL_V_0.5', 1.30, 2, 3, 1, '2026-11-25T10:00:00Z', '2026-11-25T16:00:00Z');
+
+    // 1. Parser de comandos
+    assert.equal(BT.parsearSolicitudDocumentoHistorial('/historial hoy'), null);
+    assert.equal(BT.parsearSolicitudDocumentoHistorial('/historial radar'), null);
+    const refDate = new Date('2026-11-26T17:00:00-05:00');
+    const sHoy = BT.parsearSolicitudDocumentoHistorial('/historialdoc hoy', refDate);
+    assert.equal(sHoy.periodo, '2026-11-26');
+    assert.equal(sHoy.formato, 'html');
+    const sMes = BT.parsearSolicitudDocumentoHistorial('/historial doc 2026-11 csv', refDate);
+    assert.equal(sMes.periodo, '2026-11');
+    assert.equal(sMes.formato, 'csv');
+
+    // 2. Generación por día (2026-11-26): incluye nombres completos sin truncar y excluye otros días
+    const docDia = BT.generarDocumentoHistorial({ periodo: '2026-11-26', etiquetaPeriodo: '2026-11-26', formato: 'html', dbOverride: db, desde: null });
+    assert.equal(docDia.nombreArchivo, 'historial_2026-11-26.html');
+    assert.equal(docDia.totalPrevia, 1);
+    assert.equal(docDia.totalVivo, 1);
+    assert.ok(docDia.contenido.includes('Torpedo Kutaisi vs Celtic Glasgow'));
+    assert.ok(docDia.contenido.includes('SC Freiburg vs FC Twente Enschede'));
+    assert.equal(docDia.contenido.includes('Borac Banja Luka'), false);
+
+    // 3. Generación por mes (2026-11) en CSV: incluye ambos días de noviembre, excluye octubre
+    const docMesCsv = BT.generarDocumentoHistorial({ periodo: '2026-11', etiquetaPeriodo: '2026-11', formato: 'csv', dbOverride: db, desde: null });
+    assert.equal(docMesCsv.nombreArchivo, 'historial_2026-11.csv');
+    assert.equal(docMesCsv.totalPrevia, 2);
+    assert.equal(docMesCsv.totalVivo, 1);
+    assert.ok(docMesCsv.contenido.startsWith('\uFEFFSeccion,Fecha,Liga,Local,Visitante'));
+    assert.ok(docMesCsv.contenido.includes('Borac Banja Luka'));
+    assert.equal(docMesCsv.contenido.includes('Juventus Turin'), false);
+});
+
 
 
 

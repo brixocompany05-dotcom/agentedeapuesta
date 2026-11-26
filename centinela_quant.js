@@ -124,7 +124,7 @@ function guardarAlertaEnHistorial(alerta) {
 }
 
 // Comandos locales de consulta directa (cero tickets, cero bankroll, cero sermones)
-const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|aprendizaje|conocimiento|historial|encurso|en\s+curso|pendientes|activas|paper|pronosticos|aciertos|alertas|\/start|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/encurso|\/pendientes|\/activas|\/paper|\/pronosticos|\/aciertos|\/alertas)\b/i;
+const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|aprendizaje|conocimiento|historial|historialdoc|historialcsv|encurso|en\s+curso|pendientes|activas|paper|pronosticos|aciertos|alertas|\/start|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/historialdoc|\/historialcsv|\/encurso|\/pendientes|\/activas|\/paper|\/pronosticos|\/aciertos|\/alertas)\b/i;
 
 const MAX_ALERTAS_ORO_DIA = 5;
 const estadoAlertasOro = {
@@ -251,6 +251,25 @@ async function enviarMensajeTelegram(conf, chatId, texto) {
     }
 }
 
+async function enviarDocumentoTelegram(conf, chatId, nombreArchivo, contenido, mimeType = 'text/html; charset=utf-8', caption = '') {
+    const form = new FormData();
+    form.append('chat_id', String(chatId));
+    form.append('document', new Blob([contenido], { type: mimeType }), nombreArchivo);
+    if (caption) {
+        form.append('caption', caption);
+        form.append('parse_mode', 'HTML');
+    }
+    const res = await fetch(`https://api.telegram.org/bot${conf.botToken}/sendDocument`, {
+        method: 'POST',
+        body: form,
+        signal: AbortSignal.timeout(15000)
+    });
+    if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        throw new Error(`sendDocument falló (${res.status}): ${errBody.slice(0, 140)}`);
+    }
+}
+
 const updatesProcesados = new Set();
 let promesaHidratacion = Promise.resolve();
 
@@ -323,23 +342,44 @@ async function procesarUpdateTelegram(item, conf) {
 
     if (esCortesia) {
         respuesta = 'Listo. Escribe un partido o usa /radar o /hoy.';
-    } else if (esComandoEstado) {
-        try {
-            respuesta = await procesarConsulta(texto, []);
-        } catch (e) {
-            respuesta = `Error al resolver comando: ${e.message}`;
-        }
-    } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa|alertas|historial|encurso|pendientes|activas)\b/i.test(textoOriginal)) {
-        respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Top 5 pre-partido\n/alertas — Avisos Nivel Oro (on/off)\n/historial — Mis aciertos y fallos`;
     } else {
-        try {
-            respuesta = await Promise.race([
-                responderEnVivo(textoOriginal),
-                new Promise((_, rej) => setTimeout(() => rej(new Error('Tiempo de espera agotado consultando datos en vivo')), 25000))
-            ]);
-            registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
-        } catch (e) {
-            respuesta = `Error consultando partido: ${e.message}`;
+        const BT = require('./ia/backtest_roi');
+        const solDoc = BT.parsearSolicitudDocumentoHistorial(textoOriginal);
+        if (solDoc) {
+            if (!process.env.NODE_TEST_CONTEXT) {
+                try {
+                    await Promise.race([
+                        cerrarPartidosPendientesRapido(12),
+                        new Promise(resolve => setTimeout(resolve, 5500))
+                    ]);
+                } catch (e) {}
+            }
+            try {
+                const doc = BT.generarDocumentoHistorial(solDoc);
+                await enviarDocumentoTelegram(conf, msg.chat.id, doc.nombreArchivo, doc.contenido, doc.mimeType, doc.caption);
+                registrarLog(`📄 Documento de historial enviado (${doc.nombreArchivo}) para: "${textoOriginal}"`);
+                return;
+            } catch (e) {
+                respuesta = `Error generando documento de historial: ${e.message}`;
+            }
+        } else if (esComandoEstado) {
+            try {
+                respuesta = await procesarConsulta(texto, []);
+            } catch (e) {
+                respuesta = `Error al resolver comando: ${e.message}`;
+            }
+        } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa|alertas|historial|historialdoc|historialcsv|encurso|pendientes|activas)\b/i.test(textoOriginal)) {
+            respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Top 5 pre-partido\n/alertas — Avisos Nivel Oro (on/off)\n/historial — Mis aciertos y fallos\n/historialdoc — Descargar historial (hoy, mes, YYYY-MM-DD, YYYY-MM)`;
+        } else {
+            try {
+                respuesta = await Promise.race([
+                    responderEnVivo(textoOriginal),
+                    new Promise((_, rej) => setTimeout(() => rej(new Error('Tiempo de espera agotado consultando datos en vivo')), 25000))
+                ]);
+                registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
+            } catch (e) {
+                respuesta = `Error consultando partido: ${e.message}`;
+            }
         }
     }
 

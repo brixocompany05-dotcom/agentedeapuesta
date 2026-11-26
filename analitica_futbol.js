@@ -869,7 +869,15 @@ async function procesarConsulta(mensaje, partidos) {
         return BT.formatearEnCursoUsuario(histVivo, rp, { filtro });
     }
 
-    // 4.5 Historial de pronósticos cerrados (/historial, /historial radar, /historial hoy)
+    // 4.5 Historial de pronósticos cerrados (/historial, /historial radar, /historial hoy, /historialdoc)
+    if (/^\/?(historialdoc|historialcsv)\b/i.test(texto) || (/^\/?(historial|paper|pronosticos|aciertos)\b/i.test(texto) && /\b(doc|documento|exportar|descargar|archivo|csv|html|mes|ayer|\d{4}-\d{2}(?:-\d{2})?)\b/i.test(texto))) {
+        const BT = require('./ia/backtest_roi');
+        const solDoc = BT.parsearSolicitudDocumentoHistorial(texto);
+        if (solDoc) {
+            const doc = BT.generarDocumentoHistorial(solDoc);
+            return `${doc.caption}\n<i>Archivo listo: ${doc.nombreArchivo} (${doc.totalPrevia} pre-partido, ${doc.totalVivo} en vivo)</i>`;
+        }
+    }
     if (/^\/?(historial|paper|pronosticos|aciertos)(?:\s+(radar|vivo|hoy|previa))?$/i.test(texto)) {
         const mHist = texto.match(/^\/?(?:historial|paper|pronosticos|aciertos)(?:\s+(radar|vivo|hoy|previa))?$/i);
         const sub = (mHist && mHist[1]) ? mHist[1].toLowerCase() : 'todos';

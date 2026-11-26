@@ -829,8 +829,299 @@ function formatearInformeUsuario(histVivo, resumenPrevia = null, { filtro = 'tod
 
     if (modo === 'todos') {
         partes.push(`<i>En curso: /encurso · Filtros: /historial hoy · /historial radar</i>`);
+        partes.push(`<i>Descargar completo: /historialdoc · /historialdoc hoy · /historialdoc mes · /historialdoc YYYY-MM-DD</i>`);
     }
     return partes.join('\n');
+}
+
+function fechaLocalISO(fechaInput, now = new Date()) {
+    if (!fechaInput) return '';
+    const s = String(fechaInput).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) {
+        const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+        return m ? m[1] : '';
+    }
+    const y = d.getFullYear();
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    const da = String(d.getDate()).padStart(2, '0');
+    return `${y}-${mo}-${da}`;
+}
+
+function fechaHoraLocalLegible(fechaInput) {
+    if (!fechaInput) return '-';
+    const s = String(fechaInput).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return s.slice(0, 16);
+    const y = d.getFullYear();
+    const mo = String(d.getMonth() + 1).padStart(2, '0');
+    const da = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${y}-${mo}-${da} ${hh}:${mm}`;
+}
+
+function parsearSolicitudDocumentoHistorial(texto, now = new Date()) {
+    const raw = String(texto || '').trim();
+    if (!raw) return null;
+    const esCmdDoc = /^\/?(historialdoc|historialcsv)\b/i.test(raw);
+    const esHistorial = /^\/?(historial|paper|pronosticos|aciertos)\b/i.test(raw);
+    if (!esCmdDoc && !esHistorial) return null;
+
+    const tienePalabraDoc = /\b(doc|documento|exportar|descargar|archivo|csv|html|mes|ayer|\d{4}-\d{2}(?:-\d{2})?)\b/i.test(raw);
+    if (!esCmdDoc && !tienePalabraDoc) return null;
+
+    const formato = (/^\/?historialcsv\b/i.test(raw) || /\bcsv\b/i.test(raw)) ? 'csv' : 'html';
+    let filtro = 'todos';
+    if (/\b(radar|vivo)\b/i.test(raw)) filtro = 'radar';
+    else if (/\b(previa)\b/i.test(raw)) filtro = 'hoy';
+    else if (/\bhoy\b/i.test(raw) && /\b(radar|vivo)\b/i.test(raw)) filtro = 'todos';
+
+    const mFecha = raw.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+    const mMes = raw.match(/\b(\d{4}-\d{2})\b/);
+    let periodo = 'todos';
+    let etiquetaPeriodo = 'Completo';
+
+    const hoyStr = fechaLocalISO(now.toISOString(), now);
+    if (mFecha) {
+        periodo = mFecha[1];
+        etiquetaPeriodo = mFecha[1];
+    } else if (mMes) {
+        periodo = mMes[1];
+        etiquetaPeriodo = mMes[1];
+    } else if (/\bayer\b/i.test(raw)) {
+        const ayer = new Date(now.getTime() - 86400000);
+        periodo = fechaLocalISO(ayer.toISOString(), ayer);
+        etiquetaPeriodo = `${periodo} (Ayer)`;
+    } else if (/\bhoy\b/i.test(raw)) {
+        periodo = hoyStr;
+        etiquetaPeriodo = `${periodo} (Hoy)`;
+    } else if (/\bmes\b/i.test(raw)) {
+        periodo = hoyStr.slice(0, 7);
+        etiquetaPeriodo = `${periodo} (Mes actual)`;
+    }
+
+    return { esDocumento: true, periodo, etiquetaPeriodo, formato, filtro };
+}
+
+function escaparHtml(s) {
+    return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+function escaparCsv(s) {
+    const val = String(s ?? '').replace(/\r?\n/g, ' ').trim();
+    if (/[",;\n]/.test(val)) return `"${val.replace(/"/g, '""')}"`;
+    return val;
+}
+
+function generarDocumentoHistorial({
+    periodo = 'todos',
+    etiquetaPeriodo = 'Completo',
+    formato = 'html',
+    filtro = 'todos',
+    dbOverride = null,
+    desde = undefined
+} = {}) {
+    const histVivo = obtenerHistorialReciente(10000, dbOverride, { desde });
+    let previa = { ultimos: [] };
+    try {
+        previa = require('./previa_aprendizaje').resumenPreviaAuditoria(10000, dbOverride, { desde });
+    } catch (e) {}
+
+    const coincidePeriodo = (fechaVal) => {
+        if (!periodo || periodo === 'todos') return true;
+        const f = fechaLocalISO(fechaVal);
+        if (!f) return false;
+        return periodo.length === 7 ? f.startsWith(periodo) : f === periodo;
+    };
+
+    const picksVivoAll = Array.isArray(histVivo?.picksOperadas)
+        ? histVivo.picksOperadas
+        : (Array.isArray(histVivo?.picks) ? histVivo.picks.filter(p => p.operada) : []);
+    const vivoFiltrado = (filtro === 'hoy')
+        ? []
+        : picksVivoAll.filter(p => p.mostradoAlUsuario && coincidePeriodo(p.fecha));
+
+    const previaRaw = Array.isArray(previa?.ultimos) ? previa.ultimos : [];
+    const previaFiltrado = (filtro === 'radar')
+        ? []
+        : previaRaw.filter(u => coincidePeriodo(u.fecha));
+
+    const calcResumen = (items, esVivo) => {
+        let ok = 0, fallos = 0, nulas = 0;
+        for (const it of items) {
+            if (esVivo) {
+                if (it.esNula) nulas++;
+                else if (it.gano) ok++;
+                else fallos++;
+            } else {
+                if (Number(it.acierto_jugada) === 1) ok++;
+                else fallos++;
+            }
+        }
+        const tot = ok + fallos;
+        const tasa = tot > 0 ? `${Math.round((ok / tot) * 100)}/100` : '-';
+        return { ok, fallos, nulas, total: items.length, tasa };
+    };
+
+    const resPrevia = calcResumen(previaFiltrado, false);
+    const resVivo = calcResumen(vivoFiltrado, true);
+    const slugPeriodo = String(periodo || 'todos').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const ext = formato === 'csv' ? 'csv' : 'html';
+    const nombreArchivo = `historial_${slugPeriodo}.${ext}`;
+
+    if (formato === 'csv') {
+        const lineas = ['Seccion,Fecha,Liga,Local,Visitante,Jugada,Cuota,Marcador,Resultado'];
+        for (const u of previaFiltrado) {
+            const marc = (u.goles_l !== null && u.goles_v !== null) ? `${u.goles_l}-${u.goles_v}` : '';
+            const res = Number(u.acierto_jugada) === 1 ? 'OK' : 'FALLO';
+            lineas.push([
+                'Pre-partido (/hoy)',
+                fechaHoraLocalLegible(u.fecha),
+                u.liga || '',
+                u.local || '',
+                u.visitante || '',
+                u.mercado || '',
+                u.cuota ? Number(u.cuota).toFixed(2) : '',
+                marc,
+                res
+            ].map(escaparCsv).join(','));
+        }
+        for (const p of vivoFiltrado) {
+            const res = p.esNula ? 'NULA' : (p.gano ? 'OK' : 'FALLO');
+            lineas.push([
+                'Radar En Vivo',
+                fechaHoraLocalLegible(p.fecha),
+                p.liga || '',
+                p.local || '',
+                p.visitante || '',
+                p.mercado || '',
+                p.cuota ? Number(p.cuota).toFixed(2) : '',
+                p.marcadorFinal || '',
+                res
+            ].map(escaparCsv).join(','));
+        }
+        const contenido = '\uFEFF' + lineas.join('\r\n');
+        const caption = `📄 <b>Historial CSV (${escaparHtml(etiquetaPeriodo)})</b>\nPre-partido: OK ${resPrevia.ok} · Fallos ${resPrevia.fallos} · Tasa ${resPrevia.tasa}\nRadar En Vivo: OK ${resVivo.ok} · Fallos ${resVivo.fallos} · Tasa ${resVivo.tasa}`;
+        return {
+            nombreArchivo,
+            mimeType: 'text/csv; charset=utf-8',
+            contenido,
+            totalPrevia: previaFiltrado.length,
+            totalVivo: vivoFiltrado.length,
+            resumenPrevia: resPrevia,
+            resumenVivo: resVivo,
+            caption
+        };
+    }
+
+    const renderFilasPrevia = previaFiltrado.length
+        ? previaFiltrado.map(u => {
+            const ok = Number(u.acierto_jugada) === 1;
+            const marc = (u.goles_l !== null && u.goles_v !== null) ? `${u.goles_l}-${u.goles_v}` : '-';
+            const cuota = u.cuota ? Number(u.cuota).toFixed(2) : '-';
+            return `<tr>
+                <td>${escaparHtml(fechaHoraLocalLegible(u.fecha))}</td>
+                <td>${escaparHtml(u.local || '-')} vs ${escaparHtml(u.visitante || '-')}</td>
+                <td>${escaparHtml(u.mercado || '-')}</td>
+                <td>${escaparHtml(cuota)}</td>
+                <td>${escaparHtml(marc)}</td>
+                <td><span class="badge ${ok ? 'ok' : 'fail'}">${ok ? 'OK' : 'FALLO'}</span></td>
+            </tr>`;
+        }).join('\n')
+        : '<tr><td colspan="6" class="empty">Sin pronósticos cerrados en este período.</td></tr>';
+
+    const renderFilasVivo = vivoFiltrado.length
+        ? vivoFiltrado.map(p => {
+            const cls = p.esNula ? 'nul' : (p.gano ? 'ok' : 'fail');
+            const lbl = p.esNula ? 'NULA' : (p.gano ? 'OK' : 'FALLO');
+            const cuota = p.cuota ? Number(p.cuota).toFixed(2) : '-';
+            return `<tr>
+                <td>${escaparHtml(fechaHoraLocalLegible(p.fecha))}</td>
+                <td>${escaparHtml(p.liga || '-')}</td>
+                <td>${escaparHtml(p.local || '-')} vs ${escaparHtml(p.visitante || '-')}</td>
+                <td>${escaparHtml(p.mercado || '-')}</td>
+                <td>${escaparHtml(cuota)}</td>
+                <td>${escaparHtml(p.marcadorFinal || '-')}</td>
+                <td><span class="badge ${cls}">${lbl}</span></td>
+            </tr>`;
+        }).join('\n')
+        : '<tr><td colspan="7" class="empty">Sin jugadas cerradas en este período.</td></tr>';
+
+    const contenido = `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Historial de Pronósticos - ${escaparHtml(etiquetaPeriodo)}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 24px; }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: 22px; color: #f8fafc; }
+  .sub { color: #94a3b8; font-size: 14px; margin-bottom: 20px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 24px; }
+  .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 14px 16px; }
+  .card h2 { margin: 0 0 6px; font-size: 14px; color: #94a3b8; text-transform: uppercase; letter-spacing: .04em; }
+  .card .stat { font-size: 18px; font-weight: 700; color: #f8fafc; }
+  .section-title { margin: 26px 0 10px; font-size: 17px; color: #f8fafc; }
+  .table-wrap { overflow-x: auto; background: #1e293b; border: 1px solid #334155; border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #334155; }
+  th { background: #0f172a; color: #94a3b8; font-weight: 600; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+  .badge.ok { background: #064e3b; color: #34d399; }
+  .badge.fail { background: #7f1d1d; color: #fca5a5; }
+  .badge.nul { background: #334155; color: #cbd5e1; }
+  .empty { text-align: center; color: #94a3b8; padding: 18px; }
+  @media print { body { background: #fff; color: #111; } .card, .table-wrap, th { background: #fff; color: #111; border-color: #ccc; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Historial Completo de Pronósticos</h1>
+  <div class="sub">Período: <strong>${escaparHtml(etiquetaPeriodo)}</strong> · Generado: ${escaparHtml(fechaHoraLocalLegible(new Date().toISOString()))}</div>
+  <div class="cards">
+    <div class="card">
+      <h2>Pre-partido (/hoy)</h2>
+      <div class="stat">OK ${resPrevia.ok} · Fallos ${resPrevia.fallos} · Tasa ${resPrevia.tasa}</div>
+    </div>
+    <div class="card">
+      <h2>Radar En Vivo (tuyas)</h2>
+      <div class="stat">OK ${resVivo.ok} · Fallos ${resVivo.fallos}${resVivo.nulas ? ` · Nulas ${resVivo.nulas}` : ''} · Tasa ${resVivo.tasa}</div>
+    </div>
+  </div>
+  ${filtro !== 'radar' ? `<h2 class="section-title">Pre-partido (/hoy) — ${previaFiltrado.length} registros</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Fecha</th><th>Partido</th><th>Jugada</th><th>Cuota</th><th>Marcador</th><th>Resultado</th></tr></thead>
+    <tbody>${renderFilasPrevia}</tbody>
+  </table></div>` : ''}
+  ${filtro !== 'hoy' ? `<h2 class="section-title">Radar En Vivo (tuyas) — ${vivoFiltrado.length} registros</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Fecha</th><th>Liga</th><th>Partido</th><th>Jugada</th><th>Cuota</th><th>Marcador</th><th>Resultado</th></tr></thead>
+    <tbody>${renderFilasVivo}</tbody>
+  </table></div>` : ''}
+</div>
+</body>
+</html>`;
+
+    const caption = `📄 <b>Historial completo (${escaparHtml(etiquetaPeriodo)})</b>\nPre-partido: OK ${resPrevia.ok} · Fallos ${resPrevia.fallos} · Tasa ${resPrevia.tasa}\nRadar En Vivo: OK ${resVivo.ok} · Fallos ${resVivo.fallos} · Tasa ${resVivo.tasa}`;
+    return {
+        nombreArchivo,
+        mimeType: 'text/html; charset=utf-8',
+        contenido,
+        totalPrevia: previaFiltrado.length,
+        totalVivo: vivoFiltrado.length,
+        resumenPrevia: resPrevia,
+        resumenVivo: resVivo,
+        caption
+    };
 }
 
 /**
@@ -943,5 +1234,7 @@ module.exports = {
     obtenerHistorialReciente,
     formatearHistorialTexto,
     formatearInformeUsuario,
-    formatearEnCursoUsuario
+    formatearEnCursoUsuario,
+    parsearSolicitudDocumentoHistorial,
+    generarDocumentoHistorial
 };
