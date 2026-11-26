@@ -181,6 +181,8 @@ function obtenerEstadoAlertasOro() {
         apiFootballConfigurada: Boolean(cuotaAF.configurada),
         apiFootballRestantes: cuotaAF.restantes,
         apiFootballLimite: cuotaAF.limiteDia,
+        apiFootballSuspendida: Boolean(cuotaAF.suspendida),
+        apiFootballError: cuotaAF.ultimoError || null,
         theOddsConfigurada: oddsConfigurada
     };
 }
@@ -484,7 +486,10 @@ async function cicloCentinela() {
                     .filter(an => {
                         const pid = String(an?.info?.partidoId || '');
                         const min = Number(an?.estado?.minuto) || 0;
+                        const esJuvONcaa = VIVO.esLigaUniversitaria?.(an?.info?.ligaId, an?.info?.ligaNombre) ||
+                            VIVO.esCategoriaJuvenilOReserva?.(an?.info?.ligaId, an?.info?.ligaNombre, an?.info?.local, an?.info?.visitante);
                         return pid &&
+                            !esJuvONcaa &&
                             an.seleccion?.operar &&
                             an.seleccion?.jugada &&
                             min >= 18 && min <= 55 &&

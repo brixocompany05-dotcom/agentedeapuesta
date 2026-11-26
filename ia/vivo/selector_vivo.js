@@ -17,6 +17,7 @@ const {
     obtenerFormaEquipoESPN,
     etiquetaLigaVisible,
     esLigaUniversitaria,
+    esCategoriaJuvenilOReserva,
     resumirIncidenciasVivas
 } = require('./espn_cliente');
 const {
@@ -751,6 +752,10 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
         let ajusteValorLive = 0;
         if (cand.cuotaEsLive && Number.isFinite(cand.cuotaMercado) && cand.cuotaMercado > 1.01) {
+            if (cand.cuotaMercado < 1.15) {
+                bloqueos.push(`Cuota live extrema demasiado baja (${cand.cuotaMercado.toFixed(2)} < 1.15) en ${cand.clave}: jugada vetada para evitar cuotas basura.`);
+                continue;
+            }
             cand.ev = +(probBruta * cand.cuotaMercado - 1).toFixed(4);
             if (cand.cuotaMercado < 1.33) {
                 cand.cuotaBasura = true;
@@ -1366,16 +1371,16 @@ function clasificarNivelJugada(op) {
 
 function construirTablaCanchaVivo(estado) {
     if (!estado) return '';
-    const f = (lbl, l, v) => `${lbl.padEnd(8)}│${String(l).padStart(6)} │${String(v).padStart(6)}`;
+    const f = (lbl, l, v) => `${lbl.padEnd(8)}|${String(l).padStart(6)} |${String(v).padStart(6)}`;
     const filas = [
-        'Métrica │ Local │ Visita',
-        '────────┼───────┼───────',
+        'Metrica | Local | Visita',
+        '--------+-------+-------',
         f('Al arco', estado.sotL ?? 0, estado.sotV ?? 0),
         f('Tiros', estado.shotsL ?? 0, estado.shotsV ?? 0)
     ];
     if (estado.shotsInsideBoxL !== null && estado.shotsInsideBoxL !== undefined &&
         estado.shotsInsideBoxV !== null && estado.shotsInsideBoxV !== undefined) {
-        filas.push(f('En área', estado.shotsInsideBoxL, estado.shotsInsideBoxV));
+        filas.push(f('En area', estado.shotsInsideBoxL, estado.shotsInsideBoxV));
     }
     if (estado.usaXGReal && Number.isFinite(estado.xgRealL) && Number.isFinite(estado.xgRealV)) {
         filas.push(f('xG real', Number(estado.xgRealL).toFixed(2), Number(estado.xgRealV).toFixed(2)));
@@ -1421,9 +1426,20 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
         };
     }
 
-    // Priorizar ligas profesionales sobre universitarias NCAA
-    const vivosRadar = vivos.filter(p => !esLigaUniversitaria(p.ligaId, p.ligaNombre));
-    const poolBase = vivosRadar.length ? vivosRadar : vivos;
+    // Bloquear ligas universitarias (NCAA) y categorías juveniles/reservas (U17, U19, U20, U21, U23, Reservas) en /radar
+    const vivosRadar = vivos.filter(p =>
+        !esLigaUniversitaria(p.ligaId, p.ligaNombre) &&
+        !esCategoriaJuvenilOReserva(p.ligaId, p.ligaNombre, p.local, p.visitante)
+    );
+    if (!vivosRadar.length) {
+        return {
+            totalEnVivo: vivos.length,
+            oportunidades: [],
+            omitidosCount: 0,
+            texto: `<b>RADAR EN VIVO (${vivos.length} en juego)</b>\nSolo hay partidos juveniles o universitarios en curso ahora mismo (bloqueados por seguridad). Cuando haya partidos profesionales claros aparecerán aquí.`
+        };
+    }
+    const poolBase = vivosRadar;
 
     const omitidos = omitirYaMostrados ? obtenerPartidosOmitidosRadar(opts) : new Set();
     const poolNuevo = poolBase.filter(p => !omitidos.has(String(p.id || p.partidoId)));

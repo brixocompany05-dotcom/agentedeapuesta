@@ -109,15 +109,21 @@ function reservaMinimaCuota() {
     return esPlanPro() ? 50 : 6;
 }
 
+function cuentaSuspendida() {
+    return /suspend/i.test(String(estadoCuota.ultimoError || ''));
+}
+
 function tieneCuotaDisponible(costo = 1) {
     const hoy = new Date().toISOString().slice(0, 10);
     if (estadoCuota.diaUtc !== hoy) {
         estadoCuota.diaUtc = hoy;
         estadoCuota.usadosSesion = 0;
+        estadoCuota.ultimoError = null;
         if (estadoCuota.restantes !== null && estadoCuota.restantes <= reservaMinimaCuota()) {
             estadoCuota.restantes = null;
         }
     }
+    if (cuentaSuspendida()) return false;
     if (estadoCuota.restantes !== null) {
         return (estadoCuota.restantes - costo) >= reservaMinimaCuota();
     }
@@ -138,6 +144,7 @@ function obtenerEstadoCuota() {
         restantes: estadoCuota.restantes,
         usadosSesion: estadoCuota.usadosSesion,
         diaUtc: estadoCuota.diaUtc || new Date().toISOString().slice(0, 10),
+        suspendida: cuentaSuspendida(),
         ultimoError: estadoCuota.ultimoError
     };
 }

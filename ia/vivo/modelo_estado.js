@@ -281,12 +281,13 @@ function calcularEstadoEnVivo(ctx) {
     const xgBoxL = wSot * sotL + wNoArco * Math.max(noArcoL - blkContraL, 0) + 0.02 * blkContraL + wCor * corL;
     const xgBoxV = wSot * sotV + wNoArco * Math.max(noArcoV - blkContraV, 0) + 0.02 * blkContraV + wCor * corV;
 
-    const insideL = Number.isFinite(Number(sL.shotsInsideBox)) ? Number(sL.shotsInsideBox) : null;
-    const insideV = Number.isFinite(Number(sV.shotsInsideBox)) ? Number(sV.shotsInsideBox) : null;
-    const outsideL = Number.isFinite(Number(sL.shotsOutsideBox)) ? Number(sL.shotsOutsideBox) : null;
-    const outsideV = Number.isFinite(Number(sV.shotsOutsideBox)) ? Number(sV.shotsOutsideBox) : null;
-    const xgRealL = Number.isFinite(Number(sL.expectedGoals)) ? Number(sL.expectedGoals) : null;
-    const xgRealV = Number.isFinite(Number(sV.expectedGoals)) ? Number(sV.expectedGoals) : null;
+    const numReal = v => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+    const insideL = numReal(sL.shotsInsideBox);
+    const insideV = numReal(sV.shotsInsideBox);
+    const outsideL = numReal(sL.shotsOutsideBox);
+    const outsideV = numReal(sV.shotsOutsideBox);
+    const xgRealL = numReal(sL.expectedGoals);
+    const xgRealV = numReal(sV.expectedGoals);
     const usaXGReal = Boolean(xgRealL !== null && xgRealV !== null);
 
     const cv = ctx.contextoVivo || null;

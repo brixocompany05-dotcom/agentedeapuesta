@@ -184,17 +184,18 @@ function guardarObservacionVivo(obs, dbOverride = null) {
         const gfL = Number(obs.formaL?.gfMedio), gfV = Number(obs.formaV?.gfMedio);
         const formGfDiff = (Number.isFinite(gfL) && Number.isFinite(gfV)) ? +(gfL - gfV).toFixed(4) : (Number(obs.formGfDiff) || 0);
 
-        const xgLVal = Number.isFinite(Number(obs.xgRealL)) ? Number(obs.xgRealL)
-            : (Number.isFinite(Number(obs.xgL)) ? Number(obs.xgL) : (Number.isFinite(Number(sL.expectedGoals)) ? Number(sL.expectedGoals) : null));
-        const xgVVal = Number.isFinite(Number(obs.xgRealV)) ? Number(obs.xgRealV)
-            : (Number.isFinite(Number(obs.xgV)) ? Number(obs.xgV) : (Number.isFinite(Number(sV.expectedGoals)) ? Number(sV.expectedGoals) : null));
-        const esXgReal = (Number.isFinite(Number(obs.xgRealL)) && Number.isFinite(Number(obs.xgRealV))) ||
-            (Number.isFinite(Number(sL.expectedGoals)) && Number.isFinite(Number(sV.expectedGoals))) ||
-            obs.esXgReal ? 1 : 0;
-        const inBoxL = Number.isFinite(Number(obs.insideBoxL)) ? Number(obs.insideBoxL)
-            : (Number.isFinite(Number(sL.shotsInsideBox)) ? Number(sL.shotsInsideBox) : 0);
-        const inBoxV = Number.isFinite(Number(obs.insideBoxV)) ? Number(obs.insideBoxV)
-            : (Number.isFinite(Number(sV.shotsInsideBox)) ? Number(sV.shotsInsideBox) : 0);
+        const numReal = v => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+        const xgRealLNum = numReal(obs.xgRealL);
+        const xgRealVNum = numReal(obs.xgRealV);
+        const sExpL = numReal(sL.expectedGoals);
+        const sExpV = numReal(sV.expectedGoals);
+        const xgLVal = xgRealLNum ?? numReal(obs.xgL) ?? sExpL;
+        const xgVVal = xgRealVNum ?? numReal(obs.xgV) ?? sExpV;
+        const esXgReal = ((xgRealLNum !== null && xgRealVNum !== null) ||
+            (sExpL !== null && sExpV !== null) ||
+            obs.esXgReal === true) ? 1 : 0;
+        const inBoxL = numReal(obs.insideBoxL) ?? numReal(sL.shotsInsideBox) ?? 0;
+        const inBoxV = numReal(obs.insideBoxV) ?? numReal(sV.shotsInsideBox) ?? 0;
 
         db.prepare(`
             INSERT INTO observaciones_vivo (

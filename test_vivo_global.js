@@ -3233,8 +3233,8 @@ test('54. Interfaz profesional en tablas (<pre>): /historial 100% usuario sin [A
     const cardOro = VIVO.formatearTarjetaAlertaOro(opOro);
     assert.match(cardOro, /ALERTA · 🥇 NIVEL ORO/);
     assert.match(cardOro, /<pre>/);
-    assert.match(cardOro, /En área\s*│\s*7\s*│\s*3/);
-    assert.match(cardOro, /xG real\s*│\s*1\.15\s*│\s*0\.48/);
+    assert.match(cardOro, /En area\s*\|\s*7\s*\|\s*3/);
+    assert.match(cardOro, /xG real\s*\|\s*1\.15\s*\|\s*0\.48/);
     assert.equal(cardOro.includes('%'), false);
 
     // 3. Comando /alertas on | off y /start con menú limpio en tabla
@@ -3845,6 +3845,106 @@ test('60. Algoritmo inteligente: causa raíz (error real vs mala suerte/roja), c
     const tksDiv = VIVO.construirTicketsPrevia(poolDiv);
     const ligasT1 = new Set(tksDiv[0].patas.map(p => p.info.ligaId));
     assert.equal(ligasT1.size, 3, 'Ticket 1 Seguro debe diversificar 3 ligas/mercados distintos en vez de 3 UCL OVER_1.5 iguales');
+});
+
+test('61. Blindaje /radar y ML: null!=0 en xG, veto estricto cuota live <1.15, bloqueo juveniles U17/U21 y tabla ASCII', async () => {
+    const MEM = require('./ia/memoria_casos');
+    const { DatabaseSync } = require('node:sqlite');
+
+    // 1. Bug Number(null)===0 corregido en memoria_casos.js: xgRealL=null nunca guarda xg_l=0 ni es_xg_real=1
+    const dbMem = new DatabaseSync(':memory:');
+    MEM.asegurarTablaObservaciones(dbMem);
+    MEM.guardarObservacionVivo({
+        partidoId: 'XG_NULL_TEST',
+        ligaId: 'eng.1',
+        ligaNombre: 'Premier League',
+        local: 'Arsenal',
+        visita: 'Brighton',
+        minuto: 38,
+        golesL: 1,
+        golesV: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 9, wonCorners: 4, possessionPct: 58 },
+        statsV: { shotsOnTarget: 1, totalShots: 4, wonCorners: 1, possessionPct: 42 },
+        xgRealL: null,
+        xgRealV: null,
+        xgL: 1.48,
+        xgV: 0.42,
+        insideBoxL: 5,
+        insideBoxV: 2,
+        esXgReal: false,
+        lambdaBaseL: 1.8,
+        lambdaBaseV: 1.0,
+        lambdaVivoL: 2.1,
+        lambdaVivoV: 0.7
+    }, dbMem);
+    const rowObs = dbMem.prepare(`SELECT xg_l, xg_v, es_xg_real, inside_box_l, inside_box_v FROM observaciones_vivo WHERE partido_id = 'XG_NULL_TEST'`).get();
+    assert.equal(rowObs.es_xg_real, 0, 'Con xgRealL=null debe guardar es_xg_real=0, nunca 1');
+    assert.ok(Math.abs(rowObs.xg_l - 1.48) < 0.01, `Debe conservar xgL calculado (1.48), dio ${rowObs.xg_l}`);
+    assert.ok(Math.abs(rowObs.xg_v - 0.42) < 0.01, `Debe conservar xgV calculado (0.42), dio ${rowObs.xg_v}`);
+
+    // 2. modelo_estado.js con expectedGoals:null y shotsInsideBox:null no activa usaXGReal ni insideBox=0
+    const estNull = VIVO.calcularEstadoEnVivo({
+        minuto: 40, golesLocal: 1, golesVisita: 0,
+        statsL: { shotsOnTarget: 5, totalShots: 10, wonCorners: 4, possessionPct: 60, expectedGoals: null, shotsInsideBox: null },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 40, expectedGoals: null, shotsInsideBox: null },
+        telemetriaDisponible: true, lambdaBaseL: 1.8, lambdaBaseV: 0.9, rho: -0.04
+    });
+    assert.equal(estNull.usaXGReal, false);
+    assert.equal(estNull.shotsInsideBoxL, null);
+
+    // 3. Cuota live extrema < 1.15 (ej. 1.06 en 1X tardío) queda vetada de forma absoluta sin fallback
+    const est106 = VIVO.calcularEstadoEnVivo({
+        minuto: 68, golesLocal: 1, golesVisita: 1,
+        statsL: { shotsOnTarget: 5, totalShots: 12, wonCorners: 5, possessionPct: 58, redCards: 0 },
+        statsV: { shotsOnTarget: 2, totalShots: 5, wonCorners: 2, possessionPct: 42, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 1.9, lambdaBaseV: 0.8, rho: -0.04
+    });
+    const sel106 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'CUOTA_106', ligaId: 'chi.1', ligaNombre: 'Chile', minuto: 68, estado: "68'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 1.55, D: 2.80, A: 9.50, m1X: 1.06, lineaTotales: 2.5, Over: 1.10, Under: 5.50 } },
+            local: { nombre: 'Coquimbo Unido', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Union La Calera', goles: 1, rojas: 0 }
+        },
+        estado: est106
+    });
+    if (sel106.operar && sel106.jugada && sel106.jugada.cuotaEsLive) {
+        assert.ok(sel106.jugada.cuotaMercado >= 1.15, `Jamás debe emitir cuota live < 1.15, salió ${sel106.jugada.cuotaMercado}`);
+    }
+
+    // 4. escanearRadarEnVivo bloquea U17/U21/Youth/NCAA y su tabla de cancha es ASCII puro
+    assert.equal(VIVO.esCategoriaJuvenilOReserva('fifa.world.u17', 'FIFA World Cup', 'Vietnam U17', 'Mali U17'), true);
+    assert.equal(VIVO.esCategoriaJuvenilOReserva('eng.trophy', 'EFL Trophy', 'Fleetwood Town', 'Leeds United U21'), true);
+    assert.equal(VIVO.esCategoriaJuvenilOReserva('eng.1', 'Premier League', 'Arsenal', 'Chelsea'), false);
+
+    VIVO.limpiarRadarEntregados();
+    const mkLive = (id, ligaId, ligaNombre, loc, vis) => ({
+        id, partidoId: id, ligaId, ligaNombre, estado: "38'",
+        local: { nombre: loc, goles: 1 }, visitante: { nombre: vis, goles: 0 },
+        _mock: {
+            info: {
+                partidoId: id, ligaId, ligaNombre, estado: "38'", minuto: 38,
+                esEnVivo: true, telemetriaDisponible: true,
+                local: { nombre: loc, goles: 1, rojas: 0 },
+                visitante: { nombre: vis, goles: 0, rojas: 0 }
+            },
+            estado: { minuto: 38, golesActuales: 1, sotL: 5, sotV: 2, shotsL: 10, shotsV: 5, corL: 4, corV: 2, clrL: 4, clrV: 8, probs: { L: 0.78, alMenosUnGolMas: 0.85 } },
+            seleccion: { operar: true, decision: 'JUGADA DETECTADA', scoreInterno: 0.85, jugada: { clave: 'OVER_1.5', tipo: 'TOTALES', jugadaLimpia: 'Más de 1.5 Goles', mercado: 'Más de 1.5 Goles', cuotaMercado: null, cuotaEsLive: false } }
+        }
+    });
+    const resRadar = await VIVO.escanearRadarEnVivo(40, {
+        tanda: 3,
+        vivosOverride: [
+            mkLive('JUV1', 'fifa.world.u17', 'FIFA U17 World Cup', 'Vietnam U17', 'Mali U17'),
+            mkLive('JUV2', 'eng.trophy', 'EFL Trophy', 'Fleetwood Town', 'Leeds United U21'),
+            mkLive('PRO1', 'esp.1', 'LaLiga', 'Real Betis', 'Sevilla')
+        ],
+        analizarOverride: p => p._mock
+    });
+    assert.deepEqual(resRadar.oportunidades.map(x => x.info.partidoId), ['PRO1'], 'Solo debe dejar pasar el partido profesional senior');
+    assert.equal(/[│─┼]/.test(resRadar.texto), false, 'La tabla de /radar debe ser ASCII puro sin caracteres Unicode de caja');
+    assert.match(resRadar.texto, /Metrica \| Local \| Visita/);
 });
 
 

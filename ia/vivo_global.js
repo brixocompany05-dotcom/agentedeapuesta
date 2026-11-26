@@ -37,6 +37,7 @@ module.exports = {
     resumirIncidenciasVivas: espn.resumirIncidenciasVivas,
     obtenerResumenEnVivoESPN: espn.obtenerResumenEnVivoESPN,
     esLigaUniversitaria: espn.esLigaUniversitaria,
+    esCategoriaJuvenilOReserva: espn.esCategoriaJuvenilOReserva,
     limpiarConsultaPartido: espn.limpiarConsultaPartido,
     separarEquiposConsulta: espn.separarEquiposConsulta,
     esConsultaSoloMercadoOSeguimiento: espn.esConsultaSoloMercadoOSeguimiento,

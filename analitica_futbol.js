@@ -838,9 +838,13 @@ async function procesarConsulta(mensaje, partidos) {
         const estadoTxt = st.activas ? 'ACTIVAS (ON)' : 'PAUSADAS (OFF)';
         const cuotaTxt = !st.apiFootballConfigurada
             ? 'SIN CLAVE'
-            : (st.apiFootballRestantes !== null
-                ? `${st.apiFootballRestantes}/${st.apiFootballLimite}`
-                : `ACTIVA (0/${st.apiFootballLimite})`);
+            : (st.apiFootballSuspendida
+                ? 'SUSPENDIDA'
+                : (st.apiFootballError
+                    ? 'CON ERROR'
+                    : (st.apiFootballRestantes !== null
+                        ? `${st.apiFootballRestantes}/${st.apiFootballLimite}`
+                        : `ACTIVA (0/${st.apiFootballLimite})`)));
         const oddsTxt = st.theOddsConfigurada ? 'ACTIVA' : 'SIN CLAVE';
         return `🚨 <b>ALERTAS NIVEL ORO</b>\n` +
                `<pre>\n` +
