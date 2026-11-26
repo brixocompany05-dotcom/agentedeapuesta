@@ -3243,12 +3243,13 @@ test('55. Tickets de /hoy sin relleno: 0 sin inventar, 3 -> 1 ticket Seguro, 7 -
     assert.match(html7, /TICKETS DE HOY/);
     assert.match(html7, /TICKET 1 · SEGURO/);
     assert.match(html7, /TICKET 2 · COMBINADO/);
-    assert.match(html7, /<pre>/);
-    assert.match(html7, /Prob\. real estimada del ticket:/);
+    assert.equal(html7.includes('<pre>'), false, 'No debe usar tabla <pre> confusa en /hoy');
+    assert.match(html7, /Probabilidad del ticket:/);
+    assert.match(html7, /Arsenal vs Chelsea/);
     assert.equal(html7.includes('%'), false);
     assert.equal(/@\d/.test(html7), false);
 
-    // 5. Plan B separado en su propia tabla estilo Excel con Prob y Riesgo independientes (sin repetir jugada ni tipo de Plan A)
+    // 5. Plan B separado en su propia lista limpia con Prob y Riesgo independientes (sin repetir jugada ni tipo de Plan A)
     const conPlanB = mkOp('PB1', 'RB Leipzig', 'Lens', 'OVER_1.5', 'Más de 1.5 Goles', 0.84);
     conPlanB.seleccion.jugada.tipo = 'TOTALES';
     conPlanB.seleccion.alternativa = { clave: 'GOL_L_0.5', tipo: 'GOL_EQUIPO', jugadaLimpia: 'RB Leipzig anota al menos 1 gol (+0.5)', prob: 0.86 };
@@ -3258,17 +3259,12 @@ test('55. Tickets de /hoy sin relleno: 0 sin inventar, 3 -> 1 ticket Seguro, 7 -
     const sinPlanBDebil = mkOp('PB2', 'Milan', 'Lazio', '1X', 'Milan o Empate (1X)', 0.82);
     sinPlanBDebil.seleccion.alternativa = { clave: 'L', tipo: '1X2', jugadaLimpia: 'Gana Milan', prob: 0.62 };
     const htmlPB = VIVO.formatearTicketsPrevia(VIVO.construirTicketsPrevia([conPlanB, mismoTipoNoRep, sinPlanBDebil]), 10, 10);
-    assert.match(htmlPB, /PLAN A/);
-    assert.match(htmlPB, /PLAN B \(Alternativa\)/);
-    assert.match(htmlPB, /Plan B/);
-    assert.match(htmlPB, /Leipz \+0\.5/);
-    assert.match(htmlPB, /86 B/);
-    for (const m of htmlPB.matchAll(/<pre>\n([\s\S]*?)\n<\/pre>/g)) {
-        for (const ln of m[1].split('\n')) {
-            assert.ok(ln.length <= 38, `Línea de tabla /hoy demasiado ancha (${ln.length} chars): ${ln}`);
-        }
-    }
-    assert.equal(/Mas 2\.5/.test(htmlPB), false, 'Jamás debe repetir mismo tipo de jugada entre Plan A y Plan B');
+    assert.match(htmlPB, /Plan A/);
+    assert.match(htmlPB, /Plan B \(Alternativa\)/);
+    assert.match(htmlPB, /RB Leipzig vs Lens/);
+    assert.match(htmlPB, /RB Leipzig anota al menos 1 gol \(\+0\.5\)/);
+    assert.match(htmlPB, /86\/100/);
+    assert.equal(/Más de 2\.5 Goles/.test(htmlPB), false, 'Jamás debe repetir mismo tipo de jugada entre Plan A y Plan B');
     assert.equal(/Gana Milan/.test(htmlPB), false, 'Jamás debe mostrar un Plan B con prob < 0.74');
     assert.equal(htmlPB.includes('%'), false);
     assert.equal(/@\d/.test(htmlPB), false);
