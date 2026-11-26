@@ -29,6 +29,9 @@ const estadoCuota = {
 };
 
 const cacheLiveList = { ts: 0, data: null };
+let inFlightLiveList = null;
+const ventanasMinutoAF = [];
+const MAX_REQ_POR_MIN_FREE = 8; // Límite oficial Free es 10/min -> tope seguro 8/min
 const cacheStats = new Map();
 const cacheOdds = new Map();
 const cacheFechaFixtures = new Map();
@@ -149,9 +152,19 @@ function obtenerEstadoCuota() {
     };
 }
 
+function dentroLimiteMinutoAF() {
+    if (esPlanPro()) return true;
+    const ahora = Date.now();
+    while (ventanasMinutoAF.length && (ahora - ventanasMinutoAF[0]) >= 62000) {
+        ventanasMinutoAF.shift();
+    }
+    return ventanasMinutoAF.length < MAX_REQ_POR_MIN_FREE;
+}
+
 async function fetchAF(endpoint, { timeoutMs = 8000 } = {}) {
     const key = obtenerApiKey();
-    if (!key || !tieneCuotaDisponible(1)) return null;
+    if (!key || !tieneCuotaDisponible(1) || !dentroLimiteMinutoAF()) return null;
+    if (!esPlanPro()) ventanasMinutoAF.push(Date.now());
     try {
         const resp = await fetch(`${BASE_URL}${endpoint}`, {
             headers: { 'x-apisports-key': key },
@@ -185,11 +198,19 @@ async function obtenerPartidosEnVivoAF(opts = {}) {
     if (!opts.sinCache && cacheLiveList.data && (ahora - cacheLiveList.ts) < ttlLiveListMs()) {
         return cacheLiveList.data;
     }
-    const resp = await fetchAF('/fixtures?live=all');
-    if (!Array.isArray(resp)) return cacheLiveList.data || [];
-    cacheLiveList.ts = ahora;
-    cacheLiveList.data = resp;
-    return resp;
+    if (inFlightLiveList) return inFlightLiveList;
+    inFlightLiveList = (async () => {
+        try {
+            const resp = await fetchAF('/fixtures?live=all');
+            if (!Array.isArray(resp)) return cacheLiveList.data || [];
+            cacheLiveList.ts = Date.now();
+            cacheLiveList.data = resp;
+            return resp;
+        } finally {
+            inFlightLiveList = null;
+        }
+    })();
+    return inFlightLiveList;
 }
 
 async function buscarFixtureVivoPorEquipos(local, visita, opts = {}) {

@@ -291,16 +291,37 @@ function calcularEstadoEnVivo(ctx) {
     const usaXGReal = Boolean(xgRealL !== null && xgRealV !== null);
 
     const cv = ctx.contextoVivo || null;
+    const remComL = Number(cv?.rematesParsedL) || 0;
+    const remComV = Number(cv?.rematesParsedV) || 0;
+    const xgShotL = (cv && cv.tieneComentario && Number.isFinite(Number(cv.xgShotL))) ? Number(cv.xgShotL) : null;
+    const xgShotV = (cv && cv.tieneComentario && Number.isFinite(Number(cv.xgShotV))) ? Number(cv.xgShotV) : null;
+    const usaXGComentario = Boolean(!usaXGReal && xgShotL !== null && xgShotV !== null && (remComL + remComV) >= 3);
+
+    // Si no vino shotsInsideBox de API-Football pero ESPN commentary ya clasificó remates de zona, promoverlo a $0
+    const areaComL = (Number(cv?.ocasionClaraL) || 0) + (Number(cv?.tirosAreaL) || 0);
+    const areaComV = (Number(cv?.ocasionClaraV) || 0) + (Number(cv?.tirosAreaV) || 0);
+    const fueraComL = Number(cv?.tirosFueraAreaL) || 0;
+    const fueraComV = Number(cv?.tirosFueraAreaV) || 0;
+    const tieneZonaCom = Boolean(cv && cv.tieneComentario && (areaComL + areaComV + fueraComL + fueraComV) >= 2);
+    const insideEffL = insideL !== null ? insideL : (tieneZonaCom ? areaComL : null);
+    const insideEffV = insideV !== null ? insideV : (tieneZonaCom ? areaComV : null);
+    const outsideEffL = outsideL !== null ? outsideL : (tieneZonaCom ? fueraComL : null);
+    const outsideEffV = outsideV !== null ? outsideV : (tieneZonaCom ? fueraComV : null);
+
     let xgVivoL = +xgBoxL.toFixed(2);
     let xgVivoV = +xgBoxV.toFixed(2);
     if (usaXGReal) {
         // xG real de API-Football domina el cálculo (78% real + 22% volumen/córners)
         xgVivoL = +(0.78 * xgRealL + 0.22 * xgBoxL).toFixed(2);
         xgVivoV = +(0.78 * xgRealV + 0.22 * xgBoxV).toFixed(2);
-    } else if (insideL !== null && insideV !== null) {
+    } else if (usaXGComentario) {
+        // xG tiro-a-tiro desde el minuto a minuto crudo de ESPN (zona exacta + cabeza + bloqueo + contraataque + palo)
+        xgVivoL = +(0.68 * xgShotL + 0.32 * xgBoxL).toFixed(2);
+        xgVivoV = +(0.68 * xgShotV + 0.32 * xgBoxV).toFixed(2);
+    } else if (insideEffL !== null && insideEffV !== null) {
         // Sin xG pero con tiros dentro vs fuera del área: calidad de zona real
-        const xgAreaL = 0.14 * insideL + 0.03 * Math.max(outsideL || 0, 0) + 0.08 * sotL + wCor * corL;
-        const xgAreaV = 0.14 * insideV + 0.03 * Math.max(outsideV || 0, 0) + 0.08 * sotV + wCor * corV;
+        const xgAreaL = 0.14 * insideEffL + 0.03 * Math.max(outsideEffL || 0, 0) + 0.08 * sotL + wCor * corL;
+        const xgAreaV = 0.14 * insideEffV + 0.03 * Math.max(outsideEffV || 0, 0) + 0.08 * sotV + wCor * corV;
         xgVivoL = +(0.65 * xgAreaL + 0.35 * xgBoxL).toFixed(2);
         xgVivoV = +(0.65 * xgAreaV + 0.35 * xgBoxV).toFixed(2);
     } else if (cv && cv.tieneComentario) {
@@ -338,21 +359,53 @@ function calcularEstadoEnVivo(ctx) {
     if (posesionEsterilL) multL *= 0.80;
     if (posesionEsterilV) multV *= 0.80;
 
-    // Muro defensivo rival: muchos despejes / bloqueos concediendo casi nada al arco o cero ocasiones claras
+    // Muro defensivo rival: muchos despejes / bloqueos / intercepciones+entradas concediendo casi nada al arco
+    const intL = Number(sL.interceptions) || 0;
+    const intV = Number(sV.interceptions) || 0;
+    const tklL = Number(sL.effectiveTackles) || 0;
+    const tklV = Number(sV.effectiveTackles) || 0;
+    const offL = Number(sL.offsides) || 0;
+    const offV = Number(sV.offsides) || 0;
+    const totPassL = pasTotL;
+    const totPassV = pasTotV;
+    const passPctL = Number.isFinite(Number(sL.passPct)) && Number(sL.passPct) > 0
+        ? (Number(sL.passPct) > 1 ? Number(sL.passPct) / 100 : Number(sL.passPct))
+        : (totPassL > 0 ? pasAccL / totPassL : null);
+    const passPctV = Number.isFinite(Number(sV.passPct)) && Number(sV.passPct) > 0
+        ? (Number(sV.passPct) > 1 ? Number(sV.passPct) / 100 : Number(sV.passPct))
+        : (totPassV > 0 ? pasAccV / totPassV : null);
+    const longL = Number(sL.totalLongBalls) || 0;
+    const longV = Number(sV.totalLongBalls) || 0;
+
     const sinOcasionClaraL = !cv || !cv.tieneComentario || (Number(cv.ocasionClaraL) || 0) === 0;
     const sinOcasionClaraV = !cv || !cv.tieneComentario || (Number(cv.ocasionClaraV) || 0) === 0;
     const muroDefensivoContraL = ctx.telemetriaDisponible && min >= 30 && (
         (clrV >= 14 && sotL <= 2) ||
         (clrV >= 18 && sotL <= 3 && sinOcasionClaraL) ||
-        (blkV >= 5 && clrV >= 6 && sotL <= 2 && shotsL >= 7)
+        (blkV >= 5 && clrV >= 6 && sotL <= 2 && shotsL >= 7) ||
+        ((intV + tklV) >= 18 && clrV >= 10 && sotL <= 2 && (insideEffL === null || insideEffL <= 2))
     );
     const muroDefensivoContraV = ctx.telemetriaDisponible && min >= 30 && (
         (clrL >= 14 && sotV <= 2) ||
         (clrL >= 18 && sotV <= 3 && sinOcasionClaraV) ||
-        (blkL >= 5 && clrL >= 6 && sotV <= 2 && shotsV >= 7)
+        (blkL >= 5 && clrL >= 6 && sotV <= 2 && shotsV >= 7) ||
+        ((intL + tklL) >= 18 && clrL >= 10 && sotV <= 2 && (insideEffV === null || insideEffV <= 2))
     );
     if (muroDefensivoContraL) multL *= 0.85;
     if (muroDefensivoContraV) multV *= 0.85;
+
+    // Señales finas del boxscore crudo de ESPN (acotadas para afilar sin sobreajustar):
+    // - Arquero rival heroico (saves >= 5 + xG alto): asedio real que suele romperse
+    // - Rupturas a la espalda (offsides >= 4 con remates al arco): amenaza vertical activa
+    // - Pelotazo impreciso (passPct < 0.70 + >=35 balones largos sin entrar al área): ataque desordenado
+    if (ctx.telemetriaDisponible && min >= 25) {
+        if (savesV >= 5 && xgVivoL >= 1.15 && !posesionEsterilL) multL *= 1.05;
+        if (savesL >= 5 && xgVivoV >= 1.15 && !posesionEsterilV) multV *= 1.05;
+        if (offL >= 4 && sotL >= 3) multL *= 1.04;
+        if (offV >= 4 && sotV >= 3) multV *= 1.04;
+        if (totPassL >= 150 && passPctL !== null && passPctL < 0.70 && longL >= 35 && (insideEffL !== null && insideEffL <= 1)) multL *= 0.95;
+        if (totPassV >= 150 && passPctV !== null && passPctV < 0.70 && longV >= 35 && (insideEffV !== null && insideEffV <= 1)) multV *= 0.95;
+    }
 
     // Volumen falso de tiros lejanos/bloqueados sin puntería real al arco
     const tirosSinPunteriaL = Boolean(ctx.telemetriaDisponible && shotsL >= 6 && sotL <= 2 && (sotL / Math.max(shotsL, 1)) < 0.28 && (blkV + (shotsL - sotL)) >= 5);
@@ -606,10 +659,10 @@ function calcularEstadoEnVivo(ctx) {
             cambios_of_v: balanceCambiosV,
             presion_rec10_l: presionRec10L,
             presion_rec10_v: presionRec10V,
-            xg_l: usaXGReal ? xgRealL : xgVivoL,
-            xg_v: usaXGReal ? xgRealV : xgVivoV,
-            inside_box_l: insideL !== null ? insideL : (cv?.tirosAreaL || 0),
-            inside_box_v: insideV !== null ? insideV : (cv?.tirosAreaV || 0),
+            xg_l: usaXGReal ? xgRealL : (usaXGComentario ? xgShotL : xgVivoL),
+            xg_v: usaXGReal ? xgRealV : (usaXGComentario ? xgShotV : xgVivoV),
+            inside_box_l: insideEffL !== null ? insideEffL : (cv?.tirosAreaL || 0),
+            inside_box_v: insideEffV !== null ? insideEffV : (cv?.tirosAreaV || 0),
             es_xg_real: usaXGReal ? 1 : 0
         };
         const pML = MEMORIA_CASOS.predecirProbGolAdicionalML(mlInput);
@@ -656,10 +709,13 @@ function calcularEstadoEnVivo(ctx) {
         xgRealL,
         xgRealV,
         usaXGReal,
-        shotsInsideBoxL: insideL,
-        shotsInsideBoxV: insideV,
-        shotsOutsideBoxL: outsideL,
-        shotsOutsideBoxV: outsideV,
+        xgShotL,
+        xgShotV,
+        usaXGComentario,
+        shotsInsideBoxL: insideEffL,
+        shotsInsideBoxV: insideEffV,
+        shotsOutsideBoxL: outsideEffL,
+        shotsOutsideBoxV: outsideEffV,
         balanceCambiosL,
         balanceCambiosV,
         presionRec10L,

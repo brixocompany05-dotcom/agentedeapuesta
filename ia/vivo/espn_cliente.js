@@ -673,6 +673,16 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
         tirosAreaV: 0,
         tirosFueraAreaL: 0,
         tirosFueraAreaV: 0,
+        rematesParsedL: 0,
+        rematesParsedV: 0,
+        sotParsedL: 0,
+        sotParsedV: 0,
+        xgShotL: 0,
+        xgShotV: 0,
+        peligroRec10XGL: 0,
+        peligroRec10XGV: 0,
+        contraataquesL: 0,
+        contraataquesV: 0,
         palosL: 0,
         palosV: 0,
         penalErradoL: 0,
@@ -867,14 +877,58 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
 
             const esPalo = /\b(hits the (bar|left post|right post|crossbar)|woodwork|al palo|travesa[ñn]o)\b/i.test(txt);
             const esPenalErr = /\b(penalty saved|penalty missed|penal fallado|penal atajado)\b/i.test(txt);
+            const esPenalGol = /\b(converts the penalty|penalty scored|from the penalty spot)\b/i.test(txt) && /\bgoal!\b/i.test(txt);
+            const esPenal = esPenalErr || esPenalGol;
             const esMuyClara = /\b(very close range|six yard box|six-yard box|close range)\b/i.test(txt);
-            const esArea = /\b(centre of the box|left side of the box|right side of the box|penalty spot|inside the box)\b/i.test(txt);
+            const esCentroArea = /\b(centre of the box|center of the box|penalty spot)\b/i.test(txt);
+            const esLadoArea = /\b(left side of the box|right side of the box|inside the box)\b/i.test(txt);
+            const esArea = esCentroArea || esLadoArea;
             const esFuera = /\b(outside the box|more than 35 yards|more than 40 yards|long range)\b/i.test(txt);
+            const esAnguloDificil = /\b(difficult angle)\b/i.test(txt);
+            const esCabeza = /\b(header|headed)\b/i.test(txt);
+            const esBloqueado = /\b(attempt blocked|shot blocked|is blocked)\b/i.test(txt);
+            const esTiroLibre = /\b(from a free kick|direct free kick)\b/i.test(txt);
+            const esContra = /\b(fast break|through ball|counter)\b/i.test(txt);
+            const esAlArcoCom = /\b(attempt saved|goal!|penalty saved)\b/i.test(txt) || /shot on target/i.test(String(c?.play?.type?.text || ''));
+
+            // Modelo xG tiro-a-tiro desde texto jugada a jugada de ESPN (zona + parte del cuerpo + asistencia + bloqueo)
+            let shotXg = 0.08;
+            if (esPenal) {
+                shotXg = 0.76;
+            } else {
+                if (esMuyClara) shotXg = 0.40;
+                else if (esCentroArea) shotXg = 0.17;
+                else if (esLadoArea) shotXg = 0.10;
+                else if (esFuera) shotXg = esTiroLibre ? 0.055 : 0.032;
+                if (esAnguloDificil) shotXg *= 0.55;
+                if (esCabeza) shotXg *= 0.65;
+                if (esBloqueado) shotXg *= 0.55;
+                if (esContra) shotXg *= 1.25;
+                if (esPalo) shotXg *= 1.20;
+                shotXg = Math.max(0.015, Math.min(0.72, shotXg));
+            }
+
+            if (lado === 'L') {
+                out.rematesParsedL++;
+                out.xgShotL += shotXg;
+                if (esAlArcoCom) out.sotParsedL++;
+                if (esContra) out.contraataquesL++;
+            } else {
+                out.rematesParsedV++;
+                out.xgShotV += shotXg;
+                if (esAlArcoCom) out.sotParsedV++;
+                if (esContra) out.contraataquesV++;
+            }
 
             if (esReciente10) {
                 const pesoRec = (esPalo || esPenalErr || esMuyClara) ? 3.2 : (esArea ? 2.4 : 1.4);
-                if (lado === 'L') out.presionRec10L += pesoRec;
-                else out.presionRec10V += pesoRec;
+                if (lado === 'L') {
+                    out.presionRec10L += pesoRec;
+                    out.peligroRec10XGL += shotXg;
+                } else {
+                    out.presionRec10V += pesoRec;
+                    out.peligroRec10XGV += shotXg;
+                }
                 out.eventosRec10Total++;
             }
 
@@ -888,7 +942,7 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
                 else { out.penalErradoV++; out.ocasionClaraV++; }
                 continue;
             }
-            if (esMuyClara) {
+            if (esPenalGol || esMuyClara) {
                 if (lado === 'L') out.ocasionClaraL++;
                 else out.ocasionClaraV++;
             } else if (esArea) {
@@ -899,6 +953,10 @@ function extraerContextoVivoESPN(data, nombreLocal = 'Local', nombreVisita = 'Vi
                 else out.tirosFueraAreaV++;
             }
         }
+        out.xgShotL = +out.xgShotL.toFixed(2);
+        out.xgShotV = +out.xgShotV.toFixed(2);
+        out.peligroRec10XGL = +out.peligroRec10XGL.toFixed(2);
+        out.peligroRec10XGV = +out.peligroRec10XGV.toFixed(2);
         out.presionRec10L = +out.presionRec10L.toFixed(2);
         out.presionRec10V = +out.presionRec10V.toFixed(2);
         out.sharePresionRec10L = +((out.presionRec10L + 1.5) / (out.presionRec10L + out.presionRec10V + 3.0)).toFixed(4);
@@ -1032,15 +1090,21 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         possessionPct: numStat(raw, 'possessionPct', 'possession'),
         saves: numStat(raw, 'saves') ?? 0,
         foulsCommitted: numStat(raw, 'foulsCommitted', 'fouls') ?? 0,
+        offsides: numStat(raw, 'offsides') ?? 0,
         yellowCards: numStat(raw, 'yellowCards') ?? 0,
         redCards: numStat(raw, 'redCards') ?? (Number(compTeam?.redCards || 0) || 0),
         blockedShots: numStat(raw, 'blockedShots') ?? 0,
         effectiveClearance: numStat(raw, 'effectiveClearance') ?? 0,
         interceptions: numStat(raw, 'interceptions') ?? 0,
+        effectiveTackles: numStat(raw, 'effectiveTackles') ?? 0,
+        totalTackles: numStat(raw, 'totalTackles') ?? 0,
         accurateCrosses: numStat(raw, 'accurateCrosses') ?? 0,
         totalCrosses: numStat(raw, 'totalCrosses') ?? 0,
         accuratePasses: numStat(raw, 'accuratePasses') ?? 0,
-        totalPasses: numStat(raw, 'totalPasses') ?? 0
+        totalPasses: numStat(raw, 'totalPasses') ?? 0,
+        passPct: numStat(raw, 'passPct'),
+        accurateLongBalls: numStat(raw, 'accurateLongBalls') ?? 0,
+        totalLongBalls: numStat(raw, 'totalLongBalls') ?? 0
     });
 
     const statsL = extraerStatsEquipo(rawL, homeComp);
@@ -1162,6 +1226,52 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
 
     const contextoVivo = extraerContextoVivoESPN(data, nombreLocal, nombreVisita, minuto);
     const eliminatoria = extraerContextoEliminatoriaESPN(data, nombreLocal, nombreVisita, minuto);
+
+    // Explotar datos crudos extra de ESPN ($0) para cubrir huecos del boxscore y promover tiros en área:
+    // 1) Si boxscore de equipo llegó atrasado/vacío, sumar estadísticas reales por jugador desde `rosters`
+    try {
+        const rostersRaw = Array.isArray(data.rosters) ? data.rosters : [];
+        for (const r of rostersRaw) {
+            const dst = r?.homeAway === 'home' ? statsL : (r?.homeAway === 'away' ? statsV : null);
+            if (!dst || !Array.isArray(r.roster)) continue;
+            let sumSot = 0, sumShots = 0, sumSaves = 0, sumOff = 0;
+            for (const p of r.roster) {
+                for (const st of (p.stats || [])) {
+                    const v = Number(st?.value ?? st?.displayValue) || 0;
+                    if (st?.name === 'shotsOnTarget') sumSot += v;
+                    else if (st?.name === 'totalShots') sumShots += v;
+                    else if (st?.name === 'saves') sumSaves += v;
+                    else if (st?.name === 'offsides') sumOff += v;
+                }
+            }
+            if (!(dst.shotsOnTarget > 0) && sumSot > 0) dst.shotsOnTarget = sumSot;
+            if (!(dst.totalShots > 0) && sumShots > 0) dst.totalShots = sumShots;
+            if (!(dst.saves > 0) && sumSaves > 0) dst.saves = sumSaves;
+            if (!(dst.offsides > 0) && sumOff > 0) dst.offsides = sumOff;
+        }
+    } catch (_) {}
+
+    // 2) Si el minuto a minuto crudo ya registró remates/área, sincronizar vacíos y poblar shotsInsideBox/OutsideBox ($0)
+    if (contextoVivo?.tieneComentario) {
+        if (!(statsL.shotsOnTarget > 0) && contextoVivo.sotParsedL > 0) statsL.shotsOnTarget = contextoVivo.sotParsedL;
+        if (!(statsV.shotsOnTarget > 0) && contextoVivo.sotParsedV > 0) statsV.shotsOnTarget = contextoVivo.sotParsedV;
+        if (!(statsL.totalShots > 0) && contextoVivo.rematesParsedL > 0) statsL.totalShots = contextoVivo.rematesParsedL;
+        if (!(statsV.totalShots > 0) && contextoVivo.rematesParsedV > 0) statsV.totalShots = contextoVivo.rematesParsedV;
+        const areaL = (contextoVivo.ocasionClaraL || 0) + (contextoVivo.tirosAreaL || 0);
+        const areaV = (contextoVivo.ocasionClaraV || 0) + (contextoVivo.tirosAreaV || 0);
+        const fueraL = contextoVivo.tirosFueraAreaL || 0;
+        const fueraV = contextoVivo.tirosFueraAreaV || 0;
+        if ((areaL + areaV + fueraL + fueraV) >= 2) {
+            statsL.shotsInsideBox = areaL;
+            statsV.shotsInsideBox = areaV;
+            statsL.shotsOutsideBox = fueraL;
+            statsV.shotsOutsideBox = fueraV;
+        }
+        if (!telemetriaDisponible && (statsL.totalShots + statsV.totalShots + statsL.shotsOnTarget + statsV.shotsOnTarget) > 0) {
+            telemetriaDisponible = true;
+        }
+    }
+
     let calidadDatos = !telemetriaDisponible
         ? 'BAJA'
         : ((contextoVivo?.tieneComentario || alineaciones?.disponible) ? 'ALTA' : 'MEDIA');

@@ -1356,6 +1356,7 @@ function clasificarNivelJugada(op) {
     const score = Number(sel.scoreInterno ?? sel.jugada?.probModelo ?? sel.jugada?.score) || 0;
     const tieneDatosPro = Boolean(
         estado.usaXGReal ||
+        estado.usaXGComentario ||
         (estado.shotsInsideBoxL !== null && estado.shotsInsideBoxL !== undefined) ||
         info.apiFootball?.tieneXG ||
         info.apiFootball?.tieneArea
@@ -1384,6 +1385,8 @@ function construirTablaCanchaVivo(estado) {
     }
     if (estado.usaXGReal && Number.isFinite(estado.xgRealL) && Number.isFinite(estado.xgRealV)) {
         filas.push(f('xG real', Number(estado.xgRealL).toFixed(2), Number(estado.xgRealV).toFixed(2)));
+    } else if (estado.usaXGComentario && Number.isFinite(estado.xgShotL) && Number.isFinite(estado.xgShotV)) {
+        filas.push(f('xG zona', Number(estado.xgShotL).toFixed(2), Number(estado.xgShotV).toFixed(2)));
     }
     return `<pre>\n${filas.join('\n')}\n</pre>`;
 }
@@ -1478,7 +1481,7 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
     const scoreOrden = r => {
         const margen = Math.abs((r.info.local?.goles || 0) - (r.info.visitante?.goles || 0));
         const bonoCalidad = r.info?.calidadDatos === 'ALTA' ? 0.03 : 0;
-        const bonoXG = r.estado?.usaXGReal ? 0.02 : 0;
+        const bonoXG = r.estado?.usaXGReal ? 0.02 : (r.estado?.usaXGComentario ? 0.015 : 0);
         return (r.seleccion?.scoreInterno || 0) + bonoCalidad + bonoXG - (margen >= 2 ? 0.25 : 0);
     };
     let oportunidades = resultados

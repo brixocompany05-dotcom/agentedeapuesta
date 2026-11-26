@@ -3947,6 +3947,81 @@ test('61. Blindaje /radar y ML: null!=0 en xG, veto estricto cuota live <1.15, b
     assert.match(resRadar.texto, /Metrica \| Local \| Visita/);
 });
 
+test('62. Explotacion total ESPN HTTP ($0): xG tiro-a-tiro, tiros en area sin API-Football, veto falso peligro, saves/offsides/intercepciones y Nivel Oro $0', () => {
+    // 1. extraerContextoVivoESPN calcula xG tiro-a-tiro realista (zona + cabeza + bloqueo + contraataque + penal + palo)
+    const dataCom = {
+        commentary: [
+            { time: { displayValue: "12'" }, text: 'Attempt saved. Striker (Arsenal) right footed shot from very close range is saved. Assisted by Saka with a through ball.' },
+            { time: { displayValue: "20'" }, text: 'Attempt missed. Odegaard (Arsenal) left footed shot from the centre of the box misses to the right.' },
+            { time: { displayValue: "26'" }, text: 'Havertz (Arsenal) hits the bar with a header from the centre of the box.' },
+            { time: { displayValue: "31'" }, text: 'Attempt blocked. Midfielder (Wolves) right footed shot from outside the box is blocked.' },
+            { time: { displayValue: "35'" }, text: 'Attempt missed. Winger (Wolves) right footed shot from outside the box is high and wide.' },
+            { time: { displayValue: "38'" }, text: 'Attempt missed. Forward (Wolves) right footed shot from outside the box misses to the left.' }
+        ]
+    };
+    const cv = VIVO.extraerContextoVivoESPN(dataCom, 'Arsenal', 'Wolves', 40);
+    assert.equal(cv.rematesParsedL, 3);
+    assert.equal(cv.rematesParsedV, 3);
+    assert.ok(cv.xgShotL > 0.70, `3 ocasiones en área/muy claras/palo deben sumar xG alto (>0.70), dio ${cv.xgShotL}`);
+    assert.ok(cv.xgShotV < 0.15, `3 tiros lejanos fuera del área (1 bloqueado) deben sumar xG muy bajo (<0.15), dio ${cv.xgShotV}`);
+    assert.ok(cv.xgShotL > cv.xgShotV * 5, 'El xG tiro-a-tiro debe distinguir radicalmente peligro real en área vs tiros lejanos');
+
+    // 2. calcularEstadoEnVivo promueve shotsInsideBox/OutsideBox y usaXGComentario ($0 sin API-Football)
+    const estEspnPro = VIVO.calcularEstadoEnVivo({
+        minuto: 40, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 8, wonCorners: 4, possessionPct: 60, offsides: 4, saves: 1 },
+        statsV: { shotsOnTarget: 1, totalShots: 4, wonCorners: 1, possessionPct: 40, saves: 6, interceptions: 5 },
+        telemetriaDisponible: true, lambdaBaseL: 1.8, lambdaBaseV: 0.9, rho: -0.04,
+        contextoVivo: cv
+    });
+    assert.equal(estEspnPro.usaXGComentario, true);
+    assert.equal(estEspnPro.shotsInsideBoxL, 3);
+    assert.equal(estEspnPro.shotsOutsideBoxV, 3);
+    assert.ok(estEspnPro.xgVivoL > estEspnPro.xgVivoV * 2.5);
+
+    // 3. construirTablaCanchaVivo y clasificarNivelJugada ($0 Nivel Oro + tabla ASCII con En area y xG zona)
+    const tablaTxt = VIVO.construirTablaCanchaVivo(estEspnPro);
+    assert.match(tablaTxt, /En area \|\s*3 \|\s*0/);
+    assert.match(tablaTxt, /xG zona \|/);
+    const nivEspnOro = VIVO.clasificarNivelJugada({
+        info: { minuto: 40 },
+        estado: estEspnPro,
+        seleccion: { operar: true, scoreInterno: 0.82, jugada: { clave: 'OVER_1.5', jugadaLimpia: 'Más de 1.5 Goles' } }
+    });
+    assert.equal(nivEspnOro.esOro, true, 'Con telemetría de zona + xG tiro-a-tiro de ESPN debe habilitar Nivel Oro a $0');
+
+    // 4. Veto falso peligro ahora funciona a $0 solo con ESPN commentary (todos tiros fuera del área)
+    const cvLejano = VIVO.extraerContextoVivoESPN({
+        commentary: [
+            { time: { displayValue: "10'" }, text: 'Attempt saved. P1 (Local) right footed shot from outside the box is saved.' },
+            { time: { displayValue: "15'" }, text: 'Attempt saved. P2 (Local) right footed shot from outside the box is saved.' },
+            { time: { displayValue: "22'" }, text: 'Attempt saved. P3 (Local) right footed shot from outside the box is saved.' },
+            { time: { displayValue: "28'" }, text: 'Attempt saved. P4 (Visita) right footed shot from outside the box is saved.' },
+            { time: { displayValue: "34'" }, text: 'Attempt saved. P5 (Visita) right footed shot from outside the box is saved.' },
+            { time: { displayValue: "39'" }, text: 'Attempt saved. P6 (Local) right footed shot from outside the box is saved.' }
+        ]
+    }, 'Local', 'Visita', 40);
+    const estLejano = VIVO.calcularEstadoEnVivo({
+        minuto: 40, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 8, wonCorners: 2, possessionPct: 54 },
+        statsV: { shotsOnTarget: 2, totalShots: 6, wonCorners: 2, possessionPct: 46 },
+        telemetriaDisponible: true, lambdaBaseL: 1.5, lambdaBaseV: 1.3, rho: -0.04,
+        contextoVivo: cvLejano
+    });
+    const selLejano = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'LEJANO_ESPN', ligaId: 'ita.1', ligaNombre: 'Serie A', minuto: 40, estado: "40'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Local', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Visita', goles: 0, rojas: 0 }
+        },
+        estado: estLejano
+    });
+    assert.equal(estLejano.shotsInsideBoxL, 0);
+    assert.equal(estLejano.shotsOutsideBoxL + estLejano.shotsOutsideBoxV, 6);
+    assert.equal(selLejano.operar && /^OVER_/.test(selLejano.jugada?.clave || ''), false, '6 tiros lejanos con 0 dentro del área debe vetar OVER a $0');
+});
+
 
 
 

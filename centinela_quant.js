@@ -480,20 +480,24 @@ async function cicloCentinela() {
             const yaMostrados = (typeof AA.obtenerPartidosMostradosAlUsuario === 'function')
                 ? new Set(AA.obtenerPartidosMostradosAlUsuario().map(String))
                 : new Set();
+            const afDisp = Boolean(VIVO.apiFootball?.estaDisponible?.());
             if (!process.env.NODE_TEST_CONTEXT && confTg.activo && confTg.chatId && stAl.activas &&
-                stAl.enviadasHoy < MAX_ALERTAS_ORO_DIA && VIVO.apiFootball?.estaDisponible?.()) {
+                stAl.enviadasHoy < MAX_ALERTAS_ORO_DIA) {
                 const candidatosOro = analizadosCiclo
                     .filter(an => {
                         const pid = String(an?.info?.partidoId || '');
                         const min = Number(an?.estado?.minuto) || 0;
                         const esJuvONcaa = VIVO.esLigaUniversitaria?.(an?.info?.ligaId, an?.info?.ligaNombre) ||
                             VIVO.esCategoriaJuvenilOReserva?.(an?.info?.ligaId, an?.info?.ligaNombre, an?.info?.local, an?.info?.visitante);
+                        const tieneTelemetriaZonaEspn = Boolean(an?.estado?.usaXGComentario && an?.estado?.shotsInsideBoxL !== null);
+                        const umbralScore = afDisp ? 0.78 : 0.80;
                         return pid &&
                             !esJuvONcaa &&
+                            (afDisp || tieneTelemetriaZonaEspn) &&
                             an.seleccion?.operar &&
                             an.seleccion?.jugada &&
                             min >= 18 && min <= 55 &&
-                            (an.seleccion?.scoreInterno || 0) >= 0.78 &&
+                            (an.seleccion?.scoreInterno || 0) >= umbralScore &&
                             !yaMostrados.has(pid) &&
                             !estadoAlertasOro.partidosAlertados.has(pid);
                     })
@@ -503,12 +507,14 @@ async function cicloCentinela() {
                 for (const cand of candidatosOro) {
                     const pid = String(cand.info.partidoId);
                     const seed = enVivo.find(p => String(p.id || p.partidoId) === pid) || { id: pid };
-                    const verif = await VIVO.analizarPartidoEnVivo(seed, {
-                        guardarSnapshot: false,
-                        origen: 'ALERTA',
-                        registrarOficial: false,
-                        enriquecerAF: true
-                    }).catch(() => null);
+                    const verif = afDisp
+                        ? await VIVO.analizarPartidoEnVivo(seed, {
+                            guardarSnapshot: false,
+                            origen: 'ALERTA',
+                            registrarOficial: false,
+                            enriquecerAF: true
+                        }).catch(() => null)
+                        : cand;
                     if (!verif || !VIVO.clasificarNivelJugada?.(verif)?.esOro) continue;
 
                     VIVO.registrarJugadaOficialAnalisis?.(verif, { origen: 'ALERTA' });
