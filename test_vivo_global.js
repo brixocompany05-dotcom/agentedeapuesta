@@ -1191,22 +1191,34 @@ test('23. Arranque: bloquea min <15 sin ritmo y desde min 16 con llegadas reales
         visitante: { nombre: 'Lecce', goles: 0, rojas: 0 }
     };
     const sel9 = VIVO.seleccionarJugadaEnVivo({ info: info9, estado: est9, formaL, formaV });
-    assert.equal(sel9.operar, false, 'Antes del min 15 nunca debe disparar pronóstico en vivo prematuro');
+    assert.equal(sel9.operar, false, 'Antes del min 24 nunca debe disparar pronóstico en vivo prematuro');
 
-    const est16 = VIVO.calcularEstadoEnVivo({
-        minuto: 16, golesLocal: 0, golesVisita: 0,
+    const est19 = VIVO.calcularEstadoEnVivo({
+        minuto: 19, golesLocal: 0, golesVisita: 0,
         statsL: { shotsOnTarget: 3, totalShots: 5, wonCorners: 2, possessionPct: 60, redCards: 0 },
         statsV: { shotsOnTarget: 0, totalShots: 1, wonCorners: 0, possessionPct: 40, redCards: 0 },
         telemetriaDisponible: true,
         lambdaBaseL: 2.15, lambdaBaseV: 0.65, rho: -0.04,
         formaL, formaV
     });
-    const info16 = { ...info9, partidoId: 'EARLY_16', minuto: 16, estado: "16'" };
-    const sel16 = VIVO.seleccionarJugadaEnVivo({ info: info16, estado: est16, formaL, formaV });
-    assert.equal(sel16.operar, true, 'Desde el min 16 con llegadas reales (>=2 al arco, >=4 tiros) sí debe emitir pronóstico');
-    assert.match(sel16.jugada.clave, /^(L|DNB_L|1X|OVER_1\.5|OVER_2\.5|HT_OVER_0\.5)$/);
+    const info19 = { ...info9, partidoId: 'EARLY_19', minuto: 19, estado: "19'" };
+    const sel19 = VIVO.seleccionarJugadaEnVivo({ info: info19, estado: est19, formaL, formaV });
+    assert.equal(sel19.operar, false, 'En min 19 sin roja no debe disparar pronóstico prematuro basado en cuota previa');
 
-    const html16 = VIVO.formatearAnalisisEnVivo({ info: info16, estado: est16, formaL, formaV, seleccion: sel16 });
+    const est26 = VIVO.calcularEstadoEnVivo({
+        minuto: 26, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 8, wonCorners: 4, possessionPct: 62, redCards: 0 },
+        statsV: { shotsOnTarget: 0, totalShots: 1, wonCorners: 0, possessionPct: 38, redCards: 0 },
+        telemetriaDisponible: true,
+        lambdaBaseL: 2.15, lambdaBaseV: 0.65, rho: -0.04,
+        formaL, formaV
+    });
+    const info26 = { ...info9, partidoId: 'LIVE_26', minuto: 26, estado: "26'" };
+    const sel26 = VIVO.seleccionarJugadaEnVivo({ info: info26, estado: est26, formaL, formaV });
+    assert.equal(sel26.operar, true, 'Desde el min 24+ con dominio real confirmado sí debe emitir pronóstico');
+    assert.match(sel26.jugada.clave, /^(L|DNB_L|1X|OVER_1\.5|OVER_2\.5|HT_OVER_0\.5|PROX_GOL_L)$/);
+
+    const html16 = VIVO.formatearAnalisisEnVivo({ info: info26, estado: est26, formaL, formaV, seleccion: sel26 });
     assert.match(html16, /Proyección:/);
     assert.match(html16, /Al descanso \(1T\):/);
     assert.match(html16, /PRONÓSTICO:/);
@@ -1216,27 +1228,27 @@ test('23. Arranque: bloquea min <15 sin ritmo y desde min 16 con llegadas reales
     assert.equal(/@\d/.test(html16), false);
 });
 
-test('24. Min 45+2 no bloquea como fin de partido, desde min 16 predice alta prob y NO caza Over de baja prob en min 85', () => {
+test('24. Min 45+2 no bloquea como fin de partido, desde min 25 predice alta prob y NO caza Over de baja prob en min 85', () => {
     const formaOfensiva = { pj: 8, gfMedio: 2.0, gcMedio: 1.1 };
-    const est16 = VIVO.calcularEstadoEnVivo({
-        minuto: 16, golesLocal: 0, golesVisita: 0,
-        statsL: { shotsOnTarget: 2, totalShots: 4, wonCorners: 2, possessionPct: 60, redCards: 0 },
-        statsV: { shotsOnTarget: 1, totalShots: 2, wonCorners: 0, possessionPct: 40, redCards: 0 },
+    const est26 = VIVO.calcularEstadoEnVivo({
+        minuto: 26, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 8, wonCorners: 4, possessionPct: 62, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 2, wonCorners: 0, possessionPct: 38, redCards: 0 },
         telemetriaDisponible: true,
-        lambdaBaseL: 1.85, lambdaBaseV: 1.05, rho: -0.04,
+        lambdaBaseL: 1.95, lambdaBaseV: 0.95, rho: -0.04,
         formaL: formaOfensiva, formaV: { pj: 8, gfMedio: 1.1, gcMedio: 1.5 }
     });
     const selHaiti = VIVO.seleccionarJugadaEnVivo({
         info: {
-            partidoId: 'HAITI_16', ligaNombre: 'Amistoso', minuto: 16, estado: "16'",
+            partidoId: 'HAITI_26', ligaNombre: 'Amistoso', minuto: 26, estado: "26'",
             esEnVivo: true, esFinal: false, telemetriaDisponible: true,
             cuotas: { H: 1.85, D: 3.5, A: 4.1, lineaTotales: 2.5, Over: 1.75, Under: 1.95 },
             local: { nombre: 'Haití', goles: 0, rojas: 0 },
             visitante: { nombre: 'Rival FC', goles: 0, rojas: 0 }
         },
-        estado: est16, formaL: formaOfensiva, formaV: { pj: 8, gfMedio: 1.1, gcMedio: 1.5 }
+        estado: est26, formaL: formaOfensiva, formaV: { pj: 8, gfMedio: 1.1, gcMedio: 1.5 }
     });
-    assert.equal(selHaiti.operar, true, 'Desde min 16 con tiros reales y estudio previo sólido debe ofrecer pronóstico');
+    assert.equal(selHaiti.operar, true, 'Desde min 24+ con tiros reales y estudio previo sólido debe ofrecer pronóstico');
     assert.match(selHaiti.jugada.clave, /^(1X|DNB_L|OVER_1\.5|HT_OVER_0\.5|OVER_0\.5|PROX_GOL_L|L|OVER_2\.5)$/);
 
     // Tramo final (min 85) con prob real ~18%: JAMÁS debe cazar OVER_2.5 solo porque la cuota es 4.10
@@ -4024,6 +4036,58 @@ test('63. Últimas 3 mejoras $0: consenso sharp Pinnacle/Betfair, baja de estrel
         estado: estDormido
     });
     assert.equal(selDormido.operar && /^OVER_/.test(selDormido.jugada?.clave || ''), false, 'Con 0.00 xG en los últimos 10 min del 2T debe vetar OVER aunque haya habido córners');
+});
+
+test('64. Blindaje anti-trampas de hoy: veto vivo min <24 sin roja, filtro GOL_V_0.5 por split visitante y prioridad Ticket 1 Seguro', () => {
+    // 1. Minuto 20 sin roja (caso Getafe X2 / Kairat OVER 1.5) -> jamás dispara
+    const estMin20 = VIVO.calcularEstadoEnVivo({
+        minuto: 20, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 2, totalShots: 4, wonCorners: 2, possessionPct: 54 },
+        statsV: { shotsOnTarget: 2, totalShots: 4, wonCorners: 2, possessionPct: 46 },
+        telemetriaDisponible: true, lambdaBaseL: 1.5, lambdaBaseV: 1.4, rho: -0.04
+    });
+    const selMin20 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'KAIRAT_20', ligaId: 'uefa.europa.conf', ligaNombre: 'Conference League', minuto: 20, estado: "20'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            local: { nombre: 'Kairat Almaty', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Mjallby AIF', goles: 0, rojas: 0 }
+        },
+        estado: estMin20
+    });
+    assert.equal(selMin20.operar, false, 'En min 20 sin roja no debe disparar pronóstico en vivo prematuro');
+
+    // 2. Visitante con mal split fuera de casa (<1.35 GF en >=4 PJ fuera) NO recibe GOL_V_0.5
+    const selVisitaFloja = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'PLZEN_BENFICA', ligaId: 'uefa.europa', ligaNombre: 'Europa League',
+            local: { nombre: 'Viktoria Plzen' }, visitante: { nombre: 'Benfica' },
+            cuotas: { H: 4.2, D: 3.6, A: 1.85, lineaTotales: 2.5, Over: 1.95, Under: 1.85 }
+        },
+        estado: {
+            lambdaBaseL: 1.0, lambdaBaseV: 2.10,
+            probs: { L: 0.20, E: 0.24, V: 0.56, '1X': 0.44, X2: 0.80, dnbL: 0.26, dnbV: 0.74, over15: 0.78, over25: 0.55, under25: 0.45, btts: 0.52 }
+        },
+        formaL: { pj: 8, gfMedio: 1.3, gcMedio: 1.1 },
+        formaV: { pj: 8, gfMedio: 1.9, gcMedio: 1.0, splitFuera: { pj: 5, gf: 1.10, gc: 1.40 } },
+        modoTicket: true
+    });
+    assert.notEqual(selVisitaFloja.jugada?.clave, 'GOL_V_0.5', 'Con split visitante <1.35 GF no debe emitir GOL_V_0.5');
+
+    // 3. En Ticket 1 Seguro, 3 patas sólidas de local/over desplazan a un GOL_V_0.5 visitante de copa europea con prob similar
+    const mkP = (id, liga, clave, jugada, prob) => ({
+        info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `L_${id}` }, visitante: { nombre: `V_${id}` } },
+        seleccion: { operar: true, scoreInterno: prob, jugada: { clave, jugadaLimpia: jugada, prob } }
+    });
+    const tks = VIVO.construirTicketsPrevia([
+        mkP('1', 'uefa.europa.conf', '1X', 'Local 1X', 0.90),
+        mkP('2', 'uefa.europa', 'GOL_L_0.5', 'Local +0.5', 0.86),
+        mkP('3', 'uefa.europa', 'GOL_V_0.5', 'Visita +0.5', 0.858),
+        mkP('4', 'uefa.europa.conf', 'OVER_1.5', 'Más de 1.5 Goles', 0.85),
+        mkP('5', 'uefa.europa', 'GOL_L_0.5', 'Local2 +0.5', 0.845)
+    ]);
+    const clavesT1 = tks[0].patas.map(p => p.info.partidoId);
+    assert.equal(clavesT1.includes('3'), false, 'GOL_V_0.5 en copa europea debe ceder prioridad en Ticket 1 Seguro frente a local/Over 1.5 equivalentes');
 });
 
 

@@ -174,122 +174,19 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         };
     }
 
-    const sotTotalTemprano = estado.sotL + estado.sotV;
-    const shotsTotalTemprano = estado.shotsL + estado.shotsV;
-    const lineaTemprana = estado.golesActuales + 0.5;
-    const actividadTemprana = min >= 15 && ((sotTotalTemprano >= 4 && Math.abs(estado.sotL - estado.sotV) >= 2) || estado.rojasL !== estado.rojasV);
-
-    // Antes del min 15: nunca disparar pronósticos en vivo a ciegas (para pre-partido existe /hoy)
-    if (min < 15) {
+    // Antes del min 24: no disparar pronósticos en vivo prematuros (en min 15-23 el modelo pesa ~90% cuota previa
+    // y casi nada de cancha real; solo se habilita antes si ya hubo expulsión confirmada desde min 18+).
+    const hayRojaTemprana = min >= 18 && estado.rojasL !== estado.rojasV;
+    if (min < 24 && !hayRojaTemprana) {
         return {
             operar: false,
-            decision: 'ARRANQUE TEMPRANO · ESPERANDO LECTURA REAL (MIN < 15)',
+            decision: 'ARRANQUE TEMPRANO · ESPERANDO LECTURA REAL (MIN < 24)',
             jugada: null,
             inclinacion: calcularMejorInclinacion(info, estado),
             alternativa: null,
             motivos: [
-                `Minuto ${min}' (${gL}-${gV}): demasiado temprano para validar el ritmo real en cancha.`,
-                'A partir del minuto 15 con llegadas confirmadas el motor emite pronóstico en vivo.'
-            ],
-            scoreInterno: 0
-        };
-    }
-
-    if (min < 22 && Math.abs(gL - gV) === 1 && !actividadTemprana) {
-        if (p.alMenosUnGolMas >= 0.78 && sotTotalTemprano >= 4) {
-            const jugadaGol = {
-                clave: `OVER_${lineaTemprana}`,
-                tipo: 'TOTALES',
-                mercado: `Más de ${lineaTemprana} Goles`,
-                jugadaLimpia: `Más de ${lineaTemprana} Goles (al menos 1 gol más)`,
-                score: +p.alMenosUnGolMas.toFixed(4),
-                explicacion: `Aciertas si cae al menos un gol más en el partido (total > ${lineaTemprana}).`
-            };
-            const motivos = construirMotivosTacticos({ info, estado, formaL, formaV, delta, casosSimilares, bloqueos, principal: jugadaGol });
-            return {
-                operar: true,
-                decision: 'JUGADA DETECTADA',
-                jugada: jugadaGol,
-                alternativa: null,
-                motivos,
-                scoreInterno: +jugadaGol.score.toFixed(3)
-            };
-        }
-        return {
-            operar: false,
-            decision: 'GOL TEMPRANO · RIESGO ALTO',
-            jugada: null,
-            inclinacion: calcularMejorInclinacion(info, estado),
-            alternativa: null,
-            motivos: [
-                `Van ${min}' (${gL}-${gV}) por un gol temprano sin dominio sostenido en remates.`,
-                'Sin ventaja táctica consolidada todavía; partido de riesgo alto.'
-            ],
-            scoreInterno: 0
-        };
-    }
-
-    // Arranque (min 15'–21' en 0-0): exige llegadas reales en cancha (>=2 al arco y >=4 tiros totales) y evita 1X/DNB triviales en súper-favoritos
-    if (min < 22 && gL === 0 && gV === 0 && !actividadTemprana) {
-        const candsTempranos = [];
-        const agregarTemprano = (cand, prob) => {
-            if (!Number.isFinite(prob)) return;
-            candsTempranos.push({
-                ...cand,
-                probRef: +prob.toFixed(4),
-                score: +prob.toFixed(4)
-            });
-        };
-
-        const gfSumPrev = (formaL?.gfMedio || 0) + (formaV?.gfMedio || 0);
-
-        if (sotTotalTemprano >= 2 && shotsTotalTemprano >= 4) {
-            if (p.L >= 0.68) agregarTemprano({ clave: 'L', tipo: '1X2', mercado: `${local} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${local}`, explicacion: `Ganas si ${local} termina ganando el partido.` }, p.L);
-            if (p.V >= 0.68) agregarTemprano({ clave: 'V', tipo: '1X2', mercado: `${visita} (Ganador Directo 1X2)`, jugadaLimpia: `Gana ${visita}`, explicacion: `Ganas si ${visita} termina ganando el partido.` }, p.V);
-            if (p.dnbL >= 0.72 && p.L < 0.65) agregarTemprano({ clave: 'DNB_L', tipo: 'DNB', mercado: `${local} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${local} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${local}. Si termina empatado te reembolsan la apuesta.` }, p.dnbL);
-            if (p.dnbV >= 0.72 && p.V < 0.65) agregarTemprano({ clave: 'DNB_V', tipo: 'DNB', mercado: `${visita} (Apuesta Sin Empate - DNB)`, jugadaLimpia: `${visita} — Apuesta Sin Empate (DNB)`, explicacion: `Ganas si gana ${visita}. Si termina empatado te reembolsan la apuesta.` }, p.dnbV);
-            if (p['1X'] >= 0.80 && p.L < 0.65) agregarTemprano({ clave: '1X', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${local} o Empate (Doble Oportunidad 1X)`, jugadaLimpia: `${local} o Empate (1X)`, explicacion: `Ganas si ${local} gana o si el partido termina empatado.` }, p['1X']);
-            if (p.X2 >= 0.80 && p.V < 0.65) agregarTemprano({ clave: 'X2', tipo: 'DOBLE_OPORTUNIDAD', mercado: `${visita} o Empate (Doble Oportunidad X2)`, jugadaLimpia: `${visita} o Empate (X2)`, explicacion: `Ganas si ${visita} gana o si el partido termina empatado.` }, p.X2);
-            const ambosConLlegadaTemprana = estado.sotL >= 1 && estado.sotV >= 1 && sotTotalTemprano >= 3 && shotsTotalTemprano >= 6;
-            const asedioTotalTemprano = sotTotalTemprano >= 4 && shotsTotalTemprano >= 8;
-            const rafagaHawkesTemprana = ambosConLlegadaTemprana || asedioTotalTemprano;
-            if (rafagaHawkesTemprana && p.over15 >= 0.78 && gfSumPrev >= 2.6) {
-                agregarTemprano({ clave: 'OVER_1.5', tipo: 'TOTALES', mercado: 'Más de 1.5 Goles', jugadaLimpia: 'Más de 1.5 Goles', explicacion: 'Aciertas si en el partido se anotan 2 o más goles en total (total > 1.5).' }, p.over15);
-            }
-            if (sotTotalTemprano >= 4 && rafagaHawkesTemprana && p.over25 >= 0.70) {
-                agregarTemprano({ clave: 'OVER_2.5', tipo: 'TOTALES', mercado: 'Más de 2.5 Goles', jugadaLimpia: 'Más de 2.5 Goles', explicacion: 'Aciertas si el partido termina con 3 o más goles totales.' }, p.over25);
-            }
-            if ((rafagaHawkesTemprana || (sotTotalTemprano >= 3 && shotsTotalTemprano >= 6)) && estado.ht?.pGolAntesDescanso >= 0.68) {
-                agregarTemprano({ clave: `HT_OVER_${lineaTemprana}`, tipo: 'PRIMER_TIEMPO', mercado: `Más de ${lineaTemprana} Goles (1er Tiempo)`, jugadaLimpia: `Más de ${lineaTemprana} Goles en 1er Tiempo (1T)`, explicacion: `Aciertas si cae al menos un gol antes del descanso (1T > ${lineaTemprana}).` }, estado.ht.pGolAntesDescanso);
-            }
-        }
-
-        candsTempranos.sort((a, b) => b.score - a.score);
-        if (candsTempranos.length > 0) {
-            const principal = candsTempranos[0];
-            const alternativa = candsTempranos.find(c => c.clave !== principal.clave && c.tipo !== principal.tipo)
-                || candsTempranos.find(c => c.clave !== principal.clave)
-                || null;
-            const motivos = construirMotivosTacticos({ info, estado, formaL, formaV, delta, casosSimilares, bloqueos, principal });
-            return {
-                operar: true,
-                decision: 'JUGADA DETECTADA',
-                jugada: principal,
-                alternativa,
-                motivos,
-                scoreInterno: +principal.score.toFixed(3)
-            };
-        }
-
-        return {
-            operar: false,
-            decision: 'ARRANQUE CERRADO · RIESGO ALTO',
-            jugada: null,
-            inclinacion: calcularMejorInclinacion(info, estado),
-            alternativa: null,
-            motivos: [
-                `Minuto ${min}' (${gL}-${gV}): sin desequilibrio claro todavía en tiros ni en el estudio previo.`,
-                'Lectura de riesgo alto mientras se define el ritmo del partido.'
+                `Minuto ${min}' (${gL}-${gV}): demasiado temprano para validar el ritmo real en cancha sin depender de la cuota previa.`,
+                'A partir del minuto 24 con llegadas confirmadas en cancha el motor emite pronóstico en vivo.'
             ],
             scoreInterno: 0
         };
@@ -1174,8 +1071,12 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                     ? Number(oficial.cuota)
                     : null;
                 const estOf = estadoJugadaBloqueadaEnVivo(claveOf, oficial.mercado, info, estado);
+                const yaFueMostradaAlUsuario = Boolean(metaOf.mostradoAlUsuario);
 
-                if (estOf === 'ACTIVA') {
+                // Si la jugada vieja la fijó SOLO el centinela en segundo plano (el usuario nunca la vio)
+                // y en el minuto actual el partido ya se enfrió (`seleccion.operar === false`), JAMÁS forzar
+                // `operar = true` ni servir esa jugada caducada en `/radar`.
+                if (estOf === 'ACTIVA' && (yaFueMostradaAlUsuario || origen === 'CENTINELA' || seleccion.operar)) {
                     seleccion.operar = true;
                     seleccion.decision = 'JUGADA OFICIAL EN CURSO';
                     seleccion.jugada = {
@@ -1195,7 +1096,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                     if (registrarOficial && origen !== 'CENTINELA' && typeof AA.marcarJugadaMostradaAlUsuario === 'function') {
                         AA.marcarJugadaMostradaAlUsuario(info.partidoId, origen);
                     }
-                } else {
+                } else if (estOf !== 'ACTIVA') {
                     // La jugada oficial fijada ya se resolvió (ej: Más de 1.5 cuando ya van 3-0, o 1T ya terminó):
                     // NO volver a ofrecerla como apuesta activa en /radar ni inventar una 2.ª apuesta.
                     const etiqRes = estOf === 'YA_GANADA' ? 'YA ACERTADA' : (estOf === 'YA_PERDIDA' ? 'YA FALLADA' : '1T FINALIZADO');

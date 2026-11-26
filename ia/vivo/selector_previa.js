@@ -345,13 +345,14 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
             explicacion: `Aciertas si ${local} convierte al menos 1 gol en los 90 minutos, sin importar el resultado final.`
         }, pGolLocal, null, 0.03);
     }
-    if (pGolVisita >= (0.86 + (tieneCuotasReales ? 0 : 0.02)) && lamV >= 1.95 && (formaV?.gfMedio ?? lamV) >= 1.60 && (p.V || 0) < 0.72) {
+    const splitFueraVOk = !(formaV?.splitFuera?.pj >= 4 && Number.isFinite(formaV.splitFuera.gf) && formaV.splitFuera.gf < 1.35);
+    if (splitFueraVOk && pGolVisita >= (0.875 + (tieneCuotasReales ? 0 : 0.02)) && lamV >= 2.05 && (formaV?.gfMedio ?? lamV) >= 1.65 && (p.V || 0) < 0.72) {
         addCand({
             clave: 'GOL_V_0.5', tipo: 'GOL_EQUIPO',
             mercado: `${visita} anota Más de 0.5 Goles`,
             jugadaLimpia: `${visita} anota al menos 1 gol (+0.5)`,
             explicacion: `Aciertas si ${visita} convierte al menos 1 gol en los 90 minutos, sin importar el resultado final.`
-        }, pGolVisita, null, 0.03);
+        }, pGolVisita, null, 0.02);
     }
 
     // 3. Ambos Equipos Anotan (BTTS Sí / No): modo francotirador (solo en casos extremos, históricamente 50.7% si se laxaba)
@@ -895,7 +896,10 @@ function construirTicketsPrevia(oportunidades = []) {
                 const clave = String(cand.seleccion?.jugada?.clave || '').toUpperCase();
                 const mismaLiga = elegidas.filter(e => String(e.info?.ligaId || '').toLowerCase() === liga).length;
                 const mismaClave = elegidas.filter(e => String(e.seleccion?.jugada?.clave || '').toUpperCase() === clave).length;
-                const sc = p - (0.018 * mismaLiga) - (0.012 * mismaClave);
+                // En copas continentales (Europa/Conference/Champions/Libertadores), penalizar ligeramente
+                // GOL_V_0.5 (visitante anota) para que Ticket 1 Seguro priorice locales sólidos y Over 1.5.
+                const esVisitaCopa = clave === 'GOL_V_0.5' && /^(uefa\.|conmebol\.)/.test(liga);
+                const sc = p - (0.018 * mismaLiga) - (0.012 * mismaClave) - (esVisitaCopa ? 0.025 : 0);
                 if (sc > bestScore) {
                     bestScore = sc;
                     bestIdx = idx;

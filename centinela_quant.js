@@ -487,7 +487,7 @@ async function cicloCentinela() {
                             tieneTelemetriaZonaEspn &&
                             an.seleccion?.operar &&
                             an.seleccion?.jugada &&
-                            min >= 18 && min <= 55 &&
+                            min >= 24 && min <= 58 &&
                             (an.seleccion?.scoreInterno || 0) >= 0.80 &&
                             !yaMostrados.has(pid) &&
                             !estadoAlertasOro.partidosAlertados.has(pid);
