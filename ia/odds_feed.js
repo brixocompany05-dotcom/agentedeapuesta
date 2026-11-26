@@ -262,8 +262,20 @@ const MAPA_LIGA_THE_ODDS = {
     'usa.1': 'soccer_usa_mls',
     'uefa.champions': 'soccer_uefa_champs_league',
     'uefa.europa': 'soccer_uefa_europa_league',
+    'uefa.europa.conf': 'soccer_uefa_europa_conference_league',
     'conmebol.libertadores': 'soccer_conmebol_copa_libertadores',
-    'conmebol.sudamericana': 'soccer_conmebol_copa_sudamericana'
+    'conmebol.sudamericana': 'soccer_conmebol_copa_sudamericana',
+    'tur.1': 'soccer_turkey_super_league',
+    'gre.1': 'soccer_greece_super_league',
+    'bel.1': 'soccer_belgium_first_div',
+    'sco.1': 'soccer_spl',
+    'sui.1': 'soccer_switzerland_superleague',
+    'aut.1': 'soccer_austria_bundesliga',
+    'den.1': 'soccer_denmark_superliga',
+    'nor.1': 'soccer_norway_eliteserien',
+    'swe.1': 'soccer_sweden_allsvenskan',
+    'jpn.1': 'soccer_japan_j_league',
+    'aus.1': 'soccer_australia_aleague'
 };
 
 const fs = require('fs');
@@ -306,9 +318,94 @@ function coincideEquipoOdds(a, b) {
     return inter >= 1 && inter >= Math.min(ta.size, tb.size) * 0.5;
 }
 
+const PESO_CASA_SHARP = {
+    pinnacle: 3.0,
+    betfair_ex_eu: 2.5,
+    matchbook: 2.5,
+    smarkets: 2.5,
+    bet365: 1.5,
+    marathonbet: 1.5,
+    betsson: 1.4,
+    unibet_eu: 1.3
+};
+
+function agregarConsensoSharpBookmakers(ev) {
+    if (!ev || !Array.isArray(ev.bookmakers) || !ev.bookmakers.length) return null;
+
+    const hs = [], ds = [], as = [], overs = [], unders = [];
+    let linea = null;
+    let tieneSharp = false;
+    let casasUsadas = 0;
+
+    for (const bm of ev.bookmakers) {
+        const keyBm = String(bm?.key || '').toLowerCase();
+        const peso = PESO_CASA_SHARP[keyBm] || 1.0;
+        let aporto = false;
+
+        const mH2H = bm.markets?.find(m => m.key === 'h2h');
+        if (mH2H && Array.isArray(mH2H.outcomes)) {
+            const oH = mH2H.outcomes.find(o => coincideEquipoOdds(o.name, ev.home_team))?.price;
+            const oA = mH2H.outcomes.find(o => coincideEquipoOdds(o.name, ev.away_team))?.price;
+            const oD = mH2H.outcomes.find(o => /^draw$/i.test(o.name))?.price;
+            if (oH > 1.01) { hs.push({ v: Number(oH), w: peso }); aporto = true; }
+            if (oD > 1.01) { ds.push({ v: Number(oD), w: peso }); aporto = true; }
+            if (oA > 1.01) { as.push({ v: Number(oA), w: peso }); aporto = true; }
+        }
+        const mTot = bm.markets?.find(m => m.key === 'totals');
+        if (mTot && Array.isArray(mTot.outcomes)) {
+            const oOver = mTot.outcomes.find(o => /^over$/i.test(o.name));
+            const oUnder = mTot.outcomes.find(o => /^under$/i.test(o.name));
+            if (oOver?.price > 1.01 && oUnder?.price > 1.01 && Number.isFinite(Number(oOver.point))) {
+                if (linea === null || Math.abs(Number(oOver.point) - 2.5) < Math.abs(linea - 2.5)) {
+                    linea = Number(oOver.point);
+                    overs.length = 0; unders.length = 0;
+                }
+                if (Number(oOver.point) === linea) {
+                    overs.push({ v: Number(oOver.price), w: peso });
+                    unders.push({ v: Number(oUnder.price), w: peso });
+                    aporto = true;
+                }
+            }
+        }
+        if (aporto) {
+            casasUsadas++;
+            if (peso >= 2.5) tieneSharp = true;
+        }
+    }
+
+    // Media armónica ponderada (equivale a promediar probabilidades implícitas ponderadas por Pinnacle/Betfair)
+    const avgSharp = arr => {
+        if (!arr.length) return null;
+        let sumW = 0, sumProb = 0;
+        for (const x of arr) {
+            sumW += x.w;
+            sumProb += x.w * (1 / x.v);
+        }
+        return (sumW > 0 && sumProb > 0) ? +(sumW / sumProb).toFixed(3) : null;
+    };
+
+    const H = avgSharp(hs), D = avgSharp(ds), A = avgSharp(as);
+    const Over = avgSharp(overs), Under = avgSharp(unders);
+    if (!H && !Over) return null;
+
+    return {
+        proveedor: tieneSharp ? 'TheOddsAPI (Pinnacle/Sharp)' : 'TheOddsAPI (consenso)',
+        H, D, A,
+        lineaTotales: linea,
+        Over, Under,
+        Over25: linea === 2.5 ? Over : null,
+        Under25: linea === 2.5 ? Under : null,
+        completo1X2: !!(H && D && A),
+        completosTotales: !!(linea && Over && Under),
+        tieneSharp,
+        casasUsadas,
+        fuente: 'the_odds_api'
+    };
+}
+
 /**
  * Conector gratuito a The Odds API con modo ahorro estricto:
- * - Solo región `eu` (Pinnacle/Bet365/Betfair) -> 2 créditos por liga (en vez de 4).
+ * - Solo región `eu` (Pinnacle/Betfair/Bet365) -> 2 créditos por liga (en vez de 4).
  * - Caché de 4 horas por liga (1 sola consulta cubre todos los partidos de esa liga).
  * - Tope diario de 14 créditos y freno automático si quedan <= 20 créditos en el mes.
  */
@@ -349,53 +446,7 @@ async function obtenerCuotasTheOddsAPI(ligaId, local, visita, { soloCache = fals
     if (!Array.isArray(eventos) || !eventos.length) return null;
 
     const ev = eventos.find(e => coincideEquipoOdds(e.home_team, local) && coincideEquipoOdds(e.away_team, visita));
-    if (!ev || !Array.isArray(ev.bookmakers) || !ev.bookmakers.length) return null;
-
-    const hs = [], ds = [], as = [], overs = [], unders = [];
-    let linea = null;
-    for (const bm of ev.bookmakers.slice(0, 6)) {
-        const mH2H = bm.markets?.find(m => m.key === 'h2h');
-        if (mH2H && Array.isArray(mH2H.outcomes)) {
-            const oH = mH2H.outcomes.find(o => coincideEquipoOdds(o.name, ev.home_team))?.price;
-            const oA = mH2H.outcomes.find(o => coincideEquipoOdds(o.name, ev.away_team))?.price;
-            const oD = mH2H.outcomes.find(o => /^draw$/i.test(o.name))?.price;
-            if (oH > 1.01) hs.push(Number(oH));
-            if (oD > 1.01) ds.push(Number(oD));
-            if (oA > 1.01) as.push(Number(oA));
-        }
-        const mTot = bm.markets?.find(m => m.key === 'totals');
-        if (mTot && Array.isArray(mTot.outcomes)) {
-            const oOver = mTot.outcomes.find(o => /^over$/i.test(o.name));
-            const oUnder = mTot.outcomes.find(o => /^under$/i.test(o.name));
-            if (oOver?.price > 1.01 && oUnder?.price > 1.01 && Number.isFinite(Number(oOver.point))) {
-                if (linea === null || Math.abs(Number(oOver.point) - 2.5) < Math.abs(linea - 2.5)) {
-                    linea = Number(oOver.point);
-                    overs.length = 0; unders.length = 0;
-                }
-                if (Number(oOver.point) === linea) {
-                    overs.push(Number(oOver.price));
-                    unders.push(Number(oUnder.price));
-                }
-            }
-        }
-    }
-
-    const avg = arr => arr.length ? +(arr.reduce((x, y) => x + y, 0) / arr.length).toFixed(3) : null;
-    const H = avg(hs), D = avg(ds), A = avg(as);
-    const Over = avg(overs), Under = avg(unders);
-    if (!H && !Over) return null;
-
-    return {
-        proveedor: 'TheOddsAPI (consenso)',
-        H, D, A,
-        lineaTotales: linea,
-        Over, Under,
-        Over25: linea === 2.5 ? Over : null,
-        Under25: linea === 2.5 ? Under : null,
-        completo1X2: !!(H && D && A),
-        completosTotales: !!(linea && Over && Under),
-        fuente: 'the_odds_api'
-    };
+    return agregarConsensoSharpBookmakers(ev);
 }
 
 module.exports = {
@@ -406,6 +457,7 @@ module.exports = {
     derivarDe1X2,
     probImplicitaMercado,
     obtenerTheOddsApiKey,
+    agregarConsensoSharpBookmakers,
     obtenerCuotasTheOddsAPI,
     MAPA_LIGA_THE_ODDS
 };

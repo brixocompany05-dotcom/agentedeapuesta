@@ -535,20 +535,22 @@ function calcularEstadoEnVivo(ctx) {
         }
     }
 
-    // CAPA 2: Proceso de Hawkes (Intensidad Auto-Excitada por Ráfagas de Peligro)
+    // CAPA 2: Proceso de Hawkes (Intensidad Auto-Excitada por Ráfagas de Peligro + xG real últimos 10 min)
     const dSotHawkesL = Number(delta?.deltaSotL) || 0;
     const dSotHawkesV = Number(delta?.deltaSotV) || 0;
     const dCorHawkesL = Number(delta?.deltaCornersL) || 0;
     const dCorHawkesV = Number(delta?.deltaCornersV) || 0;
     const palosOcL = (Number(cv?.palosL) || 0) + (Number(cv?.ocasionClaraL) || 0);
     const palosOcV = (Number(cv?.palosV) || 0) + (Number(cv?.ocasionClaraV) || 0);
+    const peligroRec10XGL = (cv && cv.tieneComentario && Number.isFinite(Number(cv.peligroRec10XGL))) ? Number(cv.peligroRec10XGL) : null;
+    const peligroRec10XGV = (cv && cv.tieneComentario && Number.isFinite(Number(cv.peligroRec10XGV))) ? Number(cv.peligroRec10XGV) : null;
     const velSotL = min >= 10 ? (sotL / min) * 18 : 0;
     const velSotV = min >= 10 ? (sotV / min) * 18 : 0;
     const hawkesL = ctx.telemetriaDisponible
-        ? +U.clamp(0.30 * dSotHawkesL + 0.12 * dCorHawkesL + 0.08 * presionRec10L + 0.24 * palosOcL + 0.18 * Math.max(0, velSotL - 1.0), 0, 1.5).toFixed(3)
+        ? +U.clamp(0.30 * dSotHawkesL + 0.12 * dCorHawkesL + 0.08 * presionRec10L + 0.75 * (peligroRec10XGL || 0) + 0.24 * palosOcL + 0.18 * Math.max(0, velSotL - 1.0), 0, 1.5).toFixed(3)
         : 0;
     const hawkesV = ctx.telemetriaDisponible
-        ? +U.clamp(0.30 * dSotHawkesV + 0.12 * dCorHawkesV + 0.08 * presionRec10V + 0.24 * palosOcV + 0.18 * Math.max(0, velSotV - 1.0), 0, 1.5).toFixed(3)
+        ? +U.clamp(0.30 * dSotHawkesV + 0.12 * dCorHawkesV + 0.08 * presionRec10V + 0.75 * (peligroRec10XGV || 0) + 0.24 * palosOcV + 0.18 * Math.max(0, velSotV - 1.0), 0, 1.5).toFixed(3)
         : 0;
     const hawkesTotal = +(hawkesL + hawkesV).toFixed(3);
     if (hawkesL >= 0.60 && hawkesL >= hawkesV + 0.25) {
@@ -720,6 +722,8 @@ function calcularEstadoEnVivo(ctx) {
         balanceCambiosV,
         presionRec10L,
         presionRec10V,
+        peligroRec10XGL,
+        peligroRec10XGV,
         eventosRec10Total,
         sharePresionRec10L,
         desgasteDefL: +desgasteDefL.toFixed(3),

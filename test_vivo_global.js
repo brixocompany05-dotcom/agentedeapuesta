@@ -3947,6 +3947,85 @@ test('62. Explotacion total ESPN HTTP ($0): xG tiro-a-tiro, tiros en area sin AP
     assert.equal(selLejano.operar && /^OVER_/.test(selLejano.jugada?.clave || ''), false, '6 tiros lejanos con 0 dentro del área debe vetar OVER a $0');
 });
 
+test('63. Últimas 3 mejoras $0: consenso sharp Pinnacle/Betfair, baja de estrella/arquero en XI confirmado y xG 10-min en Hawkes/2T muerto', () => {
+    const ODDS = require('./ia/odds_feed');
+    const PX = VIVO.plantillaXG;
+
+    // 1. Consenso sharp (Pinnacle x3 + Betfair x2.5 dominan sobre casa blanda atípica) y ligas ampliadas
+    assert.equal(ODDS.MAPA_LIGA_THE_ODDS['uefa.europa.conf'], 'soccer_uefa_europa_conference_league');
+    assert.equal(ODDS.MAPA_LIGA_THE_ODDS['tur.1'], 'soccer_turkey_super_league');
+    const consSharp = ODDS.agregarConsensoSharpBookmakers({
+        home_team: 'Arsenal',
+        away_team: 'Chelsea',
+        bookmakers: [
+            { key: 'softbook1', markets: [{ key: 'h2h', outcomes: [{ name: 'Arsenal', price: 2.30 }, { name: 'Draw', price: 3.20 }, { name: 'Chelsea', price: 3.10 }] }] },
+            { key: 'pinnacle', markets: [{ key: 'h2h', outcomes: [{ name: 'Arsenal', price: 1.72 }, { name: 'Draw', price: 3.80 }, { name: 'Chelsea', price: 4.90 }] }, { key: 'totals', outcomes: [{ name: 'Over', price: 1.85, point: 2.5 }, { name: 'Under', price: 2.02, point: 2.5 }] }] },
+            { key: 'betfair_ex_eu', markets: [{ key: 'h2h', outcomes: [{ name: 'Arsenal', price: 1.74 }, { name: 'Draw', price: 3.75 }, { name: 'Chelsea', price: 4.80 }] }] }
+        ]
+    });
+    assert.equal(consSharp.tieneSharp, true);
+    assert.match(consSharp.proveedor, /Pinnacle\/Sharp/);
+    assert.ok(consSharp.H < 1.82, `Pinnacle (1.72) + Betfair (1.74) deben anclar H cerca de 1.78, dio ${consSharp.H}`);
+
+    // 2. Detección de estrella/arquero fuera del XI confirmado de ESPN ($0)
+    const plantillaMock = {
+        jugadores: [
+            { nombre: 'Erling Haaland', pos: 'F', esEstrella: true, esArqueroTitular: false, rol: 'ESTRELLA', peso: 1.0, contribGol: 0.42 },
+            { nombre: 'Ederson Moraes', pos: 'G', esEstrella: false, esArqueroTitular: true, rol: 'ARQUERO_TITULAR', peso: 0.9, contribGol: 0 }
+        ]
+    };
+    const xiConEstrellas = {
+        disponible: true,
+        nombresTitularesL: [
+            { nombre: 'Ederson Moraes' }, { nombre: 'Erling Haaland' },
+            { nombre: 'J3' }, { nombre: 'J4' }, { nombre: 'J5' }, { nombre: 'J6' }, { nombre: 'J7' }, { nombre: 'J8' }, { nombre: 'J9' }
+        ],
+        nombresTitularesV: []
+    };
+    assert.equal(PX.detectarAusenciasClaveEnXI(xiConEstrellas, plantillaMock, null), null);
+
+    const xiSinHaalandNiEderson = {
+        disponible: true,
+        nombresTitularesL: [
+            { nombre: 'Stefan Ortega' }, { nombre: 'Julian Alvarez' },
+            { nombre: 'J3' }, { nombre: 'J4' }, { nombre: 'J5' }, { nombre: 'J6' }, { nombre: 'J7' }, { nombre: 'J8' }, { nombre: 'J9' }
+        ],
+        nombresTitularesV: []
+    };
+    const impXI = PX.detectarAusenciasClaveEnXI(xiSinHaalandNiEderson, plantillaMock, null);
+    assert.ok(impXI && impXI.bajaCriticaL === true && impXI.faltaArqueroL === true);
+    assert.ok(impXI.L.factorAtaque < 0.90, `Sin Haaland el factorAtaque debe caer (<0.90), dio ${impXI.L.factorAtaque}`);
+    assert.ok(impXI.L.factorDefensaRival >= 1.10, `Sin arquero titular debe subir peligro rival (>=1.10), dio ${impXI.L.factorDefensaRival}`);
+
+    // 3. peligroRec10XG alimenta Hawkes y veta 2do tiempo muerto (<0.04 xG en últimos 10 min) aunque haya córners sueltos
+    const estBurst = VIVO.calcularEstadoEnVivo({
+        minuto: 58, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 10, wonCorners: 5, possessionPct: 58 },
+        statsV: { shotsOnTarget: 2, totalShots: 5, wonCorners: 2, possessionPct: 42 },
+        telemetriaDisponible: true, lambdaBaseL: 1.6, lambdaBaseV: 1.1, rho: -0.04,
+        contextoVivo: { disponible: true, tieneComentario: true, presionRec10L: 4, presionRec10V: 1, peligroRec10XGL: 0.62, peligroRec10XGV: 0.05, eventosRec10Total: 4, sharePresionRec10L: 0.72 }
+    });
+    const estDormido = VIVO.calcularEstadoEnVivo({
+        minuto: 58, golesLocal: 1, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 10, wonCorners: 5, possessionPct: 58 },
+        statsV: { shotsOnTarget: 2, totalShots: 5, wonCorners: 2, possessionPct: 42 },
+        telemetriaDisponible: true, lambdaBaseL: 1.6, lambdaBaseV: 1.1, rho: -0.04,
+        contextoVivo: { disponible: true, tieneComentario: true, presionRec10L: 2.1, presionRec10V: 0.9, peligroRec10XGL: 0.0, peligroRec10XGV: 0.0, eventosRec10Total: 3, sharePresionRec10L: 0.60 }
+    });
+    assert.ok(estBurst.hawkesL > estDormido.hawkesL + 0.35, `Ráfaga 0.62 xG reciente debe disparar Hawkes (${estBurst.hawkesL} vs ${estDormido.hawkesL})`);
+    const selDormido = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'DORMIDO_2T', ligaId: 'eng.1', ligaNombre: 'Premier', minuto: 58, estado: "58'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            contextoVivo: { tieneComentario: true },
+            local: { nombre: 'Local', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Visita', goles: 0, rojas: 0 }
+        },
+        estado: estDormido
+    });
+    assert.equal(selDormido.operar && /^OVER_/.test(selDormido.jugada?.clave || ''), false, 'Con 0.00 xG en los últimos 10 min del 2T debe vetar OVER aunque haya habido córners');
+});
+
 
 
 

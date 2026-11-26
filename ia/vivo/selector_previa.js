@@ -572,7 +572,7 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
     });
     const base = calibrarLambdasPreviaConTotales(baseCruda, info.cuotas, { ligaId: info.ligaId, ligaNombre: info.ligaNombre });
 
-    // Ajuste real por rotación fuerte confirmada en alineaciones (>= 5 cambios vs último XI)
+    // Ajuste real por rotación fuerte confirmada (>= 5 cambios) y ausencia de estrella/arquero en el XI confirmado ($0 ESPN)
     if (info.alineaciones?.disponible) {
         if (info.alineaciones.rotacionFuerteL && !info.alineaciones.rotacionFuerteV) {
             base.lambdaBaseL = +(base.lambdaBaseL * 0.88).toFixed(3);
@@ -580,6 +580,14 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         } else if (info.alineaciones.rotacionFuerteV && !info.alineaciones.rotacionFuerteL) {
             base.lambdaBaseV = +(base.lambdaBaseV * 0.88).toFixed(3);
             base.lambdaBaseL = +(base.lambdaBaseL * 1.08).toFixed(3);
+        }
+        const impactoXI = PLANTILLA_XG.detectarAusenciasClaveEnXI(info.alineaciones, plantillaL, plantillaV);
+        if (impactoXI) {
+            info.impactoLesiones = impactoXI;
+            const multL = (impactoXI.L?.factorAtaque || 1) * (impactoXI.V?.factorDefensaRival || 1);
+            const multV = (impactoXI.V?.factorAtaque || 1) * (impactoXI.L?.factorDefensaRival || 1);
+            base.lambdaBaseL = +U.clamp(base.lambdaBaseL * multL, 0.35, 3.4).toFixed(3);
+            base.lambdaBaseV = +U.clamp(base.lambdaBaseV * multV, 0.35, 3.4).toFixed(3);
         }
     }
 

@@ -9,6 +9,7 @@
 
 const U = require('../util');
 const ODDS = require('../odds_feed');
+const PLANTILLA_XG = require('./plantilla_xg');
 const {
     parsearMinuto,
     obtenerPartidosGlobal,
@@ -461,13 +462,18 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         (tieneAreaAF && min >= 35 && insideTot <= 2 && outsideTot >= 5)
     );
 
-    // Veto de "1er tiempo movido, 2do tiempo muerto": cuando hay minuto a minuto ESPN y en los últimos 10 min el juego se apagó
+    // Veto de "1er tiempo movido, 2do tiempo muerto": cuando hay minuto a minuto ESPN y en los últimos 10 min
+    // casi no hubo acciones o el xG real de remates recientes cayó por debajo de 0.04
+    const xgRec10Tot = (Number.isFinite(estado.peligroRec10XGL) && Number.isFinite(estado.peligroRec10XGV))
+        ? (estado.peligroRec10XGL + estado.peligroRec10XGV)
+        : null;
     const segundoTiempoMuerto = Boolean(
         min >= 52 &&
         info.contextoVivo?.tieneComentario &&
-        Number.isFinite(estado.eventosRec10Total) &&
-        estado.eventosRec10Total <= 1 &&
-        deltaSotReciente === 0
+        deltaSotReciente === 0 && (
+            (Number.isFinite(estado.eventosRec10Total) && estado.eventosRec10Total <= 1) ||
+            (min >= 54 && xgRec10Tot !== null && xgRec10Tot < 0.04)
+        )
     );
 
     if (!falsoPeligroReal && !segundoTiempoMuerto && !ventajaComodaSinRespuesta && !sobreEficienciaSinVolumen && !sequiaReciente && !perdedorSinAtaque && !despejesAltos && !partidoTrabado && !ambosMuros && sinMuroBloqueante && min <= 82 && presionAlta && p.alMenosUnGolMas >= umbralGol) {
@@ -1072,9 +1078,12 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
 
     const idL = info.local.id || partidoSeed.local?.id;
     const idV = info.visitante.id || partidoSeed.visitante?.id;
-    const [formaL, formaV] = await Promise.all([
+    const puedeCruzarXI = Boolean(info.alineaciones?.disponible && info.ligaId && info.ligaId !== 'soccer' && (info.minuto || 0) <= 65);
+    const [formaL, formaV, plantillaL, plantillaV] = await Promise.all([
         obtenerFormaEquipoESPN(idL),
-        obtenerFormaEquipoESPN(idV)
+        obtenerFormaEquipoESPN(idV),
+        puedeCruzarXI && idL ? PLANTILLA_XG.obtenerPlantillaXGESPN(info.ligaId, idL).catch(() => null) : Promise.resolve(null),
+        puedeCruzarXI && idV ? PLANTILLA_XG.obtenerPlantillaXGESPN(info.ligaId, idV).catch(() => null) : Promise.resolve(null)
     ]);
 
     const base = estimarFuerzaBase({
@@ -1084,8 +1093,20 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
         formaL,
         formaV,
         cuotas: info.cuotas,
-        tabla: info.tabla || null
+        tabla: info.tabla || null,
+        xgL: plantillaL || null,
+        xgV: plantillaV || null
     });
+    if (puedeCruzarXI && (plantillaL || plantillaV)) {
+        const impactoXI = PLANTILLA_XG.detectarAusenciasClaveEnXI(info.alineaciones, plantillaL, plantillaV);
+        if (impactoXI) {
+            info.impactoLesiones = impactoXI;
+            const multL = (impactoXI.L?.factorAtaque || 1) * (impactoXI.V?.factorDefensaRival || 1);
+            const multV = (impactoXI.V?.factorAtaque || 1) * (impactoXI.L?.factorDefensaRival || 1);
+            base.lambdaBaseL = +U.clamp(base.lambdaBaseL * multL, 0.35, 3.4).toFixed(3);
+            base.lambdaBaseV = +U.clamp(base.lambdaBaseV * multV, 0.35, 3.4).toFixed(3);
+        }
+    }
 
     const delta = (MEMORIA_CASOS && info.esEnVivo && info.telemetriaDisponible)
         ? MEMORIA_CASOS.calcularDeltaReciente(info.partidoId, info.minuto, info.statsL, info.statsV)

@@ -305,6 +305,36 @@ function evaluarImpactoLesiones(lesionesAF, plantillaL = null, plantillaV = null
 }
 
 /**
+ * Cruza el XI confirmado de ESPN (`alineaciones.nombresTitularesL/V`) contra
+ * las estrellas y arquero titular de la temporada (`plantillaL`/`plantillaV`)
+ * para detectar bajas clave reales a $0 sin depender de ninguna API de lesiones.
+ */
+function detectarAusenciasClaveEnXI(alineaciones, plantillaL = null, plantillaV = null) {
+    if (!alineaciones?.disponible) return null;
+    const buscarFaltantes = (titularesXI, plantilla) => {
+        if (!Array.isArray(titularesXI) || titularesXI.length < 9 || !Array.isArray(plantilla?.jugadores) || !plantilla.jugadores.length) {
+            return [];
+        }
+        const clave = plantilla.jugadores.filter(j => j.esEstrella || j.esArqueroTitular);
+        const faltan = [];
+        for (const j of clave) {
+            const estaEnXI = titularesXI.some(t => coincideJugador(t?.nombre || t, j.nombre));
+            if (!estaEnXI) {
+                faltan.push({ nombre: j.nombre, razon: j.esArqueroTitular ? 'Arquero titular fuera del XI' : 'Estrella fuera del XI' });
+            }
+        }
+        return faltan;
+    };
+
+    const bajasL = buscarFaltantes(alineaciones.nombresTitularesL, plantillaL);
+    const bajasV = buscarFaltantes(alineaciones.nombresTitularesV, plantillaV);
+    if (!bajasL.length && !bajasV.length) return null;
+
+    const impacto = evaluarImpactoLesiones({ bajasL, bajasV }, plantillaL, plantillaV);
+    return impacto ? { ...impacto, origen: 'XI_ESPN' } : null;
+}
+
+/**
  * Descarga y cachea (12h) la plantilla y xG histórico de un equipo desde ESPN ($0).
  */
 async function obtenerPlantillaXGESPN(ligaId, teamId, opts = {}) {
@@ -338,5 +368,6 @@ module.exports = {
     coincideJugador,
     parsearPlantillaXGESPN,
     evaluarImpactoLesiones,
+    detectarAusenciasClaveEnXI,
     obtenerPlantillaXGESPN
 };
