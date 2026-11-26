@@ -9,7 +9,6 @@
 
 const U = require('../util');
 const ODDS = require('../odds_feed');
-const API_FOOTBALL = require('./api_football');
 const {
     parsearMinuto,
     obtenerPartidosGlobal,
@@ -1063,12 +1062,9 @@ function registrarJugadaOficialAnalisis(analisis, { origen = 'USUARIO' } = {}) {
     }
 }
 
-async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, origen = 'USUARIO', registrarOficial = true, enriquecerAF = undefined } = {}) {
+async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, origen = 'USUARIO', registrarOficial = true } = {}) {
     const pid = partidoSeed?.id || partidoSeed?.partidoId;
-    const usarAF = enriquecerAF !== undefined
-        ? Boolean(enriquecerAF)
-        : (origen !== 'CENTINELA' || API_FOOTBALL.esPlanPro());
-    const info = await obtenerResumenEnVivoESPN(pid, { enriquecerAF: usarAF });
+    const info = await obtenerResumenEnVivoESPN(pid);
     if (!info.ligaId || info.ligaId === 'soccer') {
         info.ligaId = partidoSeed.ligaId || info.ligaId;
         info.ligaNombre = partidoSeed.ligaNombre || info.ligaNombre;
@@ -1283,10 +1279,10 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                 });
             }
         } catch (e) {}
-    } else if (!process.env.NODE_TEST_CONTEXT && MEMORIA_CASOS && info.esEnVivo && info.telemetriaDisponible && info.apiFootball?.disponible) {
+    } else if (!process.env.NODE_TEST_CONTEXT && MEMORIA_CASOS && info.esEnVivo && info.telemetriaDisponible && estado.usaXGComentario) {
         // Aunque /radar corra con guardarSnapshot:false (para no duplicar predicciones_ia),
-        // aprovechamos y guardamos el snapshot oro de API-Football (xG real + tiros en área + cuotas live)
-        // en observaciones_vivo para entrenar el ML a $0.
+        // aprovechamos y guardamos el snapshot con xG tiro-a-tiro y tiros en área de ESPN ($0)
+        // en observaciones_vivo para entrenar el ML.
         try {
             MEMORIA_CASOS.guardarObservacionVivo({
                 partidoId: info.partidoId,
@@ -1357,9 +1353,7 @@ function clasificarNivelJugada(op) {
     const tieneDatosPro = Boolean(
         estado.usaXGReal ||
         estado.usaXGComentario ||
-        (estado.shotsInsideBoxL !== null && estado.shotsInsideBoxL !== undefined) ||
-        info.apiFootball?.tieneXG ||
-        info.apiFootball?.tieneArea
+        (estado.shotsInsideBoxL !== null && estado.shotsInsideBoxL !== undefined)
     );
     const franjaFuerte = min >= 15 && min <= 58;
     const esOro = Boolean(sel.operar && sel.jugada && tieneDatosPro && franjaFuerte && score >= 0.78);
@@ -1464,10 +1458,9 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
         return prio(mb) - prio(ma);
     }).slice(0, Math.max(tanda, Number(maxCandidatos) || 40));
 
-    const usaEnriquecimientoSelectivoAF = typeof opts.analizarOverride !== 'function' && API_FOOTBALL.estaDisponible();
     const analizarFn = typeof opts.analizarOverride === 'function'
         ? opts.analizarOverride
-        : (p => analizarPartidoEnVivo(p, { guardarSnapshot: false, origen: 'RADAR', registrarOficial: false, enriquecerAF: !usaEnriquecimientoSelectivoAF }).catch(() => null));
+        : (p => analizarPartidoEnVivo(p, { guardarSnapshot: false, origen: 'RADAR', registrarOficial: false }).catch(() => null));
 
     // Escaneo por lotes paralelos de 8 para cubrir todo el tablero sin saturar ESPN
     const resultados = [];
@@ -1484,43 +1477,9 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
         const bonoXG = r.estado?.usaXGReal ? 0.02 : (r.estado?.usaXGComentario ? 0.015 : 0);
         return (r.seleccion?.scoreInterno || 0) + bonoCalidad + bonoXG - (margen >= 2 ? 0.25 : 0);
     };
-    let oportunidades = resultados
+    const oportunidades = resultados
         .filter(r => r.seleccion?.operar && r.seleccion?.jugada && !omitidos.has(String(r.info?.partidoId)))
         .sort((a, b) => scoreOrden(b) - scoreOrden(a));
-
-    // Confirmación quirúrgica con API-Football (xG real, tiros dentro del área y cuotas live)
-    // SOLO sobre los mejores candidatos; si descarta alguno del top, confirma también al reemplazo.
-    if (usaEnriquecimientoSelectivoAF && oportunidades.length > 0) {
-        const confirmarLoteAF = async (listaOps) => (await Promise.all(listaOps.map(async op => {
-            const seed = ordenados.find(p => String(p.id || p.partidoId) === String(op.info?.partidoId)) || {
-                id: op.info?.partidoId,
-                ligaId: op.info?.ligaId,
-                ligaNombre: op.info?.ligaNombre,
-                local: op.info?.local,
-                visitante: op.info?.visitante
-            };
-            return analizarPartidoEnVivo(seed, {
-                guardarSnapshot: false,
-                origen: 'RADAR',
-                registrarOficial: false,
-                enriquecerAF: true
-            }).catch(() => op);
-        }))).filter(r => r && r.seleccion?.operar && r.seleccion?.jugada && !omitidos.has(String(r.info?.partidoId)));
-
-        const maxConfirmar = Math.min(oportunidades.length, Math.max(tanda + 1, 4));
-        const aConfirmar = oportunidades.slice(0, maxConfirmar);
-        let resto = oportunidades.slice(maxConfirmar);
-        let confirmados = await confirmarLoteAF(aConfirmar);
-
-        // Si API-Football vetó candidatos del top y no llegamos a llenar la tanda, confirmar reemplazos
-        if (confirmados.length < tanda && resto.length > 0) {
-            const extraN = Math.min(resto.length, (tanda - confirmados.length) + 1);
-            const extraConfirmados = await confirmarLoteAF(resto.slice(0, extraN));
-            resto = resto.slice(extraN);
-            confirmados = [...confirmados, ...extraConfirmados];
-        }
-        oportunidades = [...confirmados, ...resto].sort((a, b) => scoreOrden(b) - scoreOrden(a));
-    }
 
     if (!oportunidades.length) {
         const omitTxt = omitidosCount > 0 ? ` · ${omitidosCount} ya entregados` : '';
@@ -1562,14 +1521,6 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
             `<b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> · ${info.estado || info.minuto + "'"} · ${ligaVis}\n` +
             `🎯 <b>Jugada:</b> ${jR.jugadaLimpia} · Riesgo ${riesgoR}${tabla}${incLinea}\n\n`;
     });
-
-    const estadoAF = API_FOOTBALL.obtenerEstadoCuota();
-    if (estadoAF?.configurada && estadoAF.restantes !== null && !process.env.NODE_TEST_CONTEXT) {
-        const avisoCuota = (!API_FOOTBALL.esPlanPro() && estadoAF.restantes <= 20)
-            ? ' · cuida los usos de /radar hoy'
-            : '';
-        msg += `<i>Datos avanzados hoy: ${estadoAF.restantes}/${estadoAF.limiteDia} restantes${avisoCuota}</i>`;
-    }
 
     return {
         totalEnVivo: vivos.length,

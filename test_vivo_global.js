@@ -2924,90 +2924,8 @@ test('51. Blindaje de acierto puro en /radar: SOT incompleto (Leicester/Sheffiel
     assert.equal(agConCorte.evaluar('DNB_L', 60).n, 0);
 });
 
-test('52. Integración API-Football: parseo xG/insidebox, cuotas live multi-línea, peso real en Dixon-Coles y veto por contradicción con mercado live', () => {
-    const AF = require('./ia/vivo/api_football');
-
-    // 1. Parseo de estadísticas reales (xG + Shots insidebox/outsidebox)
-    const parsedStats = AF.parsearEstadisticasAF([
-        {
-            team: { id: 100, name: 'Universitario de Vinto' },
-            statistics: [
-                { type: 'Shots on Goal', value: 3 },
-                { type: 'Total Shots', value: 8 },
-                { type: 'Shots insidebox', value: 6 },
-                { type: 'Shots outsidebox', value: 2 },
-                { type: 'Corner Kicks', value: 4 },
-                { type: 'Ball Possession', value: '63%' },
-                { type: 'expected_goals', value: '1.45' }
-            ]
-        },
-        {
-            team: { id: 200, name: 'GV San Jose' },
-            statistics: [
-                { type: 'Shots on Goal', value: 1 },
-                { type: 'Total Shots', value: 4 },
-                { type: 'Shots insidebox', value: 0 },
-                { type: 'Shots outsidebox', value: 4 },
-                { type: 'Corner Kicks', value: 1 },
-                { type: 'Ball Possession', value: '37%' },
-                { type: 'expected_goals', value: '0.12' }
-            ]
-        }
-    ], 100, 200);
-    assert.equal(parsedStats.tieneXG, true);
-    assert.equal(parsedStats.tieneArea, true);
-    assert.equal(parsedStats.statsL.expectedGoals, 1.45);
-    assert.equal(parsedStats.statsL.shotsInsideBox, 6);
-    assert.equal(parsedStats.statsV.shotsOutsideBox, 4);
-    assert.equal(parsedStats.statsL.possessionPct, 63);
-
-    // 2. Parseo de cuotas live multi-línea (ignora suspendidas y elige línea inmediata gAct+0.5)
-    const parsedOdds = AF.parsearCuotasLiveAF([{
-        odds: [
-            {
-                id: 59, name: 'Fulltime Result',
-                values: [
-                    { value: 'Home', odd: '1.65', suspended: false },
-                    { value: 'Draw', odd: '3.60', suspended: false },
-                    { value: 'Away', odd: '5.50', suspended: false }
-                ]
-            },
-            {
-                id: 25, name: 'Match Goals',
-                values: [
-                    { value: 'Over', odd: '1.28', handicap: '1.5', suspended: false },
-                    { value: 'Under', odd: '3.50', handicap: '1.5', suspended: false },
-                    { value: 'Over', odd: '1.90', handicap: '2.5', suspended: false },
-                    { value: 'Under', odd: '1.90', handicap: '2.5', suspended: false },
-                    { value: 'Over', odd: '9.99', handicap: '3.5', suspended: true }
-                ]
-            },
-            {
-                id: 49, name: 'Over/Under (1st Half)',
-                values: [
-                    { value: 'Over', odd: '1.80', handicap: '0.5', suspended: false },
-                    { value: 'Under', odd: '1.95', handicap: '0.5', suspended: false }
-                ]
-            },
-            {
-                id: 69, name: 'Both Teams Score',
-                values: [
-                    { value: 'Yes', odd: '1.75', suspended: false },
-                    { value: 'No', odd: '2.05', suspended: false }
-                ]
-            }
-        ]
-    }], 1); // gAct=1 -> línea inmediata 1.5
-    assert.equal(parsedOdds.completo1X2, true);
-    assert.equal(parsedOdds.completosTotales, true);
-    assert.equal(parsedOdds.lineaTotales, 1.5);
-    assert.equal(parsedOdds.Over, 1.28);
-    assert.equal(parsedOdds.Over25, 1.9);
-    assert.equal(parsedOdds.htTotalesPorLinea['0.5'].Over, 1.8);
-    assert.equal(parsedOdds.bttsSi, 1.75);
-    assert.equal(parsedOdds.totalesPorLinea['3.5'], undefined, 'No debe incluir cuotas suspendidas');
-
-    // 3. calcularEstadoEnVivo usa xG real y tiros dentro del área (misma cantidad de tiros totales, distinto peligro)
+test('52. Motor xG/insidebox en vivo: peso real en Dixon-Coles y veto por contradicción con mercado live', () => {
+    // 1. calcularEstadoEnVivo usa xG real y tiros dentro del área (misma cantidad de tiros totales, distinto peligro)
     const estArea = VIVO.calcularEstadoEnVivo({
         minuto: 38, golesLocal: 0, golesVisita: 0,
         statsL: { shotsOnTarget: 3, totalShots: 7, shotsInsideBox: 6, shotsOutsideBox: 1, wonCorners: 4, possessionPct: 60 },
@@ -3027,7 +2945,15 @@ test('52. Integración API-Football: parseo xG/insidebox, cuotas live multi-lín
     assert.equal(estXGReal.xgRealL, 1.85);
     assert.ok(estXGReal.xgVivoL > 1.4, 'xG real alto (1.85) debe dominar xgVivoL');
 
-    // 4. resolverCuotaRealParaMercado soporta totalesPorLinea y HT multi-línea de API-Football
+    // 4. resolverCuotaRealParaMercado soporta totalesPorLinea y HT multi-línea
+    const parsedOdds = {
+        completo1X2: true, completosTotales: true,
+        H: 1.65, D: 3.60, A: 5.50, lineaTotales: 1.5, Over: 1.28, Under: 3.50,
+        Over25: 1.9, Under25: 1.9,
+        totalesPorLinea: { '1.5': { Over: 1.28, Under: 3.50 }, '2.5': { Over: 1.9, Under: 1.9 } },
+        htTotalesPorLinea: { '0.5': { Over: 1.8, Under: 1.95 } },
+        bttsSi: 1.75, bttsNo: 2.05
+    };
     const cOver25 = VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, { live: parsedOdds }, { minuto: 35, golesActuales: 1 });
     const cHt05 = VIVO.resolverCuotaRealParaMercado({ clave: 'HT_OVER_0.5' }, { live: parsedOdds }, { minuto: 25, golesActuales: 0 });
     const cBtts = VIVO.resolverCuotaRealParaMercado({ clave: 'BTTS_SI' }, { live: parsedOdds }, { minuto: 35, golesActuales: 1 });
@@ -3216,7 +3142,7 @@ test('54. Interfaz profesional en tablas (<pre>): /historial 100% usuario sin [A
     const opOro = {
         info: {
             partidoId: 'ORO_1', ligaId: 'eng.1', ligaNombre: 'Premier League', minuto: 34, estado: "34'",
-            telemetriaDisponible: true, apiFootball: { tieneXG: true, tieneArea: true },
+            telemetriaDisponible: true,
             local: { nombre: 'Arsenal', goles: 1, rojas: 0 },
             visitante: { nombre: 'Chelsea', goles: 0, rojas: 0 }
         },
@@ -3336,9 +3262,8 @@ test('55. Tickets de /hoy sin relleno: 0 sin inventar, 3 -> 1 ticket Seguro, 7 -
     assert.equal(/@\d/.test(htmlPB), false);
 });
 
-test('56. Filtros pre-partido gratis: movimiento de cuota, copa cercana, clima Open-Meteo y lesiones API-Football', () => {
+test('56. Filtros pre-partido gratis: movimiento de cuota, copa cercana, clima Open-Meteo y bajas masivas', () => {
     const CLIMA = require('./ia/vivo/clima_estadio');
-    const AF_API = require('./ia/vivo/api_football');
 
     const baseEstado = {
         lambdaBaseL: 2.15,
@@ -3416,19 +3341,19 @@ test('56. Filtros pre-partido gratis: movimiento de cuota, copa cercana, clima O
     });
     assert.equal(selClima.operar, false, 'Clima severo debe vetar Over 1.5, Over 2.5, BTTS Sí y GOL_0.5');
 
-    // 4. Lesiones previas (API-Football): deduplicación + bajas masivas (>=3) vetan apostar a favor
-    const parsedInj = AF_API.parsearLesionesAF([
-        { team: { id: 10 }, player: { id: 1, name: 'Vinicius', type: 'Missing Fixture', reason: 'Hamstring' } },
-        { team: { id: 10 }, player: { id: 1, name: 'Vinicius', type: 'Missing Fixture', reason: 'Hamstring' } },
-        { team: { id: 10 }, player: { id: 2, name: 'Bellingham', type: 'Missing Fixture', reason: 'Suspended' } },
-        { team: { id: 10 }, player: { id: 3, name: 'Carvajal', type: 'Missing Fixture', reason: 'Knee' } },
-        { team: { id: 10 }, player: { id: 4, name: 'Rodrygo', type: 'Questionable', reason: 'Knock' } },
-        { team: { id: 20 }, player: { id: 9, name: 'Rival 1', type: 'Missing Fixture', reason: 'Ankle' } }
-    ], 10, 20, false);
-    assert.equal(parsedInj.bajasL.length, 3, 'Debe deduplicar por jugador y separar confirmadas de dudas');
-    assert.equal(parsedInj.dudasL.length, 1);
-    assert.equal(parsedInj.bajasMasivasL, true);
-    assert.equal(parsedInj.bajasMasivasV, false);
+    // 4. Bajas masivas (>=3) vetan apostar a favor
+    const parsedInj = {
+        bajasL: [
+            { nombre: 'Vinicius', razon: 'Hamstring' },
+            { nombre: 'Bellingham', razon: 'Suspended' },
+            { nombre: 'Carvajal', razon: 'Knee' }
+        ],
+        bajasV: [{ nombre: 'Rival 1', razon: 'Ankle' }],
+        dudasL: [{ nombre: 'Rodrygo', razon: 'Knock' }],
+        dudasV: [],
+        bajasMasivasL: true,
+        bajasMasivasV: false
+    };
 
     const selLesiones = VIVO.seleccionarJugadaPrevia({
         info: {

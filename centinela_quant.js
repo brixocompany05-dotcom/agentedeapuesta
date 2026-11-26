@@ -167,8 +167,6 @@ function obtenerEstadoAlertasOro() {
         }
         estadoAlertasOro.activasCache = activas;
     }
-    let cuotaAF = { configurada: false, restantes: null, limiteDia: 100 };
-    try { cuotaAF = VIVO.apiFootball?.obtenerEstadoCuota?.() || cuotaAF; } catch (_) {}
     let oddsConfigurada = false;
     try {
         const ODDS = require('./ia/odds_feed');
@@ -178,11 +176,6 @@ function obtenerEstadoAlertasOro() {
         activas: estadoAlertasOro.activasCache,
         enviadasHoy: estadoAlertasOro.enviadasHoy,
         maxDia: MAX_ALERTAS_ORO_DIA,
-        apiFootballConfigurada: Boolean(cuotaAF.configurada),
-        apiFootballRestantes: cuotaAF.restantes,
-        apiFootballLimite: cuotaAF.limiteDia,
-        apiFootballSuspendida: Boolean(cuotaAF.suspendida),
-        apiFootballError: cuotaAF.ultimoError || null,
         theOddsConfigurada: oddsConfigurada
     };
 }
@@ -480,7 +473,6 @@ async function cicloCentinela() {
             const yaMostrados = (typeof AA.obtenerPartidosMostradosAlUsuario === 'function')
                 ? new Set(AA.obtenerPartidosMostradosAlUsuario().map(String))
                 : new Set();
-            const afDisp = Boolean(VIVO.apiFootball?.estaDisponible?.());
             if (!process.env.NODE_TEST_CONTEXT && confTg.activo && confTg.chatId && stAl.activas &&
                 stAl.enviadasHoy < MAX_ALERTAS_ORO_DIA) {
                 const candidatosOro = analizadosCiclo
@@ -490,14 +482,13 @@ async function cicloCentinela() {
                         const esJuvONcaa = VIVO.esLigaUniversitaria?.(an?.info?.ligaId, an?.info?.ligaNombre) ||
                             VIVO.esCategoriaJuvenilOReserva?.(an?.info?.ligaId, an?.info?.ligaNombre, an?.info?.local, an?.info?.visitante);
                         const tieneTelemetriaZonaEspn = Boolean(an?.estado?.usaXGComentario && an?.estado?.shotsInsideBoxL !== null);
-                        const umbralScore = afDisp ? 0.78 : 0.80;
                         return pid &&
                             !esJuvONcaa &&
-                            (afDisp || tieneTelemetriaZonaEspn) &&
+                            tieneTelemetriaZonaEspn &&
                             an.seleccion?.operar &&
                             an.seleccion?.jugada &&
                             min >= 18 && min <= 55 &&
-                            (an.seleccion?.scoreInterno || 0) >= umbralScore &&
+                            (an.seleccion?.scoreInterno || 0) >= 0.80 &&
                             !yaMostrados.has(pid) &&
                             !estadoAlertasOro.partidosAlertados.has(pid);
                     })
@@ -506,15 +497,7 @@ async function cicloCentinela() {
 
                 for (const cand of candidatosOro) {
                     const pid = String(cand.info.partidoId);
-                    const seed = enVivo.find(p => String(p.id || p.partidoId) === pid) || { id: pid };
-                    const verif = afDisp
-                        ? await VIVO.analizarPartidoEnVivo(seed, {
-                            guardarSnapshot: false,
-                            origen: 'ALERTA',
-                            registrarOficial: false,
-                            enriquecerAF: true
-                        }).catch(() => null)
-                        : cand;
+                    const verif = cand;
                     if (!verif || !VIVO.clasificarNivelJugada?.(verif)?.esOro) continue;
 
                     VIVO.registrarJugadaOficialAnalisis?.(verif, { origen: 'ALERTA' });
@@ -597,7 +580,7 @@ async function cicloCentinela() {
             for (const row of pendientes) {
                 const pid = String(row.partido_id);
                 if (finalizadosMap.has(pid)) continue;
-                const info = await VIVO.obtenerResumenEnVivoESPN(pid, { enriquecerAF: false }).catch(() => null);
+                const info = await VIVO.obtenerResumenEnVivoESPN(pid).catch(() => null);
                 if (info && info.esFinal) {
                     finalizadosMap.set(pid, {
                         id: info.partidoId,
@@ -1000,7 +983,7 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
 
         let cerrados = 0;
         const revisados = await Promise.all(
-            pendientes.map(row => VIVO.obtenerResumenEnVivoESPN(String(row.partido_id), { enriquecerAF: false }).catch(() => null))
+            pendientes.map(row => VIVO.obtenerResumenEnVivoESPN(String(row.partido_id)).catch(() => null))
         );
         for (const info of revisados) {
             if (!info || !info.esFinal) continue;

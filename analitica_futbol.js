@@ -836,21 +836,12 @@ async function procesarConsulta(mensaje, partidos) {
         }
         const st = obtenerEstadoAlertasOro();
         const estadoTxt = st.activas ? 'ACTIVAS (ON)' : 'PAUSADAS (OFF)';
-        const cuotaTxt = !st.apiFootballConfigurada
-            ? 'SIN CLAVE'
-            : (st.apiFootballSuspendida
-                ? 'SUSPENDIDA'
-                : (st.apiFootballError
-                    ? 'CON ERROR'
-                    : (st.apiFootballRestantes !== null
-                        ? `${st.apiFootballRestantes}/${st.apiFootballLimite}`
-                        : `ACTIVA (0/${st.apiFootballLimite})`)));
         const oddsTxt = st.theOddsConfigurada ? 'ACTIVA' : 'SIN CLAVE';
         return `🚨 <b>ALERTAS NIVEL ORO</b>\n` +
                `<pre>\n` +
                `Estado       | ${estadoTxt}\n` +
                `Hoy enviadas | ${st.enviadasHoy} / ${st.maxDia}\n` +
-               `API-Football | ${cuotaTxt}\n` +
+               `ESPN Vivo    | ACTIVA\n` +
                `The Odds API | ${oddsTxt}\n` +
                `</pre>\n` +
                `<i>Solo te escribo cuando detecto una jugada 🥇 NIVEL ORO confirmada (máx. ${st.maxDia}/día).</i>\n` +

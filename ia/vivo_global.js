@@ -12,7 +12,6 @@
  */
 
 const espn = require('./vivo/espn_cliente');
-const apiFootball = require('./vivo/api_football');
 const plantillaXG = require('./vivo/plantilla_xg');
 const modelo = require('./vivo/modelo_estado');
 const selVivo = require('./vivo/selector_vivo');
@@ -20,8 +19,6 @@ const selPrevia = require('./vivo/selector_previa');
 const formato = require('./vivo/formato_telegram');
 
 module.exports = {
-    // Conector API-Football (xG real, tiros dentro del área y cuotas live)
-    apiFootball,
     // Plantilla y xG histórico pre-partido + peso real de lesionados ($0 ESPN)
     plantillaXG,
     // ESPN y utilidades de texto/contexto

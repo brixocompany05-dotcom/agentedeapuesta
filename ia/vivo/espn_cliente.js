@@ -9,7 +9,6 @@
 
 const U = require('../util');
 const ODDS = require('../odds_feed');
-const API_FOOTBALL = require('./api_football');
 const { fetchConTimeout } = require('../../utilidades_red');
 
 const ESPN_ALL_SCOREBOARD = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard';
@@ -1292,76 +1291,6 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     const golesLocalNum = Number(homeComp?.score?.value ?? homeComp?.score ?? 0) || 0;
     const golesVisitaNum = Number(awayComp?.score?.value ?? awayComp?.score ?? 0) || 0;
 
-    // Enriquecimiento en vivo con API-Football (xG real, tiros dentro del área y cuotas live)
-    let apiFootballMeta = null;
-    if (esEnVivo && opts.enriquecerAF !== false && API_FOOTBALL.estaDisponible(opts)) {
-        try {
-            const af = await API_FOOTBALL.enriquecerPartidoEnVivoAF({
-                local: nombreLocal,
-                visita: nombreVisita,
-                golesLocal: golesLocalNum,
-                golesVisita: golesVisitaNum,
-                incluirCuotasLive: opts.incluirCuotasLiveAF !== false,
-                opts
-            });
-            if (af) {
-                if (af.stats) {
-                    const mergeStat = (dst, src) => {
-                        if (!src) return;
-                        if (Number.isFinite(src.expectedGoals)) dst.expectedGoals = src.expectedGoals;
-                        if (Number.isFinite(src.shotsInsideBox)) dst.shotsInsideBox = src.shotsInsideBox;
-                        if (Number.isFinite(src.shotsOutsideBox)) dst.shotsOutsideBox = src.shotsOutsideBox;
-                        // Cubrir huecos cuando ESPN omite SOT / tiros / córners / posesión
-                        if (!(dst.shotsOnTarget > 0) && Number.isFinite(src.shotsOnTarget) && src.shotsOnTarget > 0) dst.shotsOnTarget = src.shotsOnTarget;
-                        if (!(dst.totalShots > 0) && Number.isFinite(src.totalShots) && src.totalShots > 0) dst.totalShots = src.totalShots;
-                        if (!(dst.wonCorners > 0) && Number.isFinite(src.wonCorners) && src.wonCorners > 0) dst.wonCorners = src.wonCorners;
-                        if (!(dst.blockedShots > 0) && Number.isFinite(src.blockedShots) && src.blockedShots > 0) dst.blockedShots = src.blockedShots;
-                        if (!(dst.saves > 0) && Number.isFinite(src.saves) && src.saves > 0) dst.saves = src.saves;
-                        if (dst.possessionPct === 50 && Number.isFinite(src.possessionPct) && src.possessionPct !== 50) dst.possessionPct = src.possessionPct;
-                    };
-                    mergeStat(statsL, af.stats.statsL);
-                    mergeStat(statsV, af.stats.statsV);
-                    if (!telemetriaDisponible && (statsL.totalShots + statsV.totalShots + statsL.shotsOnTarget + statsV.shotsOnTarget) > 0) {
-                        telemetriaDisponible = true;
-                    }
-                    if (af.stats.tieneXG || af.stats.tieneArea) {
-                        calidadDatos = 'ALTA';
-                    }
-                }
-                if (af.cuotasLive) {
-                    if (!cuotas) cuotas = { proveedor: af.cuotasLive.proveedor };
-                    const prevLive = cuotas.live || {};
-                    cuotas.live = {
-                        ...prevLive,
-                        proveedor: prevLive.proveedor || af.cuotasLive.proveedor,
-                        H: prevLive.H || af.cuotasLive.H,
-                        D: prevLive.D || af.cuotasLive.D,
-                        A: prevLive.A || af.cuotasLive.A,
-                        lineaTotales: prevLive.lineaTotales ?? af.cuotasLive.lineaTotales,
-                        Over: prevLive.Over || af.cuotasLive.Over,
-                        Under: prevLive.Under || af.cuotasLive.Under,
-                        Over25: prevLive.Over25 || af.cuotasLive.Over25,
-                        Under25: prevLive.Under25 || af.cuotasLive.Under25,
-                        totalesPorLinea: af.cuotasLive.totalesPorLinea || prevLive.totalesPorLinea || {},
-                        htTotalesPorLinea: af.cuotasLive.htTotalesPorLinea || prevLive.htTotalesPorLinea || {},
-                        m1X: af.cuotasLive.m1X || prevLive.m1X || null,
-                        mX2: af.cuotasLive.mX2 || prevLive.mX2 || null,
-                        bttsSi: af.cuotasLive.bttsSi || prevLive.bttsSi || null,
-                        bttsNo: af.cuotasLive.bttsNo || prevLive.bttsNo || null,
-                        completo1X2: Boolean((prevLive.H || af.cuotasLive.H) && (prevLive.D || af.cuotasLive.D) && (prevLive.A || af.cuotasLive.A)),
-                        completosTotales: Boolean((prevLive.lineaTotales ?? af.cuotasLive.lineaTotales) !== null && (prevLive.Over || af.cuotasLive.Over) && (prevLive.Under || af.cuotasLive.Under))
-                    };
-                }
-                apiFootballMeta = {
-                    fixtureId: af.fixtureId,
-                    tieneXG: Boolean(af.stats?.tieneXG),
-                    tieneArea: Boolean(af.stats?.tieneArea),
-                    tieneCuotasLive: Boolean(af.cuotasLive)
-                };
-            }
-        } catch (_) {}
-    }
-
     const venueObj = data.gameInfo?.venue || comp?.venue || null;
     const sede = venueObj ? {
         estadio: venueObj.fullName || venueObj.name || null,
@@ -1395,7 +1324,6 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         statsV,
         telemetriaDisponible,
         calidadDatos,
-        apiFootball: apiFootballMeta,
         cuotas,
         alineaciones,
         contextoVivo,

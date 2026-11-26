@@ -9,7 +9,6 @@
 
 const U = require('../util');
 const ODDS = require('../odds_feed');
-const API_FOOTBALL = require('./api_football');
 const CLIMA = require('./clima_estadio');
 const PLANTILLA_XG = require('./plantilla_xg');
 const {
@@ -1105,54 +1104,20 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
 
     const finalistasBase = baseOrden.slice(0, Math.max(8, Number(maxAnalizar) || 8));
 
-    // Verificación final gratuita SOLO sobre los finalistas:
-    // 1) Open-Meteo clima real del estadio (ilimitado, sin clave)
-    // 2) API-Football lesiones (/injuries, caché 6h, solo si sobra cuota >= 25)
+    // Verificación final gratuita SOLO sobre los finalistas: Open-Meteo clima real del estadio (ilimitado, sin clave)
     const oportunidades = [];
     for (const cand of finalistasBase) {
         if (!process.env.NODE_TEST_CONTEXT) {
             try {
-                const [climaRes, lesionesRes] = await Promise.all([
-                    cand.info?.sede?.ciudad
-                        ? CLIMA.obtenerClimaEstadio({
-                            ciudad: cand.info.sede.ciudad,
-                            pais: cand.info.sede.pais || '',
-                            fecha: cand.info.fecha
-                        }).catch(() => null)
-                        : Promise.resolve(null),
-                    API_FOOTBALL.estaDisponible()
-                        ? API_FOOTBALL.obtenerLesionesPreviaAF({
-                            local: cand.info?.local?.nombre,
-                            visita: cand.info?.visitante?.nombre,
-                            fecha: cand.info?.fecha
-                        }).catch(() => null)
-                        : Promise.resolve(null)
-                ]);
-                let cambioCtx = false;
-                if (climaRes) { cand.info.clima = climaRes; cambioCtx = true; }
-                if (lesionesRes) {
-                    cand.info.lesionesPrevia = lesionesRes;
-                    const impacto = PLANTILLA_XG.evaluarImpactoLesiones(lesionesRes, cand.plantillaL || null, cand.plantillaV || null);
-                    if (impacto) {
-                        cand.info.impactoLesiones = impacto;
-                        // Si falta una estrella goleadora o arquero titular, reajustar lambdas reales antes de decidir
-                        const multL = (impacto.L?.factorAtaque || 1) * (impacto.V?.factorDefensaRival || 1);
-                        const multV = (impacto.V?.factorAtaque || 1) * (impacto.L?.factorDefensaRival || 1);
-                        if (Math.abs(multL - 1) >= 0.03 || Math.abs(multV - 1) >= 0.03) {
-                            const lamLAdj = +U.clamp((cand.base?.lambdaBaseL || cand.estado?.lambdaBaseL || 1.3) * multL, 0.35, 3.4).toFixed(3);
-                            const lamVAdj = +U.clamp((cand.base?.lambdaBaseV || cand.estado?.lambdaBaseV || 1.1) * multV, 0.35, 3.4).toFixed(3);
-                            cand.estado = calcularEstadoEnVivo({
-                                minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
-                                lambdaBaseL: lamLAdj, lambdaBaseV: lamVAdj, rho: cand.base?.rho ?? -0.04,
-                                formaL: cand.formaL, formaV: cand.formaV, tabla: cand.info.tabla, cuotasPre: cand.info.cuotas
-                            });
-                            cand.estado.lambdaBaseL = lamLAdj;
-                            cand.estado.lambdaBaseV = lamVAdj;
-                        }
-                    }
-                    cambioCtx = true;
-                }
-                if (cambioCtx) {
+                const climaRes = cand.info?.sede?.ciudad
+                    ? await CLIMA.obtenerClimaEstadio({
+                        ciudad: cand.info.sede.ciudad,
+                        pais: cand.info.sede.pais || '',
+                        fecha: cand.info.fecha
+                    }).catch(() => null)
+                    : null;
+                if (climaRes) {
+                    cand.info.clima = climaRes;
                     cand.seleccion = seleccionarJugadaPrevia({
                         info: cand.info,
                         estado: cand.estado,
