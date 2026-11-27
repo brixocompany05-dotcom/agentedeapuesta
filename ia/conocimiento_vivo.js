@@ -880,7 +880,7 @@ function parsearRespuestaCriticaLLM(raw) {
 }
 
 /**
- * Auditoría contextual + redacción humana en UNA sola llamada al LLM (NVIDIA NIM):
+ * Auditoría contextual + redacción humana en UNA sola llamada al LLM (Xiaomi MiMo v2.6 Flash):
  * Recibe toda la telemetría profunda, Live Odds, tabla y últimos juegos; si hay
  * candidata numérica puede aplicar veto contextual sólido (nunca inventa picks ni %).
  */
@@ -1117,7 +1117,7 @@ function formatearResumenAprendizaje() {
     let estadoLLM = 'Léxico táctico local evolutivo';
     try {
         const cfg = require('./llm_cliente').cargarConfig();
-        if (cfg.activo && cfg.apiKey) estadoLLM = `Léxico evolutivo + NVIDIA (${cfg.model})`;
+        if (cfg.activo && cfg.apiKey) estadoLLM = `Léxico evolutivo + Xiaomi MiMo (${cfg.model})`;
     } catch (e) {}
 
     const mw = mc?.modeloWalkForward;

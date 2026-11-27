@@ -8,10 +8,11 @@ backtest/datos/
 # Secretos y datos sensibles (nunca versionar)
 .env
 *.env
+mimo_config.json
 nvidia_config.json
 gemini_config.json
-telegram_config.json
 meta_config.json
+telegram_config.json
 llm_config.json
 ia/consumo_tokens.json
 

@@ -14,6 +14,7 @@ const ARMADOR = require('./armador_tickets');
 const BANCA = require('./banca_kelly');
 const CLIMA = require('./clima_estadio');
 const PLANTILLA_XG = require('./plantilla_xg');
+const IA_TR = require('./ia_tiempo_real');
 const {
     obtenerPartidosGlobal,
     obtenerResumenEnVivoESPN,
@@ -800,6 +801,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
         decision: 'JUGADA PRE-PARTIDO',
         jugada: principal,
         alternativa,
+        candidatosTop: candidatos.slice(0, 4),
         motivos,
         scoreInterno: +principal.score.toFixed(3)
     };
@@ -1153,6 +1155,9 @@ function formatearAnalisisPrevia(analisis) {
             const altC = seleccion.alternativa.cuotaMercado ? ` (Ref. ${Number(seleccion.alternativa.cuotaMercado).toFixed(2)})` : '';
             msg += `<b>Alternativa:</b> ${seleccion.alternativa.jugadaLimpia}${altC}\n`;
         }
+        if (seleccion.razonIA) {
+            msg += `<b>IA MiMo en tiempo real:</b> ${seleccion.razonIA}\n`;
+        }
     } else if (seleccion?.inclinacion) {
         const inc = seleccion.inclinacion;
         msg += `<b>JUGADA PRE-PARTIDO:</b> ${inc.jugadaLimpia} | Riesgo: ALTO\n`;
@@ -1438,7 +1443,8 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
             oportunidades.push(cand);
         }
     }
-    const tickets = construirTicketsPrevia(oportunidades);
+    const oportunidadesIA = await IA_TR.auditarBatchPrevia(oportunidades, opts);
+    const tickets = construirTicketsPrevia(oportunidadesIA);
 
     const PREV_AP = (!process.env.NODE_TEST_CONTEXT && opts.registrarOficial !== false) ? require('../previa_aprendizaje') : null;
     const BDQ = (!process.env.NODE_TEST_CONTEXT && opts.registrarOficial !== false) ? require('../../base_datos_quant') : null;
@@ -1458,7 +1464,7 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
 
     return {
         totalProgramados: programados.length,
-        oportunidades,
+        oportunidades: oportunidadesIA,
         tickets,
         fallidosCount: fallosPreviaLista.length,
         todos,

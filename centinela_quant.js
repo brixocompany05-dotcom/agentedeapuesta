@@ -82,7 +82,7 @@ async function responderEnVivo(texto) {
                 pregunta: texto,
                 partido,
                 respuesta: r.texto,
-                motor: 'VivoGlobal + Nemotron'
+                motor: 'VivoGlobal + MiMo v2.6 Flash'
             });
         } catch (e) {}
     }

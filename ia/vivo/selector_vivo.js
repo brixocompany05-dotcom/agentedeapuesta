@@ -11,6 +11,7 @@ const U = require('../util');
 const ODDS = require('../odds_feed');
 const BANCA = require('./banca_kelly');
 const PLANTILLA_XG = require('./plantilla_xg');
+const IA_TR = require('./ia_tiempo_real');
 const {
     parsearMinuto,
     obtenerPartidosGlobal,
@@ -874,6 +875,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         decision: 'JUGADA DETECTADA',
         jugada: principal,
         alternativa,
+        candidatosTop: candidatos.slice(0, 4),
         motivos,
         scoreInterno: +principal.score.toFixed(3)
     };
@@ -1597,9 +1599,10 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
         const bonoXG = r.estado?.usaXGReal ? 0.02 : (r.estado?.usaXGComentario ? 0.015 : 0);
         return (r.seleccion?.scoreInterno || 0) + bonoCalidad + bonoXG - (margen >= 2 ? 0.25 : 0);
     };
-    const oportunidades = resultados
+    const oportunidadesBase = resultados
         .filter(r => r.seleccion?.operar && r.seleccion?.jugada && !omitidos.has(String(r.info?.partidoId)))
         .sort((a, b) => scoreOrden(b) - scoreOrden(a));
+    const oportunidades = await IA_TR.auditarBatchVivo(oportunidadesBase, opts);
 
     if (!oportunidades.length) {
         const omitTxt = omitidosCount > 0 ? ` · ${omitidosCount} ya entregados` : '';

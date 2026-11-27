@@ -559,3 +559,67 @@ test('12. Estudio real de partidos previos y coherencia de cuota (previa y /rada
     });
     assert.notEqual(selVivoBttsBloq.jugada?.clave, 'BTTS_SI', 'No debe recomendar BTTS_SI si la visita anota solo 33 pct fuera y suma <3 al arco');
 });
+
+test('13. Proveedor único Xiaomi MiMo v2.6 Flash + motor IA en tiempo real (auditoría batch, cambio de candidato y veto seguro)', async () => {
+    const LLM = require('./ia/llm_cliente');
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const cfg = LLM.cargarConfig();
+    assert.equal(cfg.proveedor, 'mimo', 'El proveedor único debe ser Xiaomi MiMo');
+    assert.equal(cfg.model, 'mimo-v2.6-flash', 'El modelo activo debe ser mimo-v2.6-flash');
+
+    const payload = LLM.construirPayload('Analiza partido', '', cfg, { soloContextoDado: true });
+    assert.equal(payload.model, 'mimo-v2.6-flash');
+    assert.equal(payload.messages[0].role, 'system');
+
+    const op1 = {
+        info: { partidoId: 'IA_1', ligaId: 'esp.1', ligaNombre: 'LaLiga', local: { nombre: 'Sevilla' }, visitante: { nombre: 'Betis' }, cuotas: { H: 2.1, D: 3.3, A: 3.5 } },
+        base: { lambdaBaseL: 1.5, lambdaBaseV: 1.1, origenFuerza: 'MLE + forma' },
+        formaL: { pj: 8, gfMedio: 1.6, gcMedio: 1.0, tasaOver25: 0.5, tasaAnote: 0.75 },
+        formaV: { pj: 8, gfMedio: 1.2, gcMedio: 1.3, tasaOver25: 0.5, tasaAnote: 0.65 },
+        estado: { lambdaBaseL: 1.5, lambdaBaseV: 1.1 },
+        seleccion: {
+            operar: true,
+            decision: 'JUGADA PRE-PARTIDO',
+            scoreInterno: 0.71,
+            jugada: { clave: 'OVER_2.5', tipo: 'TOTALES', jugadaLimpia: 'Más de 2.5 Goles', prob: 0.56, cuotaMercado: 1.92, ev: 0.075 },
+            candidatosTop: [
+                { clave: 'OVER_2.5', tipo: 'TOTALES', jugadaLimpia: 'Más de 2.5 Goles', prob: 0.56, cuotaMercado: 1.92, ev: 0.075 },
+                { clave: 'DNB_L', tipo: 'DNB', jugadaLimpia: 'Sevilla DNB', prob: 0.64, cuotaMercado: 1.65, ev: 0.056 }
+            ],
+            motivos: []
+        }
+    };
+    const op2 = {
+        info: { partidoId: 'IA_2', ligaId: 'tur.1', ligaNombre: 'Super Lig', local: { nombre: 'Club X' }, visitante: { nombre: 'Club Y' }, cuotas: { H: 2.4, D: 3.2, A: 3.0 } },
+        base: { lambdaBaseL: 1.1, lambdaBaseV: 1.0 },
+        formaL: { pj: 8, gfMedio: 0.9, gcMedio: 1.0 },
+        formaV: { pj: 8, gfMedio: 0.8, gcMedio: 1.1 },
+        estado: { lambdaBaseL: 1.1, lambdaBaseV: 1.0 },
+        seleccion: {
+            operar: true,
+            decision: 'JUGADA PRE-PARTIDO',
+            scoreInterno: 0.66,
+            jugada: { clave: 'OVER_2.25', tipo: 'TOTALES', jugadaLimpia: 'Más de 2.25 Goles', prob: 0.54, cuotaMercado: 1.90, ev: 0.026 },
+            candidatosTop: [
+                { clave: 'OVER_2.25', tipo: 'TOTALES', jugadaLimpia: 'Más de 2.25 Goles', prob: 0.54, cuotaMercado: 1.90, ev: 0.026 }
+            ],
+            motivos: []
+        }
+    };
+
+    const resIA = await IA_TR.auditarBatchPrevia([op1, op2], {
+        responderOverride: async () => ({
+            ok: true,
+            texto: JSON.stringify({
+                decisiones: [
+                    { id: 'IA_1', operar: true, claveElegida: 'DNB_L', razon: 'Sevilla sólido en casa hace DNB más coherente que Over.' },
+                    { id: 'IA_2', operar: false, claveElegida: null, razon: 'Ambos equipos promedian menos de 1 gol; trampa en Over.' }
+                ]
+            })
+        })
+    });
+    assert.equal(resIA.length, 1, 'Debe vetar IA_2 y conservar IA_1');
+    assert.equal(resIA[0].seleccion.jugada.clave, 'DNB_L', 'Debe cambiar al candidato real más sólido elegido por MiMo');
+    assert.equal(op2.seleccion.operar, false);
+    assert.equal(op2.seleccion.jugada, null);
+});

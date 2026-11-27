@@ -120,7 +120,7 @@ function obtenerDatoUsuario(clave, valorPorDefecto = null) {
 }
 
 // 2. Historial de Conversación Persistente
-function registrarInteraccion({ pregunta, partido, respuesta, motor = 'Nvidia Nemotron + Muse' }) {
+function registrarInteraccion({ pregunta, partido, respuesta, motor = 'Xiaomi MiMo v2.6 Flash' }) {
     const db = obtenerDB();
     const ahora = new Date().toLocaleString('es-PE', { timeZone: 'America/Lima' });
     const stmt = db.prepare(`

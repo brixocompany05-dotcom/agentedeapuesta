@@ -212,14 +212,22 @@ function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = nul
         let gfRaw = Number(f.gfMedio) || mediaBaseGol;
         let gcRaw = Number(f.gcMedio) || mediaBaseGol;
         if (esLocal && (f.pjCasa || 0) >= 3 && Number.isFinite(f.gfCasa) && Number.isFinite(f.gcCasa)) {
-            gfRaw = 0.65 * gfRaw + 0.35 * Number(f.gfCasa);
-            gcRaw = 0.65 * gcRaw + 0.35 * Number(f.gcCasa);
+            const wSplit = (f.pjCasa || 0) >= 4 ? 0.50 : 0.35;
+            gfRaw = (1 - wSplit) * gfRaw + wSplit * Number(f.gfCasa);
+            gcRaw = (1 - wSplit) * gcRaw + wSplit * Number(f.gcCasa);
         } else if (!esLocal && (f.pjFuera || 0) >= 3 && Number.isFinite(f.gfFuera) && Number.isFinite(f.gcFuera)) {
-            gfRaw = 0.65 * gfRaw + 0.35 * Number(f.gfFuera);
-            gcRaw = 0.65 * gcRaw + 0.35 * Number(f.gcFuera);
+            const wSplit = (f.pjFuera || 0) >= 4 ? 0.50 : 0.35;
+            gfRaw = (1 - wSplit) * gfRaw + wSplit * Number(f.gfFuera);
+            gcRaw = (1 - wSplit) * gcRaw + wSplit * Number(f.gcFuera);
         }
-        const gfEf = (f.pj >= 4 && gfRaw > 2.6) ? 2.6 + (gfRaw - 2.6) * 0.45 : gfRaw;
+        let gfEf = (f.pj >= 4 && gfRaw > 2.6) ? 2.6 + (gfRaw - 2.6) * 0.45 : gfRaw;
         const gcEf = (f.pj >= 4 && gcRaw > 2.6) ? 2.6 + (gcRaw - 2.6) * 0.45 : gcRaw;
+        // Ajuste continuo por consistencia real de anotación (evita inflar ataques que se van en blanco)
+        const anoteSplit = esLocal ? f.splitCasa?.tasaAnote : f.splitFuera?.tasaAnote;
+        const tasaAnoteEf = Number.isFinite(anoteSplit) ? anoteSplit : f.tasaAnote;
+        if ((f.pj || 0) >= 6 && Number.isFinite(tasaAnoteEf) && tasaAnoteEf < 0.50) {
+            gfEf *= U.clamp(0.84 + 0.32 * tasaAnoteEf, 0.84, 1.0);
+        }
         const att = w * Math.log(Math.max(gfEf, 0.35) / mediaBaseGol);
         const def = w * Math.log(mediaBaseGol / Math.max(gcEf, 0.35));
         return { att: U.clamp(att, -0.45, 0.45), def: U.clamp(def, -0.45, 0.45), peso: w };
@@ -457,6 +465,24 @@ function calcularEstadoEnVivo(ctx) {
         const ratioV = U.clamp((xgVivoV + kPrior) / (xgEspV + kPrior), 0.58, 1.65);
         multL = (1 - pesoCancha) + pesoCancha * ratioL;
         multV = (1 - pesoCancha) + pesoCancha * ratioV;
+    }
+    // Realidad en tiempo real desde la 1ra consulta (aunque aún no haya delta previo en BD):
+    // integra xG reciente de últimos 10 min y consistencia real de gol cuando un equipo sigue en 0 goles
+    if (cv?.tieneComentario && Number(cv.eventosRec10Total) >= 2 && Number.isFinite(Number(cv.peligroRec10XGL)) && Number.isFinite(Number(cv.peligroRec10XGV))) {
+        const xg10L = Number(cv.peligroRec10XGL);
+        const xg10V = Number(cv.peligroRec10XGV);
+        if (xg10L >= 0.28 && xg10L > xg10V * 1.4) multL *= U.clamp(1 + 0.14 * xg10L, 1.0, 1.10);
+        if (xg10V >= 0.28 && xg10V > xg10L * 1.4) multV *= U.clamp(1 + 0.14 * xg10V, 1.0, 1.10);
+    }
+    if (min >= 48) {
+        const anoteCasaL = ctx.formaL?.splitCasa?.pj >= 4 ? ctx.formaL.splitCasa.tasaAnote : ctx.formaL?.tasaAnote;
+        const anoteFueraV = ctx.formaV?.splitFuera?.pj >= 4 ? ctx.formaV.splitFuera.tasaAnote : ctx.formaV?.tasaAnote;
+        if (g0L === 0 && (ctx.formaL?.pj || 0) >= 6 && Number.isFinite(anoteCasaL) && anoteCasaL < 0.45 && sotL < 3) {
+            multL *= U.clamp(0.80 + 0.40 * anoteCasaL, 0.80, 0.98);
+        }
+        if (g0V === 0 && (ctx.formaV?.pj || 0) >= 6 && Number.isFinite(anoteFueraV) && anoteFueraV < 0.45 && sotV < 3) {
+            multV *= U.clamp(0.80 + 0.40 * anoteFueraV, 0.80, 0.98);
+        }
     }
 
     const posesionEsterilL = ctx.telemetriaDisponible && min >= 28 && posL >= 62 && sotL <= 1;

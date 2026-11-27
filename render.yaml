@@ -8,12 +8,12 @@ services:
     healthCheckPath: /health
     envVars:
       - key: LLM_PROVEEDOR
-        value: nvidia
+        value: mimo
       - key: BOT_TOKEN
         sync: false
       - key: CHAT_ID
         sync: false
-      - key: NVIDIA_API_KEY
+      - key: MIMO_API_KEY
         sync: false
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false

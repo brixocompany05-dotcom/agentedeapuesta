@@ -10,6 +10,7 @@
 const U = require('../util');
 const ARMADOR = require('./armador_tickets');
 const BANCA = require('./banca_kelly');
+const IA_TR = require('./ia_tiempo_real');
 let CONOCIMIENTO = null;
 try { CONOCIMIENTO = require('../conocimiento_vivo'); } catch (e) { /* opcional */ }
 
@@ -695,6 +696,7 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
     if (!busq.esEnVivo) {
         if (busq.esProgramado && busq.partido) {
             const analisisPrev = await analizarPartidoPrevia(busq.partido);
+            await IA_TR.evaluarPartidoIndividualIA(analisisPrev, { esEnVivo: false, responderOverride: opts.responderOverride });
             ultimoContextoVivo.partidoNombre = `${analisisPrev.info.local.nombre} vs ${analisisPrev.info.visitante.nombre}`;
             ultimoContextoVivo.partidoId = analisisPrev.info.partidoId;
             ultimoContextoVivo.ultimoAnalisis = analisisPrev;
@@ -707,6 +709,7 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
     }
 
     const analisis = await analizarPartidoEnVivo(busq.partido, { guardarSnapshot: true });
+    await IA_TR.evaluarPartidoIndividualIA(analisis, { esEnVivo: true, responderOverride: opts.responderOverride });
     aplicarCoherenciaTesisActiva(analisis);
     ultimoContextoVivo.partidoNombre = `${analisis.info.local.nombre} vs ${analisis.info.visitante.nombre}`;
     ultimoContextoVivo.partidoId = analisis.info.partidoId;

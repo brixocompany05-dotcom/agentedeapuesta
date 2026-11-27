@@ -2,8 +2,8 @@
  * VERIFICACIÓN HONESTA DEL LLM · `node ia/test_llm.js [--probar]`
  *
  * Por defecto hace una comprobación REAL de conexión y autenticación con
- * GET /v1/models del proveedor activo (NVIDIA NIM): petición HTTP auténtica, clave real,
- * y CERO tokens de inferencia (no se envía ningún prompt).
+ * GET /v1/models de Xiaomi MiMo (`mimo-v2.6-flash`): petición HTTP auténtica,
+ * clave real y CERO tokens de inferencia.
  *
  * Con --probar: hace UNA sola llamada de inferencia (la disparás vos) y
  * muestra el resultado VERDADERO, incluido el error si lo hay. Nunca simula.
