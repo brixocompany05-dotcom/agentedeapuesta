@@ -44,11 +44,15 @@ function obtenerUltimaAlineacion(equipoNombre) {
 
 function calcularCambios(equipoNombre, alineacionActual) {
     const ultima = obtenerUltimaAlineacion(equipoNombre);
-    if (!ultima || !Array.isArray(ultima.jugadores)) {
+    if (!ultima || !Array.isArray(ultima.jugadores) || !Array.isArray(alineacionActual)) {
         return { cambios: 0, nuevos: [], ausentes: [] };
     }
-    const actuales = new Set(alineacionActual.map(j => normalizarNombre(j.nombre)));
-    const anteriores = new Set(ultima.jugadores.map(j => normalizarNombre(j.nombre)));
+    const ext = j => normalizarNombre(typeof j === 'string' ? j : j?.nombre);
+    const actuales = new Set(alineacionActual.map(ext).filter(Boolean));
+    const anteriores = new Set(ultima.jugadores.map(ext).filter(Boolean));
+    if (!anteriores.size || !actuales.size) {
+        return { cambios: 0, nuevos: [], ausentes: [] };
+    }
     const nuevos = [...actuales].filter(n => !anteriores.has(n));
     const ausentes = [...anteriores].filter(n => !actuales.has(n));
     return { cambios: nuevos.length, nuevos, ausentes };
@@ -57,7 +61,7 @@ function calcularCambios(equipoNombre, alineacionActual) {
 function guardarAlineacion(equipoNombre, alineacionActual) {
     const s = cargarHistorial();
     s[normalizarNombre(equipoNombre)] = {
-        jugadores: alineacionActual.map(j => j.nombre),
+        jugadores: (alineacionActual || []).map(j => (typeof j === 'string' ? j : j?.nombre)).filter(Boolean),
         fecha: new Date().toISOString()
     };
     guardarHistorial();

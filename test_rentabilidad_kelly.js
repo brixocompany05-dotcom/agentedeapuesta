@@ -378,4 +378,20 @@ test('7. Selección en vivo realista por +EV: escala shots con minuto, evalúa �
         estado: estStale
     });
     assert.equal(selStale.operar && selStale.jugada?.clave === 'OVER_2.5', false, 'Debe bloquear Over 2.5 @ 2.17 congelado de 0-1 cuando ya van 1-1');
+
+    // D) En empate 1-1 tardío trabado con cuota D +EV y en DNB con spreadLinea=0 de Bet365 en empate, aprovecha la mejor cuota real
+    const detDnbEmp = require('./ia/vivo/modelo_estado').resolverCuotaDetalleParaMercado(
+        { clave: 'DNB_L' },
+        { live: { H: 3.4, D: 2.0, A: 3.6, spreadLinea: 0, spreadLocal: 1.88, spreadVisita: 1.92 } },
+        { minuto: 57, golesActuales: 2, marcadorEmpatado: true }
+    );
+    assert.ok(detDnbEmp && detDnbEmp.cuota >= 1.88, 'Con marcador empatado debe preferir spread 0.0 (1.88) sobre DNB derivado de 1X2');
+
+    // E) lineups_engine compara correctamente contra ultima.jugadores como string[] (sin falsos 11 cambios)
+    const LE = require('./lineups_engine');
+    const hist = LE.cargarHistorial();
+    hist['__test_xi_11__'] = { jugadores: ['Jugador 1', 'Jugador 2', 'Jugador 3', 'Jugador 4', 'Jugador 5', 'Jugador 6', 'Jugador 7', 'Jugador 8', 'Jugador 9', 'Jugador 10', 'Jugador 11'], fecha: new Date().toISOString() };
+    const cmpXi = LE.calcularCambios('__test_xi_11__', hist['__test_xi_11__'].jugadores.map(n => ({ nombre: n, posicion: 'M' })));
+    delete hist['__test_xi_11__'];
+    assert.equal(cmpXi.cambios, 0, 'Mismo XI no puede reportar 11 cambios falsos');
 });

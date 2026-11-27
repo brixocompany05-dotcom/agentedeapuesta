@@ -1048,8 +1048,22 @@ function resolverCuotaDetalleParaMercado(jugada, cuotas, ctx = {}) {
                 const der = ODDS.derivarDe1X2(src);
                 if (jugada.clave === '1X' && der.m1X > 1.01) return { cuota: der.m1X, esLive, probMkt: imp1X2 ? (imp1X2.L + imp1X2.E) : null };
                 if (jugada.clave === 'X2' && der.mX2 > 1.01) return { cuota: der.mX2, esLive, probMkt: imp1X2 ? (imp1X2.V + imp1X2.E) : null };
-                if (jugada.clave === 'DNB_L' && der.dnbL > 1.01) return { cuota: der.dnbL, esLive, probMkt: imp1X2 ? (imp1X2.L / Math.max(imp1X2.L + imp1X2.V, 1e-6)) : null };
-                if (jugada.clave === 'DNB_V' && der.dnbV > 1.01) return { cuota: der.dnbV, esLive, probMkt: imp1X2 ? (imp1X2.V / Math.max(imp1X2.L + imp1X2.V, 1e-6)) : null };
+                const esAhCeroEmpatado = Boolean(
+                    ctx.marcadorEmpatado &&
+                    Number.isFinite(Number(src.spreadLinea)) &&
+                    Math.abs(Number(src.spreadLinea)) < 0.05 &&
+                    src.spreadLocal > 1.01 && src.spreadVisita > 1.01
+                );
+                if (jugada.clave === 'DNB_L') {
+                    const cDnbL = esAhCeroEmpatado ? Math.max(der.dnbL || 0, src.spreadLocal) : der.dnbL;
+                    const pMktAhL = esAhCeroEmpatado ? ((1 / src.spreadLocal) / ((1 / src.spreadLocal) + (1 / src.spreadVisita))) : null;
+                    if (cDnbL > 1.01) return { cuota: +cDnbL.toFixed(3), esLive, probMkt: pMktAhL ?? (imp1X2 ? (imp1X2.L / Math.max(imp1X2.L + imp1X2.V, 1e-6)) : null) };
+                }
+                if (jugada.clave === 'DNB_V') {
+                    const cDnbV = esAhCeroEmpatado ? Math.max(der.dnbV || 0, src.spreadVisita) : der.dnbV;
+                    const pMktAhV = esAhCeroEmpatado ? ((1 / src.spreadVisita) / ((1 / src.spreadLocal) + (1 / src.spreadVisita))) : null;
+                    if (cDnbV > 1.01) return { cuota: +cDnbV.toFixed(3), esLive, probMkt: pMktAhV ?? (imp1X2 ? (imp1X2.V / Math.max(imp1X2.L + imp1X2.V, 1e-6)) : null) };
+                }
             } catch (e) {}
         }
         if (jugada.clave === 'BTTS_SI' && src.bttsSi > 1.01) {

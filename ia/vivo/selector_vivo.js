@@ -237,9 +237,11 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
 
     // 1. GANADOR DIRECTO (L o V): predicción por probabilidad y dominio real (sin vetar ni forzar por cuota)
     const dominaL = !falsoDominioL && ((estado.sotL >= estado.sotV + 2 && estado.sotL >= 2) ||
+        (estado.sotL >= estado.sotV && (estado.shotsInsideBoxL || 0) >= (estado.shotsInsideBoxV || 0) + 3 && (estado.xgVivoL || 0) >= (estado.xgVivoV || 0) + 0.45) ||
         (gL > gV && min >= 58 && estado.sotL > estado.sotV && estado.shotsL >= estado.shotsV) ||
         estado.rojasV > estado.rojasL);
     const dominaV = !falsoDominioV && ((estado.sotV >= estado.sotL + 2 && estado.sotV >= 2) ||
+        (estado.sotV >= estado.sotL && (estado.shotsInsideBoxV || 0) >= (estado.shotsInsideBoxL || 0) + 3 && (estado.xgVivoV || 0) >= (estado.xgVivoL || 0) + 0.45) ||
         (gV > gL && min >= 58 && estado.sotV > estado.sotL && estado.shotsV >= estado.shotsL) ||
         estado.rojasL > estado.rojasV);
 
@@ -299,7 +301,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         });
     }
 
-    // 2. EMPATE DIRECTO (solo en 0-0 realmente apagado, con telemetría SOT íntegra y volumen total muy bajo)
+    // 2. EMPATE DIRECTO (en cualquier empate 0-0 / 1-1 / 2-2 tardío y trabado con telemetría SOT íntegra y volumen bajo)
     const ritmoBajo = (estado.sotL + estado.sotV) <= 5 && (estado.xgVivoL + estado.xgVivoV) <= Math.max((min / 90) * 1.9, 0.85);
     const diferenciaGoles = Math.abs(gL - gV);
     const sotTotal = estado.sotL + estado.sotV;
@@ -311,8 +313,9 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         )
     );
     const deltaSotPreEmp = delta?.disponible ? ((delta.deltaSotL || 0) + (delta.deltaSotV || 0)) : 0;
-    const umbralEmpateTardio = 0.72;
-    if (!sotIncompleto && gL === 0 && gV === 0 && min >= 75 && min <= 86 && p.E >= umbralEmpateTardio && sotTotal <= 2 && shotsTotal <= 10 && deltaSotPreEmp === 0 && (estado.hawkesTotal || 0) < 0.35 && Math.abs(estado.sotL - estado.sotV) <= 1) {
+    const umbralEmpateTardio = cLive?.D >= 1.45 ? 0.68 : 0.72;
+    const empateConValor = !cLive?.D || (cLive.D >= 1.45 && (p.E * cLive.D - 1) >= 0.03);
+    if (!sotIncompleto && gL === gV && min >= 75 && min <= 86 && p.E >= umbralEmpateTardio && empateConValor && Math.abs(estado.sotL - estado.sotV) <= 1 && deltaSotPreEmp === 0 && (estado.hawkesTotal || 0) < 0.35 && (gL === 0 ? (sotTotal <= 2 && shotsTotal <= 10) : (sotTotal <= 5 && shotsTotal <= 15))) {
         candidatos.push({
             clave: 'E',
             tipo: '1X2',
@@ -523,9 +526,10 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const maxShotsUnder = Math.round(7 + min * 0.14);
     const maxCornersUnder = Math.round(4 + min * 0.09);
     const sotRotoAltoVolumen = sotIncompleto && (shotsTotal >= 14 || (estado.golesActuales >= 2 && sotTotal === 0));
+    const maxSotUnder = Math.max(3, Math.floor(min / 15));
     const entornoUnderCerrado = !hayExpulsado && !sotRotoAltoVolumen && min >= 38 &&
         shotsTotal <= maxShotsUnder && (estado.corL + estado.corV) <= maxCornersUnder && (estado.hawkesTotal || 0) < 0.62 &&
-        (estado.muroDefensivoContraL || estado.muroDefensivoContraV || (ritmoBajo && sotTotal <= 3));
+        (estado.muroDefensivoContraL || estado.muroDefensivoContraV || (ritmoBajo && sotTotal <= maxSotUnder));
     if (entornoUnderCerrado && cLive) {
         const lineasU = new Map();
         if (Number.isFinite(Number(cLive.lineaTotales)) && Number(cLive.Under) >= 1.45) {
@@ -613,9 +617,10 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     // 5C. HÁNDICAP ASIÁTICO EN VIVO (solo cuando spreadEsMarcadorFinal === true, p.ej. DraftKings marcador completo)
     if (cLive?.spreadEsMarcadorFinal && Number.isFinite(Number(cLive.spreadLinea)) && min >= 25 && min <= 78) {
         const spL = Number(cLive.spreadLinea);
-        if (Number(cLive.spreadLocal) >= 1.45 && !vetadoL && !falsoDominioL && !acorraladoDefendiendoL && !estado.muroDefensivoContraL && gL <= gV) {
+        const bloqAhL = vetadoL || acorraladoDefendiendoL || (spL <= 0 && (falsoDominioL || estado.muroDefensivoContraL));
+        if (Number(cLive.spreadLocal) >= 1.45 && !bloqAhL && gL <= gV) {
             const evAhL = evaluarHandicapAsiatico(estado, 'L', spL, Number(cLive.spreadLocal));
-            if (evAhL && evAhL.probEfectiva >= 0.57 && evAhL.ev >= 0.05) {
+            if (evAhL && evAhL.probEfectiva >= (spL > 0 ? 0.60 : 0.57) && evAhL.ev >= 0.05 && evAhL.ev <= 0.30) {
                 const txtSpL = spL >= 0 ? `+${spL}` : `${spL}`;
                 candidatos.push({
                     clave: `AH_L_${spL}`,
@@ -628,9 +633,10 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             }
         }
         const spV = -spL;
-        if (Number(cLive.spreadVisita) >= 1.45 && !vetadoV && !falsoDominioV && !acorraladoDefendiendoV && !estado.muroDefensivoContraV && gV <= gL) {
+        const bloqAhV = vetadoV || acorraladoDefendiendoV || (spV <= 0 && (falsoDominioV || estado.muroDefensivoContraV));
+        if (Number(cLive.spreadVisita) >= 1.45 && !bloqAhV && gV <= gL) {
             const evAhV = evaluarHandicapAsiatico(estado, 'V', spL, Number(cLive.spreadVisita));
-            if (evAhV && evAhV.probEfectiva >= 0.57 && evAhV.ev >= 0.05) {
+            if (evAhV && evAhV.probEfectiva >= (spV > 0 ? 0.60 : 0.57) && evAhV.ev >= 0.05 && evAhV.ev <= 0.30) {
                 const txtSpV = spV >= 0 ? `+${spV}` : `${spV}`;
                 candidatos.push({
                     clave: `AH_V_${spV}`,
@@ -748,7 +754,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     for (const cand of candidatos) {
         const detLive = resolverCuotaDetalleParaMercado(cand, info.cuotas, {
             minuto: estado.minuto,
-            golesActuales: estado.golesActuales
+            golesActuales: estado.golesActuales,
+            marcadorEmpatado: gL === gV
         });
         if (detLive && detLive.esLive && detLive.cuota > 1.01) {
             cand.cuotaMercado = detLive.cuota;
