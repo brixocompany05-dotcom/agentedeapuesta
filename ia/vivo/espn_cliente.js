@@ -1375,9 +1375,12 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         }
     }
 
+    const golesLocalNum = Number(homeComp?.score?.value ?? homeComp?.score ?? 0) || 0;
+    const golesVisitaNum = Number(awayComp?.score?.value ?? awayComp?.score ?? 0) || 0;
+
     // 3) Rescate y complemento desde 5DollarFootballAPI cuando falta telemetría, faltan SOT con goles, o faltan dangerousAttacks
     const sotTotalEspn = (statsL.shotsOnTarget || 0) + (statsV.shotsOnTarget || 0);
-    const faltaSotConGoles = (golesLocal + golesVisita) >= 1 && sotTotalEspn === 0;
+    const faltaSotConGoles = (golesLocalNum + golesVisitaNum) >= 1 && sotTotalEspn === 0;
     const faltaPeligroDA = !contextoVivo?.tieneComentario && !((statsL.dangerousAttacks || 0) + (statsV.dangerousAttacks || 0));
     if (esEnVivo && (!telemetriaDisponible || faltaSotConGoles || faltaPeligroDA) && opts?.usarFiveDollar !== false && !opts?.soloFiveDollarCache) {
         try {
@@ -1421,9 +1424,6 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
                 gol: !!ev.scoringPlay
             }))
         : [];
-
-    const golesLocalNum = Number(homeComp?.score?.value ?? homeComp?.score ?? 0) || 0;
-    const golesVisitaNum = Number(awayComp?.score?.value ?? awayComp?.score ?? 0) || 0;
 
     const venueObj = data.gameInfo?.venue || comp?.venue || null;
     const sede = venueObj ? {
