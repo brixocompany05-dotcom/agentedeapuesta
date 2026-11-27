@@ -253,17 +253,19 @@ async function procesarUpdateTelegram(item, conf) {
             }
         } else if (esComandoEstado) {
             try {
-                respuesta = await procesarConsulta(texto, []);
+                respuesta = await procesarConsulta(texto, [], { chatId: msg.chat.id });
             } catch (e) {
                 respuesta = `Error al resolver comando: ${e.message}`;
             }
-        } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa|alertas|historial|historialdoc|historialcsv|encurso|pendientes|activas)\b/i.test(textoOriginal)) {
-            respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Tickets pre-partido\n/ticket — Ticket combinado (3-7)\n/encurso — Jugadas activas\n/historial — Mis aciertos y fallos\n/historialdoc — Descargar historial (hoy, mes, YYYY-MM-DD, YYYY-MM)`;
+        } else if (/^\//.test(textoOriginal) && !/^\/(vivo|partidos|radar|ticket|hoy|previa|alertas|historial|historialdoc|historialcsv|encurso|pendientes|activas)\b/i.test(textoOriginal)) {
+            respuesta = `<b>Comandos:</b>\n/vivo — Lista en vivo (elegís número)\n/partidos — Lista pre-partido (elegís número)\n/radar — Análisis automático en vivo\n/hoy — Análisis automático pre-partido\n/ticket — Ticket combinado (3-7)\n/encurso — Jugadas activas\n/historial — Mis aciertos y fallos\n/historialdoc — Descargar historial (hoy, mes, YYYY-MM-DD, YYYY-MM)`;
         } else {
             // Sin límite de tiempo: /radar, /ticket y combinadas esperan SIEMPRE a MiMo (thinking).
             // Fase 9: avisar al usuario que MiMo está analizando; mantener "escribiendo..." cada 4 s y
             // editar el mensaje inicial con el resultado al terminar.
-            const esAnalisis = /\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal);
+            const esSeleccionMenu = /^\d{1,2}$/.test(textoOriginal.trim())
+                && Boolean(require('./ia/menu_partidos').obtenerLista(msg.chat.id));
+            const esAnalisis = /\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal) || esSeleccionMenu;
             let idMensajeEspera = null;
             if (esAnalisis && !process.env.NODE_TEST_CONTEXT) {
                 try {
@@ -272,7 +274,9 @@ async function procesarUpdateTelegram(item, conf) {
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             chat_id: msg.chat.id,
-                            text: '🤖 MiMo está analizando los partidos con thinking… puede tardar unos minutos.'
+                            text: esSeleccionMenu
+                                ? '🤖 MiMo está analizando el partido con thinking… puede tardar unos minutos.'
+                                : '🤖 MiMo está analizando los partidos con thinking… puede tardar unos minutos.'
                         }),
                         signal: AbortSignal.timeout(10000)
                     });

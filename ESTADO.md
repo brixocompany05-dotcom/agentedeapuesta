@@ -12,6 +12,7 @@ Ganarle al mercado de fútbol con un modelo pre-partido. No alcanza con "predeci
 - Modelo Dixon-Coles + regresión logística multinomial.
 - Backtest walk-forward y gate automático que bloquea apuestas.
 - Producción en Render/Telegram, con el gate cerrado.
+- Menú numerado `/partidos` y `/vivo`: el usuario elige el partido por número y la IA analiza solo ese partido.
 - Fuentes gratis: ESPN, FotMob, 5Dollar, TheOddsAPI, Open-Meteo y SportsAPIPro Free.
 
 ## 3. Qué medimos y qué pasó
@@ -61,3 +62,4 @@ Piloto de 50 partidos de LaLiga:
 - Apostar dinero real.
 - Declarar edge por una diferencia menor a 0,01 de log-loss.
 - Elegir una liga por un resultado que está dentro del ruido.
+- Volver a agregar ligas sin holdout.

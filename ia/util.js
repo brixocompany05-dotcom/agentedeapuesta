@@ -1,6 +1,6 @@
 /**
  * UTILIDADES NUMÉRICAS Y DE DATOS (Node puro, cero dependencias)
- * Compartidas por feature_store, fit_dixon_coles, modelo_ml, validar y cerebro_cuantico.
+ * Compartidas por feature_store, fit_dixon_coles, modelo_ml y validar.
  * Regla: nada de constantes "a dedo" para el modelo. Aquí solo hay matemáticas.
  */
 

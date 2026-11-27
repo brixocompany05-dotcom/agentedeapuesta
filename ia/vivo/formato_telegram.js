@@ -621,6 +621,42 @@ function formatearSeguimientoPartido(pregunta, analisisActual, analisisPrevio = 
 }
 
 /**
+ * Analiza exactamente el partido elegido desde el menú numerado.
+ * No busca por nombre: evita ambigüedades y garantiza el partido correcto.
+ */
+async function analizarPartidoSeleccionado(partido, { esEnVivo = null, responderOverride = null } = {}) {
+    if (!partido) return { tipo: 'error', texto: 'Partido inválido.', analisis: null };
+    const vivo = esEnVivo === null ? Boolean(partido.esEnVivo) : Boolean(esEnVivo);
+    const nombre = `${partido.local?.nombre || 'Local'} vs ${partido.visitante?.nombre || 'Visita'}`;
+
+    if (vivo) {
+        const analisis = await analizarPartidoEnVivo(partido, { guardarSnapshot: true });
+        await IA_TR.evaluarPartidoIndividualIA(analisis, { esEnVivo: true, responderOverride });
+        if (analisis.seleccion?.operar && analisis.seleccion?.jugada?.cuotaEsLive) {
+            await revalidarCuotasPostThinkingVivo([analisis], { responderOverride });
+        }
+        aplicarCoherenciaTesisActiva(analisis);
+        ultimoContextoVivo.partidoNombre = nombre;
+        ultimoContextoVivo.partidoId = analisis.info?.partidoId || partido.id;
+        ultimoContextoVivo.ultimoAnalisis = analisis;
+        ultimoContextoVivo.actualizadoMs = Date.now();
+        const texto = formatearAnalisisEnVivo(analisis);
+        registrarTurnoContexto(nombre, texto, nombre);
+        return { tipo: 'vivo', texto, analisis };
+    }
+
+    const analisis = await analizarPartidoPrevia(partido);
+    await IA_TR.evaluarPartidoIndividualIA(analisis, { esEnVivo: false, responderOverride });
+    ultimoContextoVivo.partidoNombre = nombre;
+    ultimoContextoVivo.partidoId = analisis.info?.partidoId || partido.id;
+    ultimoContextoVivo.ultimoAnalisis = analisis;
+    ultimoContextoVivo.actualizadoMs = Date.now();
+    const texto = formatearAnalisisPrevia(analisis);
+    registrarTurnoContexto(nombre, texto, nombre);
+    return { tipo: 'previa', texto, analisis };
+}
+
+/**
  * Punto de entrada unificado para CLI y Telegram (solo partidos EN VIVO).
  */
 async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
@@ -820,5 +856,6 @@ module.exports = {
     hidratarContextoConversacionDesdeDB,
     registrarTurnoContexto,
     formatearSeguimientoPartido,
+    analizarPartidoSeleccionado,
     resolverConsultaEnVivo
 };

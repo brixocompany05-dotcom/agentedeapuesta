@@ -146,8 +146,23 @@ async function cerrarRapidoSinBloquear(maxRevisar = 8, timeoutMs = 2500) {
     } catch (_) {}
 }
 
-async function procesarConsulta(mensaje, partidos = []) {
+async function procesarConsulta(mensaje, partidos = [], opts = {}) {
     const texto = normalizar(mensaje);
+    const chatId = opts?.chatId || 'cli';
+    const MENU = require('./ia/menu_partidos');
+
+    // Modo menú: primero se lista, después el usuario elige por número.
+    if (/^\/?(vivo|en\s+vivo)$/i.test(texto)) {
+        return await MENU.listarVivo(chatId);
+    }
+    const mPartidos = texto.match(/^\/?(partidos)(?:\s+(\d+))?$/i);
+    if (mPartidos) {
+        return await MENU.listarPrevia(chatId, Number(mPartidos[2]) || 1);
+    }
+    if (/^\d{1,2}$/.test(texto)) {
+        const r = await MENU.analizarSeleccion(chatId, texto);
+        return r.texto;
+    }
 
     if (/^(salir|exit|cerrar|chau|adios)$/i.test(texto)) {
         console.log('\n👋 Sesión finalizada.\n');
@@ -163,15 +178,17 @@ async function procesarConsulta(mensaje, partidos = []) {
         return `<b>PANEL PRINCIPAL</b>\n` +
                `<pre>\n` +
                `Comando    | Uso\n` +
-               `-----------+----------------------\n` +
-               `/radar     | Jugadas en vivo ahora\n` +
-               `/hoy       | Tickets de hoy\n` +
+               `-----------+---------------------------\n` +
+               `/partidos  | Lista pre-partido (número)\n` +
+               `/vivo      | Lista en vivo (número)\n` +
+               `/hoy       | Análisis automático previo\n` +
+               `/radar     | Análisis automático vivo\n` +
                `/ticket    | Ticket en vivo (3-7)\n` +
                `/banca     | Tu capital y stake\n` +
                `/encurso   | Mis jugadas activas\n` +
                `/historial | Mis resultados + ROI\n` +
                `</pre>\n` +
-               `O escribe directo un partido (ej: Arsenal vs Chelsea).`;
+               `Enviá el número del partido para analizarlo.`;
     }
 
     if (/^\/?(banca|bankroll|bank)(?:\s+.+)?$/i.test(mensaje.trim())) {

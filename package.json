@@ -1,12 +1,12 @@
 {
   "name": "agente-deportivo-quant",
   "version": "3.0.0",
-  "description": "Motor de predicción deportiva con parámetros estimados por MLE, validación walk-forward y capa cuántico-inspirada. Sin dependencias externas.",
+  "description": "Motor de predicción deportiva con parámetros estimados por MLE, validación walk-forward y modelo Dixon-Coles + ML.",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
     "entrenar": "node ia/entrenar.js",
-    "test": "node --test test_vivo_global.js test_rentabilidad_kelly.js",
+    "test": "node --test test_vivo_global.js test_rentabilidad_kelly.js test_menu_partidos.js",
     "check": "node scripts/check_syntax.js",
     "backup": "node ia/backup_sqlite.js",
     "ablation": "node ia/ablation_previa.js",

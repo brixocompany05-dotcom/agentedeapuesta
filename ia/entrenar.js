@@ -6,8 +6,7 @@
  *  A) Rejilla MLE Dixon-Coles (halflife × L2)  -> elegida por log-loss OOS
  *  B) Rejilla ventana de forma                 -> elegida por log-loss
  *  C) Rejilla de la regresión logística       -> elegida por log-loss
- *  D) Ajuste del cerebro cuántico + peso de mezcla -> elegido por log-loss
- *  E) WALK-FORWARD FINAL sobre temporadas HOLDOUT NUNCA vistas en A-D
+ *  D) WALK-FORWARD FINAL sobre temporadas HOLDOUT NUNCA vistas en A-C
  *     y comparación directa contra la cuota de CIERRE de Pinnacle.
  *
  * REGLAS ANTI-MAQUILLAJE:
@@ -108,8 +107,7 @@ function filasML(partidos, preds, hastaTemp = null, soloTemp = null) {
         if (!r || p.calentamiento) continue;
         out.push({
             p, predDC: r,
-            x: ML.vector(p, r), y: p.y,
-            j6: r.joint6
+            x: ML.vector(p, r), y: p.y
         });
     }
     return out;
@@ -188,7 +186,6 @@ function metricasFinales(filas, predsFinales, nombre) {
 // ------------------------------------------------------------------ PIPELINE
 function ejecutar() {
     if (!FS) throw new Error('feature_store.js no disponible');
-    if (AVISO_QC) console.warn(`${t()} [AVISO] cerebro cuántico no disponible (${AVISO_QC}); se evalúa solo la capa clásica.`);
 
     console.log(`\n${t()} ===== ENTRENAMIENTO REAL · Agente Deportivo =====`);
     console.log(`${t()} Principio: todo hiperparámetro se elige por validación; el veredicto se decide en holdout intacto.\n`);

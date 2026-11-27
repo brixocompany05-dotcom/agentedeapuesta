@@ -34,7 +34,17 @@ Para evitar racionalizar resultados a posteriori, los umbrales están fijados an
 
 ## Comandos principales (Telegram y diagnóstico)
 
-- **Telegram:** `/hoy` (tickets pre-partido), `/radar` (jugadas en vivo), `/ticket` (combinado automático o revisión manual de patas con cuotas), `/encurso`, `/historial`, `/historialdoc` (exporta HTML/CSV por día o mes), `/vetos` / `/ia` (scorecard real de vetos, cambios, ROI y CLV), `/aprendizaje`, `/banca`.
+- **Telegram:** `/partidos` (lista pre-partido numerada), `/vivo` (lista en vivo numerada), `/hoy` (análisis automático pre-partido), `/radar` (análisis automático en vivo), `/ticket` (combinado automático o revisión manual de patas con cuotas), `/encurso`, `/historial`, `/historialdoc` (exporta HTML/CSV por día o mes), `/vetos` / `/ia` (scorecard real de vetos, cambios, ROI y CLV), `/aprendizaje`, `/banca`.
+
+### Selección por número
+
+El flujo recomendado es no analizar todo:
+
+1. `/partidos` → lista los próximos 24 h, 10 por página.
+2. Enviás el número del partido (ej. `3`).
+3. El bot analiza **solo ese partido**.
+
+Igual con `/vivo` para partidos en curso. La lista queda guardada por chat 15 minutos; si el partido ya arrancó o terminó, el bot avisa antes de analizar. `/partidos 2` pasa a la página siguiente. La lista vive en memoria: si Render reinicia entre la lista y la selección, hay que pedirla de nuevo.
 - **Automatización (`0` tokens IA):** [recolector_ml.yml](.github/workflows/recolector_ml.yml) llama cada 20 min a `/collect` en Render para capturar telemetría en vivo (`observaciones_vivo`) y cerrar partidos/vetos en Turso.
 
 ```bat
@@ -46,7 +56,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 110 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 116 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -85,6 +95,6 @@ Serie A fue la única con señal positiva, pero por solo 0,0015 y sin estabilida
 1. **Gate rechazado:** el holdout de 3.910 partidos dio log-loss **0.96554** vs Pinnacle **0.96322** y yield **-5,34%** (IC95 **[-12,51 ; +1,83]**) con 1.470 apuestas. El modelo **no tiene edge demostrado**. Por defecto, `/hoy`, `/ticket` y `/radar` **no arman apuestas** si el gate no está aprobado; solo muestran análisis. La única excepción es `PERMITIR_APUESTAS_SIN_GATE=1` (paper/manual). No usar dinero real con este estado.
 2. **Ablación pre-partido:** `npm run ablation` con 12.911 partidos mostró que el modelo fundamental (sin cuotas) tiene log-loss **1,00498** vs mercado **0,97115**; apostarlo dio yield **-11,94%** y CLV **-3,77%**. La señal fundamental actual no le gana al mercado. El xG histórico tampoco cierra el gap (ver Fase 0). El edge no existe con estos datos; hay que buscar información nueva (alineaciones confirmadas, movimiento de cuotas) o no apostar.
 3. **Muestra de producción casi nula:** `decisiones_ia`, `predicciones_ia` y las capas de calibración/ML están en fase inicial (`iaVetosCerrados: 0`). Con 0–100 decisiones cerradas no se puede afirmar nada sobre la IA ni sobre el motor en vivo; se necesita muestra real y CLV.
-4. **Cobertura de validación parcial:** solo 5 de las 15 ligas (`E0, SP1, I1, D1, F1`) tienen holdout. Las 10 extra se ajustaron con [ampliar_mle_ligas.js](ia/ampliar_mle_ligas.js) sin re-ejecutar el gate. [validar_real.js](ia/validar_real.js) solo evalúa jugadas con cuota real y no incluye forma histórica ni commentary; no es un backtest completo del motor en vivo.
+4. **Cobertura de validación parcial:** solo 5 de las 15 ligas (`E0, SP1, I1, D1, F1`) tienen holdout. Las 10 extra se ajustaron en el pasado sin re-ejecutar el gate; el script de expansión se eliminó para no seguir agregando ligas sin validación. [validar_real.js](ia/validar_real.js) solo evalúa jugadas con cuota real y no incluye forma histórica ni commentary; no es un backtest completo del motor en vivo.
 5. **Latencia en vivo con thinking completo:** al priorizar `sinThinking: false` y hasta 16.384 tokens, `/radar` tarda ~40–80 s; existe `revalidarCuotasPostThinkingVivo` y un timeout duro de seguridad antes de entregar el precio al usuario.
 6. **Riesgo financiero:** este software es una herramienta estadística experimental; apostar dinero conlleva riesgo real de pérdida.

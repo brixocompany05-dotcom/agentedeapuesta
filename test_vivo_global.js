@@ -956,7 +956,9 @@ test('19. Historial de pronósticos (todas las jugadas ✅/❌), comandos mínim
     assert.match(rStart, /\/radar/);
     assert.match(rStart, /\/historial/);
     assert.match(rStart, /\/ticket/);
-    assert.equal(/\/partidos|\/ratings|\/alineaciones/i.test(rStart), false);
+    assert.match(rStart, /\/partidos/);
+    assert.match(rStart, /\/vivo/);
+    assert.equal(/\/ratings|\/alineaciones/i.test(rStart), false);
 
     // Rescate de JSON con salto de línea sin escapar + limpieza de ** y %
     const jsonRoto = `{"veto_contextual": false, "razon_veto": "", "respuesta": "**Buen momento** del local (68%)\nLlega con 65% de control en campo rival."}`;
