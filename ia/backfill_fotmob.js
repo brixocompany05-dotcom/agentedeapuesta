@@ -34,8 +34,11 @@ function arg(nombre, def) {
     return p ? p.split('=').slice(1).join('=') : def;
 }
 
+const PAIS_FILTRO = String(arg('pais', '')).toUpperCase() || null;
+
 function esTop5(m) {
     const pais = String(m.country || '').toUpperCase();
+    if (PAIS_FILTRO && pais !== PAIS_FILTRO) return false;
     const liga = String(m.liga || '').trim();
     return TOP5[pais] === liga;
 }
@@ -52,6 +55,7 @@ async function main() {
     if (!(desde instanceof Date) || Number.isNaN(desde.getTime())) throw new Error('desde inválido');
     if (!(hasta instanceof Date) || Number.isNaN(hasta.getTime())) throw new Error('hasta inválido');
 
+    if (PAIS_FILTRO) console.log(`[backfill] solo pais=${PAIS_FILTRO}`);
     const prev = U.leerJSON(RUTA, []);
     const vistos = new Set((Array.isArray(prev) ? prev : []).map(x => String(x.matchId)));
     const salida = Array.isArray(prev) ? prev.slice() : [];

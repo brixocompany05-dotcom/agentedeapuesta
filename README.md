@@ -54,16 +54,33 @@ npm run scorecard
 
 `npm run experimento:contexto` agrega H2H, casa/fuera, tabla y congestión. Resultado en 9.360 filas walk-forward: el contexto **no mejoró** el log-loss (ML base 0,97107; con contexto 0,97632; mercado cierre 0,96591) y se descartó.
 
-Para xG se backfillearon 1.659 partidos de las 5 ligas con FotMob (`npm run backfill:fotmob`), gratis. `npm run experimento:xg` probó 377 partidos de la 2026-27:
+Para xG se backfillearon 2.455 partidos de las 5 ligas con FotMob (`npm run backfill:fotmob`), gratis. `npm run experimento:xg` usó 1.524 partidos de entrenamiento y 385 de la 2026-27:
 
-| Política | Log-loss | Yield | CLV | Cierre |
-|---|---:|---:|---:|---:|
-| DC fundamental | 0,96082 | -7,94% | +2,59% | 0,94194 |
-| ML + contexto + xG (sin bajas/árbitro) | 0,96081 | +4,04% | +3,40% | — |
-| ML + contexto + xG (con bajas/árbitro) | 0,95438 | +9,68% | +2,95% | — |
-| ML xG + mercado 50/50 | **0,93629** | +10,23% | +2,87% | — |
+| Política | Log-loss |
+|---|---:|
+| DC fundamental | 0,96006 |
+| Mercado apertura | 0,94326 |
+| ML base | 0,96647 |
+| ML + contexto | 0,96497 |
+| ML + contexto + xG core (sin bajas/árbitro) | 0,96210 |
+| ML + contexto + xG completo | 0,96166 |
+| Placebo (bajas/árbitro barajados) | 0,96548 |
+| ML xG + mercado 50/50 | 0,94496 |
+| Mercado cierre Pinnacle | **0,94115** |
 
-**Cuidado:** muestra chica (377 partidos, una temporada), IC de yield incluye 0 y parte de la mejora viene de bajas/árbitro, que puede tener fuga. **No es edge demostrado.** Es la primera señal positiva y justifica completar el backfill y validar en más temporadas. Understat/FBref bloquean scraping; FotMob sí funciona.
+El xG **sí aporta al modelo** (−0,0044 de log-loss) y el placebo confirma que no es solo ruido. Pero **no alcanza para ganarle al mercado**: la mejor mezcla queda 0,0038 por detrás del cierre. La señal de 0,93629 que habíamos visto con 377 partidos era muestra chica; al ampliar el entrenamiento desapareció.
+
+### Diagnóstico por liga (holdout 2425–2627, misma metodología)
+
+| Liga | N | ML | Cierre | Mezcla 50/50 | Δ mezcla−cierre |
+|---|---:|---:|---:|---:|---:|
+| Serie A | 860 | 0,95736 | 0,95534 | **0,95385** | **−0,00149** |
+| LaLiga | 869 | 0,94796 | 0,94029 | 0,94248 | +0,00219 |
+| Premier League | 760 | 0,98592 | 0,97391 | 0,97941 | +0,00550 |
+| Bundesliga | 612 | 0,98379 | 0,96602 | 0,97167 | +0,00565 |
+| Ligue 1 | 612 | 0,98010 | 0,95643 | 0,96593 | +0,00950 |
+
+Serie A es la única donde la mezcla batió al cierre, y por solo 0,0015 (dentro del ruido). No hay edge estable en ninguna liga. **Conclusión operativa:** dejar de repartir esfuerzo en 5 ligas. Foco en **Serie A** y en información que el mercado tarda en precio (alineaciones confirmadas, movimiento de cuotas), no en más volumen de xG. Understat/FBref bloquean scraping; FotMob y SportsAPIPro Free sí funcionan.
 
 ## Seguridad operativa
 
@@ -78,7 +95,7 @@ Para xG se backfillearon 1.659 partidos de las 5 ligas con FotMob (`npm run back
 ## Limitaciones reales declaradas (al día de hoy)
 
 1. **Gate rechazado:** el holdout de 3.910 partidos dio log-loss **0.96554** vs Pinnacle **0.96322** y yield **-5,34%** (IC95 **[-12,51 ; +1,83]**) con 1.470 apuestas. El modelo **no tiene edge demostrado**. Por defecto, `/hoy`, `/ticket` y `/radar` **no arman apuestas** si el gate no está aprobado; solo muestran análisis. La única excepción es `PERMITIR_APUESTAS_SIN_GATE=1` (paper/manual). No usar dinero real con este estado.
-2. **Ablación pre-partido:** `npm run ablation` con 12.911 partidos mostró que el modelo fundamental (sin cuotas) tiene log-loss **1,00498** vs mercado **0,97115**; apostarlo dio yield **-11,94%** y CLV **-3,77%**. La señal fundamental actual no le gana al mercado. El edge no existe con estos datos; hay que buscar información nueva (live, alineaciones, xG) o no apostar.
+2. **Ablación pre-partido:** `npm run ablation` con 12.911 partidos mostró que el modelo fundamental (sin cuotas) tiene log-loss **1,00498** vs mercado **0,97115**; apostarlo dio yield **-11,94%** y CLV **-3,77%**. La señal fundamental actual no le gana al mercado. El xG histórico tampoco cierra el gap (ver Fase 0). El edge no existe con estos datos; hay que buscar información nueva (alineaciones confirmadas, movimiento de cuotas) o no apostar.
 3. **Muestra de producción casi nula:** `decisiones_ia`, `predicciones_ia` y las capas de calibración/ML están en fase inicial (`iaVetosCerrados: 0`). Con 0–100 decisiones cerradas no se puede afirmar nada sobre la IA ni sobre el motor en vivo; se necesita muestra real y CLV.
 4. **Cobertura de validación parcial:** solo 5 de las 15 ligas (`E0, SP1, I1, D1, F1`) tienen holdout. Las 10 extra se ajustaron con [ampliar_mle_ligas.js](ia/ampliar_mle_ligas.js) sin re-ejecutar el gate. [validar_real.js](ia/validar_real.js) solo evalúa jugadas con cuota real y no incluye forma histórica ni commentary; no es un backtest completo del motor en vivo.
 5. **Latencia en vivo con thinking completo:** al priorizar `sinThinking: false` y hasta 16.384 tokens, `/radar` tarda ~40–80 s; existe `revalidarCuotasPostThinkingVivo` y un timeout duro de seguridad antes de entregar el precio al usuario.

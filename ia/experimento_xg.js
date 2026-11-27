@@ -27,6 +27,9 @@ const { calcularContexto, evaluar } = require('./experimento_contexto');
 
 const UMBRAL_EV = 0.03;
 const EPOCAS = Number(process.env.EXP_EPOCAS) > 0 ? Number(process.env.EXP_EPOCAS) : 160;
+const TEST_TEMP = String(process.env.EXP_TEST_TEMP || '2627');
+// Vacío = las 5 ligas. Ej: EXP_LIGA=I1 para Serie A.
+const LIGA = process.env.EXP_LIGA ? String(process.env.EXP_LIGA).trim() : null;
 const RUTA_FOTMOB = path.join(__dirname, '..', 'backtest', 'datos', 'fotmob_top5.json');
 const MS_DIA = 86400000;
 
@@ -92,6 +95,18 @@ function buscarFotMob(p, porFecha) {
 
 function media(arr, def) {
     return arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : def;
+}
+
+/** Barajado determinista para placebo (rompe la relación feature-resultado). */
+function barajar(arr, seed = 12345) {
+    const a = arr.slice();
+    let s = seed >>> 0;
+    for (let i = a.length - 1; i > 0; i--) {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        const j = s % (i + 1);
+        [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
 }
 
 function construirFeaturesXg(partidos, mapa) {
@@ -163,7 +178,9 @@ function main() {
     const mapa = construirMapaFotMob(fotmob);
 
     const dbTemp = path.join(os.tmpdir(), `feature_store_xg_${process.pid}.sqlite`);
-    const { partidos } = FS.construirFeatureStore({ forzar: false, dbPath: dbTemp });
+    const { partidos: todos } = FS.construirFeatureStore({ forzar: false, dbPath: dbTemp });
+    const partidos = LIGA ? todos.filter(p => p.liga === LIGA) : todos;
+    if (!partidos.length) throw new Error(`No hay partidos para liga=${LIGA}`);
     const cfg = { halflifeDias: 730, l2: 0.02, iteraciones: 260 };
     const { preds } = ENTRENAR.oosDC(partidos, cfg);
     const ctx = calcularContexto(partidos);
@@ -191,23 +208,35 @@ function main() {
         });
     }
 
-    const train = filas.filter(f => String(f.r.p.temp) < '2627');
-    const test = filas.filter(f => String(f.r.p.temp) === '2627');
+    const train = filas.filter(f => String(f.r.p.temp) < TEST_TEMP);
+    const test = filas.filter(f => String(f.r.p.temp) === TEST_TEMP);
     if (train.length < 200 || test.length < 30) {
         throw new Error(`Muestra insuficiente: train=${train.length} test=${test.length}`);
     }
+
+    // Placebo: barajar SOLO bajas/árbitro (últimos 4 features de xXg).
+    const extrasTrain = barajar(train.map(f => f.xXg.slice(-4)));
+    train.forEach((f, i) => {
+        f.xPlacebo = [...f.xXg.slice(0, -4), ...extrasTrain[i]];
+    });
+    const extrasTest = barajar(test.map(f => f.xXg.slice(-4)));
+    test.forEach((f, i) => {
+        f.xPlacebo = [...f.xXg.slice(0, -4), ...extrasTest[i]];
+    });
 
     const mBase = ML.entrenar(train.map(f => ({ x: f.xBase, y: f.r.y })), { lr: 0.15, epocas: EPOCAS, l2: 0.0005 });
     const mCtx = ML.entrenar(train.map(f => ({ x: f.xCtx, y: f.r.y })), { lr: 0.15, epocas: EPOCAS, l2: 0.0005 });
     const mXgCore = ML.entrenar(train.map(f => ({ x: f.xXgCore, y: f.r.y })), { lr: 0.15, epocas: EPOCAS, l2: 0.0005 });
     const mXg = ML.entrenar(train.map(f => ({ x: f.xXg, y: f.r.y })), { lr: 0.15, epocas: EPOCAS, l2: 0.0005 });
+    const mPlacebo = ML.entrenar(train.map(f => ({ x: f.xPlacebo, y: f.r.y })), { lr: 0.15, epocas: EPOCAS, l2: 0.0005 });
 
     const salida = test.map(f => ({
         ...f,
         pBase: ML.predecir(mBase, f.xBase),
         pCtx: ML.predecir(mCtx, f.xCtx),
         pXgCore: ML.predecir(mXgCore, f.xXgCore),
-        pXg: ML.predecir(mXg, f.xXg)
+        pXg: ML.predecir(mXg, f.xXg),
+        pPlacebo: ML.predecir(mPlacebo, f.xPlacebo)
     }));
 
     const resultados = [
@@ -217,6 +246,7 @@ function main() {
         evaluar('ML + contexto', salida, f => f.pCtx),
         evaluar('ML + contexto + xG (sin bajas/árbitro)', salida, f => f.pXgCore),
         evaluar('ML + contexto + xG', salida, f => f.pXg),
+        evaluar('ML + xG placebo (bajas/árbitro barajados)', salida, f => f.pPlacebo),
         evaluar('ML xG core + mercado 50/50', salida, f => {
             const b = pApertura(f.r.p);
             return b ? ML.mezclar(f.pXgCore, b, 0.5) : f.pXgCore;
@@ -247,15 +277,20 @@ function main() {
 
     const out = {
         generadoEn: new Date().toISOString(),
+        liga: LIGA,
         fotmobPartidos: fotmob.length,
         partidosConXg: conMatch,
         filasConHistorial: filas.length,
         train: train.length,
         test: test.length,
+        testTemp: TEST_TEMP,
         epocas: EPOCAS,
         resultados
     };
-    fs.writeFileSync(path.join(__dirname, 'experimento_xg.json'), JSON.stringify(out, null, 2), 'utf8');
+    const outPath = process.env.EXP_OUT
+        ? path.resolve(process.env.EXP_OUT)
+        : path.join(__dirname, LIGA ? `experimento_xg_${LIGA}.json` : 'experimento_xg.json');
+    fs.writeFileSync(outPath, JSON.stringify(out, null, 2), 'utf8');
     console.log(JSON.stringify(out, null, 2));
     try { fs.unlinkSync(dbTemp); } catch (_) {}
     return out;
