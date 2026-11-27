@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node index.js",
     "entrenar": "node ia/entrenar.js",
-    "test": "node --test test_vivo_global.js test_rentabilidad_kelly.js test_menu_partidos.js test_piloto_xi.js test_paper_agent.js",
+    "test": "node --test test_vivo_global.js test_rentabilidad_kelly.js test_menu_partidos.js test_piloto_xi.js test_paper_agent.js test_paper_radar.js",
     "check": "node scripts/check_syntax.js",
     "backup": "node ia/backup_sqlite.js",
     "ablation": "node ia/ablation_previa.js",
@@ -15,6 +15,8 @@
     "piloto:xi": "node ia/piloto_xi.js",
     "paper:agente": "node ia/paper_agent.js",
     "paper:cierre": "node ia/paper_agent_cierre.js",
+    "paper:radar": "node ia/paper_radar.js",
+    "paper:radar:cierre": "node ia/paper_radar_cierre.js",
     "validar": "node ia/validar.js",
     "analizar": "node ia/analisis_calibracion.js",
     "promover": "node ia/promover.js",
