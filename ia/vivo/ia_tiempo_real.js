@@ -184,13 +184,34 @@ function parsearJsonDecisiones(raw) {
     return null;
 }
 
-function iaDisponible(opts = {}) {
-    if (typeof opts.responderOverride === 'function') return true;
-    if (process.env.NODE_TEST_CONTEXT) return false;
-    const cfg = LLM.cargarConfig ? LLM.cargarConfig() : null;
-    if (!cfg || !cfg.activo || !cfg.apiKey) return false;
-    if (typeof LLM.circuitoAbierto === 'function' && LLM.circuitoAbierto()) return false;
-    return true;
+function diagnosticarDisponibilidadIA(opts = {}) {
+    if (typeof opts.responderOverride === 'function') return { disponible: true, reportarFallo: false, motivo: null };
+    const forzarCheck = Boolean(opts.forzarDisponibilidadEnTest || opts.configOverride || opts.circuitoOverride);
+    if (process.env.NODE_TEST_CONTEXT && !forzarCheck) {
+        return { disponible: false, reportarFallo: false, motivo: 'entorno de pruebas' };
+    }
+    const cfg = opts.configOverride !== undefined
+        ? opts.configOverride
+        : (LLM.cargarConfig ? LLM.cargarConfig() : null);
+    if (!cfg || !cfg.activo) {
+        return { disponible: false, reportarFallo: true, motivo: 'IA desactivada en configuración' };
+    }
+    if (!cfg.apiKey) {
+        return { disponible: false, reportarFallo: true, motivo: 'Falta MIMO_API_KEY (sin clave configurada)' };
+    }
+    const circ = opts.circuitoOverride
+        ? opts.circuitoOverride
+        : (typeof LLM.estadoCircuito === 'function'
+            ? LLM.estadoCircuito()
+            : { abierto: Boolean(LLM.circuitoAbierto?.()), motivo: 'Circuito abierto en proveedor IA' });
+    if (circ?.abierto) {
+        return {
+            disponible: false,
+            reportarFallo: true,
+            motivo: circ.motivo || 'Circuito abierto en proveedor IA'
+        };
+    }
+    return { disponible: true, reportarFallo: false, motivo: null };
 }
 
 /**
@@ -203,10 +224,22 @@ async function consultarVeredictoBatchIA(analisisLista, {
     responderOverride = null,
     memoriaOverride = undefined,
     timeoutMs = null,
-    maxTokens = null
+    maxTokens = null,
+    forzarDisponibilidadEnTest = false,
+    configOverride = undefined,
+    circuitoOverride = undefined
 } = {}) {
     if (!Array.isArray(analisisLista) || !analisisLista.length) return { usado: false, iaIntentada: false, decisiones: new Map(), thinkingActivo: !sinThinking };
-    if (!iaDisponible({ responderOverride })) return { usado: false, iaIntentada: false, decisiones: new Map(), thinkingActivo: !sinThinking };
+    const disp = diagnosticarDisponibilidadIA({ responderOverride, forzarDisponibilidadEnTest, configOverride, circuitoOverride });
+    if (!disp.disponible) {
+        return {
+            usado: false,
+            iaIntentada: Boolean(disp.reportarFallo),
+            decisiones: new Map(),
+            thinkingActivo: !sinThinking,
+            motivo: disp.motivo
+        };
+    }
 
     const dossiers = analisisLista
         .map(a => construirDossierTiempoReal(a, esEnVivo))
@@ -352,7 +385,10 @@ async function auditarBatchPrevia(oportunidades, opts = {}) {
         maxTokens: opts.maxTokens || 8192,
         responderOverride: opts.responderOverride,
         memoriaOverride: opts.memoriaOverride,
-        timeoutMs: opts.timeoutMs || 75000
+        timeoutMs: opts.timeoutMs || 75000,
+        forzarDisponibilidadEnTest: opts.forzarDisponibilidadEnTest,
+        configOverride: opts.configOverride,
+        circuitoOverride: opts.circuitoOverride
     });
     if (!res.usado) {
         if (res.iaIntentada) {
@@ -403,7 +439,10 @@ async function auditarBatchVivo(oportunidades, opts = {}) {
         maxTokens: opts.maxTokens || 8192,
         responderOverride: opts.responderOverride,
         memoriaOverride: opts.memoriaOverride,
-        timeoutMs: opts.timeoutMs || 70000
+        timeoutMs: opts.timeoutMs || 70000,
+        forzarDisponibilidadEnTest: opts.forzarDisponibilidadEnTest,
+        configOverride: opts.configOverride,
+        circuitoOverride: opts.circuitoOverride
     });
     if (!res.usado) {
         if (res.iaIntentada) {
@@ -445,7 +484,10 @@ async function evaluarPartidoIndividualIA(analisis, {
     timeoutMs = null,
     maxTokens = null,
     registrarOficial = true,
-    dbOverride = null
+    dbOverride = null,
+    forzarDisponibilidadEnTest = false,
+    configOverride = undefined,
+    circuitoOverride = undefined
 } = {}) {
     if (!analisis?.seleccion?.operar || !analisis?.seleccion?.jugada) return analisis;
     const jOrig = { ...analisis.seleccion.jugada };
@@ -455,7 +497,10 @@ async function evaluarPartidoIndividualIA(analisis, {
         maxTokens: maxTokens || 8192,
         responderOverride,
         memoriaOverride,
-        timeoutMs: timeoutMs || 75000
+        timeoutMs: timeoutMs || 75000,
+        forzarDisponibilidadEnTest,
+        configOverride,
+        circuitoOverride
     });
     if (!res.usado) {
         if (res.iaIntentada && analisis.seleccion) {
@@ -497,7 +542,10 @@ async function auditarTicketManual(entradas = [], opts = {}) {
         maxTokens: opts.maxTokens || 8192,
         timeoutMs: opts.timeoutMs || 75000,
         responderOverride: opts.responderOverride,
-        memoriaOverride: opts.memoriaOverride
+        memoriaOverride: opts.memoriaOverride,
+        forzarDisponibilidadEnTest: opts.forzarDisponibilidadEnTest,
+        configOverride: opts.configOverride,
+        circuitoOverride: opts.circuitoOverride
     });
     if (!resBatch?.usado) {
         if (resBatch?.iaIntentada) {

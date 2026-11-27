@@ -989,3 +989,89 @@ test('17. CLV en decisiones_ia, criterio pre-registrado, HTTP 429 cooldown, guar
         else fs.writeFileSync(ledgerPath, prevLedger, 'utf8');
     }
 });
+
+test('18. Correcciones auditoría: CLV solo PREVIA (nunca VIVO), aviso con circuito abierto/sin clave y piso >=20 vetos en criterio', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const { DatabaseSync } = require('node:sqlite');
+    const AUD_IA = VIVO.auditoriaIA;
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const LLM = require('./ia/llm_cliente');
+    const dbMem = new DatabaseSync(':memory:');
+    AUD_IA.asegurarTablaDecisionesIA(dbMem);
+
+    // 1) Fila VIVO cerrada con cuota_cierre NO debe generar clv_elegida_pct ni contaminar iaClvAprobadasPct
+    const opVivo = {
+        info: { partidoId: 'VIVO_CLV', ligaId: 'esp.1', ligaNombre: 'LaLiga', local: { nombre: 'A', goles: 1 }, visitante: { nombre: 'B', goles: 0 }, cuotas: { H: 1.8 } },
+        estado: { minuto: 30 },
+        seleccion: { operar: true, jugada: { clave: 'L', jugadaLimpia: 'Gana A', prob: 0.65, cuotaMercado: 2.00, ev: 0.30 } }
+    };
+    AUD_IA.registrarDecisionIA(opVivo, opVivo.seleccion.jugada, { id: 'VIVO_CLV', operar: true, claveElegida: 'L', razon: 'Local domina.' }, {
+        esEnVivo: true, thinkingActivo: true, registrarOficial: true, dbOverride: dbMem
+    });
+    AUD_IA.cerrarDecisionesPartido({
+        partidoId: 'VIVO_CLV', gL: 2, gV: 0,
+        cuotasCierre: { H: 1.80, D: 3.50, A: 4.50 }
+    }, dbMem);
+    const filaVivo = dbMem.prepare(`SELECT cuota_cierre_elegida, clv_elegida_pct, clv_original_pct FROM decisiones_ia WHERE partido_id = 'VIVO_CLV'`).get();
+    assert.equal(filaVivo.cuota_cierre_elegida, null);
+    assert.equal(filaVivo.clv_elegida_pct, null);
+    assert.equal(filaVivo.clv_original_pct, null);
+    assert.equal(AUD_IA.obtenerResumenAuditoriaIA(dbMem).aprobadas.clvAvg, null, 'VIVO no debe contaminar CLV promedio');
+
+    // 2) Aviso iaFallo cuando circuito está abierto (429 cooldown vs 401/402) o falta apiKey
+    const mkOp = (id) => ({
+        info: { partidoId: id, ligaId: 'esp.1', ligaNombre: 'LaLiga', local: { nombre: 'L' }, visitante: { nombre: 'V' }, cuotas: { H: 2.0, D: 3.4, A: 3.6 } },
+        base: { lambdaBaseL: 1.4, lambdaBaseV: 1.0 }, formaL: { pj: 8 }, formaV: { pj: 8 }, estado: { lambdaBaseL: 1.4, lambdaBaseV: 1.0 },
+        seleccion: { operar: true, jugada: { clave: 'L', jugadaLimpia: 'Gana L', prob: 0.56, cuotaMercado: 2.0, ev: 0.12 }, candidatosTop: [{ clave: 'L', jugadaLimpia: 'Gana L', prob: 0.56, cuotaMercado: 2.0, ev: 0.12 }] }
+    });
+
+    const opSinClave = mkOp('SC1');
+    await IA_TR.auditarBatchPrevia([opSinClave], {
+        registrarOficial: false,
+        configOverride: { activo: true, apiKey: null }
+    });
+    assert.equal(opSinClave.seleccion.iaFallo, true);
+    assert.match(opSinClave.seleccion.iaFalloMotivo, /MIMO_API_KEY|clave/i);
+
+    const ledgerPath = path.join(__dirname, 'ia', 'consumo_tokens.json');
+    const prevLedger = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : null;
+    try {
+        LLM.registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_RATE_LIMIT', status: 429, cooldownHastaMs: Date.now() + 45000, ok: false });
+        const op429 = mkOp('C429');
+        await IA_TR.auditarBatchVivo([op429], {
+            registrarOficial: false,
+            configOverride: { activo: true, apiKey: 'test-key' }
+        });
+        assert.equal(op429.seleccion.iaFallo, true);
+        assert.match(op429.seleccion.iaFalloMotivo, /429/);
+
+        LLM.registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_HTTP', status: 402, ok: false });
+        const op402 = mkOp('C402');
+        await IA_TR.evaluarPartidoIndividualIA(op402, {
+            registrarOficial: false,
+            configOverride: { activo: true, apiKey: 'test-key' }
+        });
+        assert.equal(op402.seleccion.iaFallo, true);
+        assert.match(op402.seleccion.iaFalloMotivo, /402/);
+    } finally {
+        if (prevLedger === null) { try { fs.unlinkSync(ledgerPath); } catch (_) {} }
+        else fs.writeFileSync(ledgerPath, prevLedger, 'utf8');
+    }
+
+    // 3) Criterio con 100 decisiones, solo 3 vetos (33.3%) y +2.5u netas NO debe disparar QUITAR_O_AFLOJAR_IA
+    const critPocoVeto = AUD_IA.evaluarCriterioIA({
+        totalCerradas: 100,
+        vetos: { resueltos: 3, pctAcierto: 33.3, unidadesSalvadas: 2.5 },
+        cambios: { unidadesDelta: 0 }
+    });
+    assert.equal(critPocoVeto.estado, 'NEUTRAL_SEGUIMIENTO');
+    assert.equal(critPocoVeto.soloDiagnostico, true);
+
+    const critVeinteVetos = AUD_IA.evaluarCriterioIA({
+        totalCerradas: 100,
+        vetos: { resueltos: 20, pctAcierto: 40.0, unidadesSalvadas: 1.0 },
+        cambios: { unidadesDelta: 0 }
+    });
+    assert.equal(critVeinteVetos.estado, 'QUITAR_O_AFLOJAR_IA');
+});

@@ -158,17 +158,35 @@ function registrarConsumo(reg) {
     } catch (e) {}
 }
 
-function circuitoAbierto() {
+function estadoCircuito() {
     const arr = U.leerJSON(LEDGER, []) || [];
     const propios = arr.filter(x => x && x.proveedor === 'mimo');
     const ultimos = propios.slice(-3);
-    if (!ultimos.length) return false;
+    if (!ultimos.length) return { abierto: false, tipo: null, motivo: null };
     const ultimo = ultimos[ultimos.length - 1];
-    if (ultimo && ultimo.ok === true) return false;
+    if (ultimo && ultimo.ok === true) return { abierto: false, tipo: null, motivo: null };
     if (ultimo && ultimo.status === 429 && Number(ultimo.cooldownHastaMs) > Date.now()) {
-        return true;
+        const retrySec = Math.max(1, Math.ceil((Number(ultimo.cooldownHastaMs) - Date.now()) / 1000));
+        return {
+            abierto: true,
+            tipo: 'RATE_LIMIT_429',
+            retrySec,
+            motivo: `Cooldown HTTP 429 rate-limit activo (${retrySec}s)`
+        };
     }
-    return ultimos.some(x => x && x.ok === false && (x.status === 402 || x.status === 401));
+    const authErr = ultimos.find(x => x && x.ok === false && (x.status === 402 || x.status === 401));
+    if (authErr) {
+        return {
+            abierto: true,
+            tipo: 'CREDITO_AUTH',
+            motivo: `Circuito abierto HTTP ${authErr.status} (sin crédito o clave inválida)`
+        };
+    }
+    return { abierto: false, tipo: null, motivo: null };
+}
+
+function circuitoAbierto() {
+    return estadoCircuito().abierto;
 }
 
 /**
@@ -306,4 +324,4 @@ function diagnostico() {
     };
 }
 
-module.exports = { responder, esDelTema, construirContextoReal, construirPayload, diagnostico, verificarConexion, circuitoAbierto, cargarConfig, registrarConsumo, SYSTEM, ESFUERZO };
+module.exports = { responder, esDelTema, construirContextoReal, construirPayload, diagnostico, verificarConexion, estadoCircuito, circuitoAbierto, cargarConfig, registrarConsumo, SYSTEM, ESFUERZO };

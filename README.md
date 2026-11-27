@@ -21,11 +21,12 @@ Motor cuantitativo de análisis futbolístico en **pre-partido** (`/hoy`, `/tick
 
 ## Criterio pre-registrado para evaluar la capa IA ([auditoria_ia.js](ia/auditoria_ia.js))
 
-Para evitar racionalizar resultados a posteriori, los umbrales están fijados antes de acumular muestra:
+Para evitar racionalizar resultados a posteriori, los umbrales están fijados antes de acumular muestra. **Este indicador es estrictamente diagnóstico (el bot nunca desactiva ni modifica la IA por sí solo; tú decides):**
 
 - **Acumulación (`n < 50` vetos y `n < 100` decisiones cerradas):** estado `RECOLECTANDO_MUESTRA` (hoy arrancando desde `n=0`).
-- **Umbral de retiro / ajuste (`n >= 50` vetos o `>= 100` decisiones):** si `pctAcierto` de los vetos `< 45%` **o** `(unidadesSalvadas + unidadesDelta) < 0`, la capa de veto IA está restando valor y debe retirarse o aflojarse.
-- **Umbral de validación positiva:** `pctAcierto >= 55%` **y** unidades netas `> 0`.
+- **Umbral de retiro / ajuste (`n >= 50` vetos o `>= 100` decisiones):** si `unidadesNetas < 0`, o si habiendo **`>= 20` vetos** su acierto es `< 45%`, marca `QUITAR_O_AFLOJAR_IA` como alerta para revisión humana.
+- **Umbral de validación positiva:** `>= 20` vetos, `pctAcierto >= 55%` **y** unidades netas `> 0`.
+- **CLV en `decisiones_ia`:** se calcula **exclusivamente sobre filas `PREVIA`** (comparar cuotas en vivo tras varios minutos de partido contra el cierre previo no mide edge de precio).
 
 ---
 

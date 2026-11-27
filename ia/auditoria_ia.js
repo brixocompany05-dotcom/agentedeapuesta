@@ -88,6 +88,7 @@ function asegurarTablaDecisionesIA(dbOverride = null) {
 const CRITERIO_DECISION_IA = Object.freeze({
     minVetosEvaluar: 50,
     minGlobalDecisivo: 100,
+    minVetosPorcentaje: 20,
     minAciertoVetoPct: 45,
     minAciertoVetoFuertePct: 55
 });
@@ -98,31 +99,40 @@ function evaluarCriterioIA(res) {
     const vetosN = Number(v.resueltos) || 0;
     const totalN = (Number(res?.totalCerradas) || 0);
     const uNetas = +(Number(v.unidadesSalvadas || 0) + Number(c.unidadesDelta || 0)).toFixed(2);
+    const tieneMuestraVetos = vetosN >= CRITERIO_DECISION_IA.minVetosPorcentaje;
+
     if (vetosN < CRITERIO_DECISION_IA.minVetosEvaluar && totalN < CRITERIO_DECISION_IA.minGlobalDecisivo) {
         return {
             estado: 'RECOLECTANDO_MUESTRA',
-            etiqueta: `Recolectando muestra (${vetosN}/${CRITERIO_DECISION_IA.minVetosEvaluar} vetos · ${totalN}/${CRITERIO_DECISION_IA.minGlobalDecisivo} decisiones)`,
-            reglaFija: `Regla fija: con >=${CRITERIO_DECISION_IA.minVetosEvaluar} vetos o >=${CRITERIO_DECISION_IA.minGlobalDecisivo} decisiones, si acierto vetos <${CRITERIO_DECISION_IA.minAciertoVetoPct} pct o unidades netas < 0, quitar/aflojar capa IA.`
+            soloDiagnostico: true,
+            etiqueta: `Recolectando muestra (${vetosN}/${CRITERIO_DECISION_IA.minVetosEvaluar} vetos · ${totalN}/${CRITERIO_DECISION_IA.minGlobalDecisivo} decisiones) · solo diagnóstico`,
+            reglaFija: `Regla fija (solo diagnóstico): con >=${CRITERIO_DECISION_IA.minVetosEvaluar} vetos o >=${CRITERIO_DECISION_IA.minGlobalDecisivo} decisiones, si unidades netas < 0 o (con >=${CRITERIO_DECISION_IA.minVetosPorcentaje} vetos) acierto <${CRITERIO_DECISION_IA.minAciertoVetoPct} pct, se sugiere revisar/retirar capa IA (decisión humana).`
         };
     }
-    if ((v.pctAcierto !== null && v.pctAcierto < CRITERIO_DECISION_IA.minAciertoVetoPct) || uNetas < 0) {
+    if (uNetas < 0 || (tieneMuestraVetos && v.pctAcierto !== null && v.pctAcierto < CRITERIO_DECISION_IA.minAciertoVetoPct)) {
         return {
             estado: 'QUITAR_O_AFLOJAR_IA',
-            etiqueta: `ALERTA CRITERIO FIJO: vetos ${v.pctAcierto ?? '-'} pct / ${uNetas >= 0 ? '+' : ''}${uNetas}u — aflojar o retirar veto IA`,
-            reglaFija: `Umbral incumplido (<${CRITERIO_DECISION_IA.minAciertoVetoPct} pct o <0u).`
+            soloDiagnostico: true,
+            etiqueta: `ALERTA CRITERIO FIJO (diagnóstico): vetos ${v.pctAcierto ?? '-'} pct (n=${vetosN}) / ${uNetas >= 0 ? '+' : ''}${uNetas}u — tú decides si aflojar o retirar IA`,
+            reglaFija: `Umbral incumplido (<0u o <${CRITERIO_DECISION_IA.minAciertoVetoPct} pct con >=${CRITERIO_DECISION_IA.minVetosPorcentaje} vetos). La IA no se desactiva sola.`
         };
     }
-    if (v.pctAcierto !== null && v.pctAcierto >= CRITERIO_DECISION_IA.minAciertoVetoFuertePct && uNetas > 0) {
+    if (tieneMuestraVetos && v.pctAcierto !== null && v.pctAcierto >= CRITERIO_DECISION_IA.minAciertoVetoFuertePct && uNetas > 0) {
         return {
             estado: 'MANTENER_CAPA_IA',
-            etiqueta: `VALIDADO POSITIVO: vetos ${v.pctAcierto} pct y ${uNetas >= 0 ? '+' : ''}${uNetas}u — mantener capa IA`,
-            reglaFija: `Supera umbral >=${CRITERIO_DECISION_IA.minAciertoVetoFuertePct} pct y balance positivo.`
+            soloDiagnostico: true,
+            etiqueta: `VALIDADO POSITIVO (diagnóstico): vetos ${v.pctAcierto} pct (n=${vetosN}) y ${uNetas >= 0 ? '+' : ''}${uNetas}u — mantener capa IA`,
+            reglaFija: `Supera umbral >=${CRITERIO_DECISION_IA.minAciertoVetoFuertePct} pct (n>=${CRITERIO_DECISION_IA.minVetosPorcentaje}) y balance positivo.`
         };
     }
+    const notaVetos = tieneMuestraVetos
+        ? `vetos ${v.pctAcierto ?? '-'} pct (n=${vetosN})`
+        : `vetos insuficientes (${vetosN}/${CRITERIO_DECISION_IA.minVetosPorcentaje} min para evaluar pct)`;
     return {
         estado: 'NEUTRAL_SEGUIMIENTO',
-        etiqueta: `NEUTRAL (${v.pctAcierto ?? '-'} pct vetos · ${uNetas >= 0 ? '+' : ''}${uNetas}u) — seguir acumulando hasta n>=${CRITERIO_DECISION_IA.minGlobalDecisivo}`,
-        reglaFija: `Zona intermedia (${CRITERIO_DECISION_IA.minAciertoVetoPct}-${CRITERIO_DECISION_IA.minAciertoVetoFuertePct} pct).`
+        soloDiagnostico: true,
+        etiqueta: `NEUTRAL (diagnóstico): ${notaVetos} · ${uNetas >= 0 ? '+' : ''}${uNetas}u — seguir acumulando`,
+        reglaFija: `Sin señal concluyente aún (mínimo ${CRITERIO_DECISION_IA.minVetosPorcentaje} vetos para juzgar porcentaje).`
     };
 }
 
@@ -353,19 +363,21 @@ function cerrarDecisionesPartido({
                 statsL, statsV, rojasL, rojasV
             });
 
-            const cierreOrig = typeof PREV_AP.resolverCuotaCierreParaClave === 'function'
+            // CLV solo tiene sentido contra el cierre pre-partido en decisiones PREVIA (en VIVO refleja el minuto/marcador)
+            const esPreviaClv = r.fase === 'PREVIA';
+            const cierreOrig = (esPreviaClv && typeof PREV_AP.resolverCuotaCierreParaClave === 'function')
                 ? PREV_AP.resolverCuotaCierreParaClave(r.clave_original, cuotasCierre)
                 : null;
             const cOrig = Number(r.cuota_original);
-            const clvOrigPct = (cOrig > 1.01 && Number(cierreOrig) > 1.01)
+            const clvOrigPct = (esPreviaClv && cOrig > 1.01 && Number(cierreOrig) > 1.01)
                 ? +(((cOrig / Number(cierreOrig)) - 1) * 100).toFixed(2)
                 : null;
 
-            const cierreEleg = (r.clave_elegida && typeof PREV_AP.resolverCuotaCierreParaClave === 'function')
+            const cierreEleg = (esPreviaClv && r.clave_elegida && typeof PREV_AP.resolverCuotaCierreParaClave === 'function')
                 ? PREV_AP.resolverCuotaCierreParaClave(r.clave_elegida, cuotasCierre)
                 : null;
             const cEleg = Number(r.cuota_elegida);
-            const clvElegPct = (cEleg > 1.01 && Number(cierreEleg) > 1.01)
+            const clvElegPct = (esPreviaClv && cEleg > 1.01 && Number(cierreEleg) > 1.01)
                 ? +(((cEleg / Number(cierreEleg)) - 1) * 100).toFixed(2)
                 : null;
 
@@ -395,6 +407,7 @@ function resumirGrupoDecisiones(rows = []) {
         cambios: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, unidadesDelta: 0, nConCuota: 0, clvSum: 0, clvN: 0, clvAvg: null },
         aprobadas: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, roiUnidades: 0, nConCuota: 0, clvSum: 0, clvN: 0, clvAvg: null }
     };
+    const esNum = (v) => v !== null && v !== undefined && Number.isFinite(Number(v));
     for (const r of rows) {
         if (r.tipo === 'VETO') {
             out.vetos.total++;
@@ -403,11 +416,11 @@ function resumirGrupoDecisiones(rows = []) {
                 if (r.veto_acertado === 1) out.vetos.acertados++;
                 else out.vetos.fallados++;
             }
-            if (Number.isFinite(Number(r.roi_original))) {
+            if (esNum(r.roi_original)) {
                 out.vetos.nConCuota++;
                 out.vetos.unidadesSalvadas += -Number(r.roi_original);
             }
-            if (Number.isFinite(Number(r.clv_original_pct))) {
+            if (esNum(r.clv_original_pct)) {
                 out.vetos.clvN++;
                 out.vetos.clvSum += Number(r.clv_original_pct);
             }
@@ -418,11 +431,11 @@ function resumirGrupoDecisiones(rows = []) {
                 if (r.veto_acertado === 1) out.cambios.acertados++;
                 else out.cambios.fallados++;
             }
-            if (Number.isFinite(Number(r.roi_elegida)) && Number.isFinite(Number(r.roi_original))) {
+            if (esNum(r.roi_elegida) && esNum(r.roi_original)) {
                 out.cambios.nConCuota++;
                 out.cambios.unidadesDelta += (Number(r.roi_elegida) - Number(r.roi_original));
             }
-            if (Number.isFinite(Number(r.clv_elegida_pct))) {
+            if (esNum(r.clv_elegida_pct)) {
                 out.cambios.clvN++;
                 out.cambios.clvSum += Number(r.clv_elegida_pct);
             }
@@ -433,11 +446,11 @@ function resumirGrupoDecisiones(rows = []) {
                 if (r.veto_acertado === 1) out.aprobadas.acertados++;
                 else out.aprobadas.fallados++;
             }
-            if (Number.isFinite(Number(r.roi_elegida))) {
+            if (esNum(r.roi_elegida)) {
                 out.aprobadas.nConCuota++;
                 out.aprobadas.roiUnidades += Number(r.roi_elegida);
             }
-            if (Number.isFinite(Number(r.clv_elegida_pct))) {
+            if (esNum(r.clv_elegida_pct)) {
                 out.aprobadas.clvN++;
                 out.aprobadas.clvSum += Number(r.clv_elegida_pct);
             }
