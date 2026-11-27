@@ -1386,12 +1386,30 @@ function formatearTarjetaAlertaOro(op) {
  * ni "Sin señal"). En cada nueva llamada a `/radar`, omite los partidos ya entregados
  * al usuario y busca otros partidos nuevos en juego.
  */
-async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
+async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
     const tanda = Math.max(1, Number(opts.tanda) || 3);
     const omitirYaMostrados = opts.omitirYaMostrados !== false;
-    const vivos = Array.isArray(opts.vivosOverride)
-        ? opts.vivosOverride
-        : await obtenerPartidosGlobal({ soloEnVivo: true });
+    let vivos = [];
+    let errorApiRadar = null;
+    if (Array.isArray(opts.vivosOverride)) {
+        vivos = opts.vivosOverride;
+    } else {
+        try {
+            vivos = await obtenerPartidosGlobal({ soloEnVivo: true });
+        } catch (e) {
+            errorApiRadar = e?.message || 'Error consultando ESPN en vivo';
+        }
+    }
+
+    if (errorApiRadar) {
+        return {
+            totalEnVivo: 0,
+            oportunidades: [],
+            omitidosCount: 0,
+            errorApi: errorApiRadar,
+            texto: `⚠️ <b>RADAR EN VIVO · FALLO TEMPORAL DE API</b>\nNo se pudo leer el marcador global de ESPN (${errorApiRadar}).\nReintenta en unos segundos; no invento partidos ni pronósticos sin datos verificados.`
+        };
+    }
 
     if (!vivos.length) {
         return {
@@ -1441,13 +1459,20 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
         ? opts.analizarOverride
         : (p => analizarPartidoEnVivo(p, { guardarSnapshot: false, origen: 'RADAR', registrarOficial: false }).catch(() => null));
 
-    // Escaneo por lotes paralelos de 8 para cubrir todo el tablero sin saturar ESPN
+    // Escaneo por lotes paralelos de 8 para cubrir todo el tablero sin saturar ESPN; con 1 reintento si alguno falla
     const resultados = [];
+    const fallidos = [];
     const batchSize = 8;
     for (let i = 0; i < ordenados.length; i += batchSize) {
         const lote = ordenados.slice(i, i + batchSize);
-        const resLote = (await Promise.all(lote.map(p => Promise.resolve(analizarFn(p)).catch(() => null)))).filter(Boolean);
-        resultados.push(...resLote);
+        const resLote = await Promise.all(lote.map(async (p) => {
+            const r1 = await Promise.resolve(analizarFn(p)).catch(() => null);
+            if (r1) return r1;
+            const r2 = await Promise.resolve(analizarFn(p)).catch(() => null);
+            if (!r2) fallidos.push(p);
+            return r2;
+        }));
+        resultados.push(...resLote.filter(Boolean));
     }
 
     const scoreOrden = r => {
@@ -1477,11 +1502,13 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
         const bloqueRev = revisados.length
             ? `\n\n<b>En juego revisados:</b>\n${revisados.join('\n')}`
             : '';
+        const notaFallos = fallidos.length > 0 ? `\n\n⚠️ <i>${fallidos.length} partido(s) en vivo sin telemetría estable en este instante (reintentados sin éxito).</i>` : '';
         return {
             totalEnVivo: vivos.length,
             oportunidades: [],
             omitidosCount,
-            texto: `<b>RADAR EN VIVO (${vivos.length} en juego${omitTxt})</b>\nNo hay partidos nuevos con pronóstico claro en este momento.${bloqueRev}\n\n<i>Cuando otro partido cumpla el criterio aparecerá aquí o en la próxima tanda.</i>`
+            fallidosCount: fallidos.length,
+            texto: `<b>RADAR EN VIVO (${vivos.length} en juego${omitTxt})</b>\nNo hay partidos nuevos con pronóstico claro en este momento.${bloqueRev}${notaFallos}\n\n<i>Cuando otro partido cumpla el criterio aparecerá aquí o en la próxima tanda.</i>`
         };
     }
 

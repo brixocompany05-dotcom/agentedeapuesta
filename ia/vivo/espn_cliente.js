@@ -163,8 +163,18 @@ function mapearEventoScoreboard(ev) {
  * Por defecto devuelve solo los EN VIVO si `soloEnVivo=true`.
  */
 async function obtenerPartidosGlobal({ soloEnVivo = false, incluirProximas24h = false } = {}) {
-    const res = await fetchConTimeout(ESPN_ALL_SCOREBOARD, {}, 12000);
-    if (!res.ok) throw new Error(`ESPN scoreboard respondió HTTP ${res.status}`);
+    let res = null;
+    let errUlt = null;
+    for (let intento = 0; intento < 2; intento++) {
+        try {
+            res = await fetchConTimeout(ESPN_ALL_SCOREBOARD, {}, 12000);
+            if (res && res.ok) break;
+            errUlt = new Error(`ESPN scoreboard respondió HTTP ${res?.status || 'sin respuesta'}`);
+        } catch (e) {
+            errUlt = e;
+        }
+    }
+    if (!res || !res.ok) throw (errUlt || new Error('ESPN scoreboard no disponible'));
     const data = await res.json();
     const lista = [];
     const vistos = new Set();
@@ -1365,14 +1375,32 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         }
     }
 
-    // 3) Si ESPN sigue sin telemetría en vivo, rescatar tiros/posesión/córners/ataques desde 5DollarFootballAPI
-    if (esEnVivo && !telemetriaDisponible && opts?.usarFiveDollar !== false && !opts?.soloFiveDollarCache) {
+    // 3) Rescate y complemento desde 5DollarFootballAPI cuando falta telemetría, faltan SOT con goles, o faltan dangerousAttacks
+    const sotTotalEspn = (statsL.shotsOnTarget || 0) + (statsV.shotsOnTarget || 0);
+    const faltaSotConGoles = (golesLocal + golesVisita) >= 1 && sotTotalEspn === 0;
+    const faltaPeligroDA = !contextoVivo?.tieneComentario && !((statsL.dangerousAttacks || 0) + (statsV.dangerousAttacks || 0));
+    if (esEnVivo && (!telemetriaDisponible || faltaSotConGoles || faltaPeligroDA) && opts?.usarFiveDollar !== false && !opts?.soloFiveDollarCache) {
         try {
             const s5 = await FIVE_DOLLAR.obtenerStatsMatch(nombreLocal, nombreVisita, { esEnVivo: true });
             if (s5?.telemetriaDisponible) {
-                Object.assign(statsL, s5.statsL);
-                Object.assign(statsV, s5.statsV);
-                telemetriaDisponible = true;
+                if (!telemetriaDisponible) {
+                    Object.assign(statsL, s5.statsL);
+                    Object.assign(statsV, s5.statsV);
+                    telemetriaDisponible = true;
+                } else {
+                    if (sotTotalEspn === 0 && (s5.statsL.shotsOnTarget + s5.statsV.shotsOnTarget) > 0) {
+                        statsL.shotsOnTarget = Math.max(statsL.shotsOnTarget || 0, s5.statsL.shotsOnTarget || 0);
+                        statsV.shotsOnTarget = Math.max(statsV.shotsOnTarget || 0, s5.statsV.shotsOnTarget || 0);
+                    }
+                    if (!(statsL.wonCorners + statsV.wonCorners) && (s5.statsL.wonCorners + s5.statsV.wonCorners) > 0) {
+                        statsL.wonCorners = s5.statsL.wonCorners;
+                        statsV.wonCorners = s5.statsV.wonCorners;
+                    }
+                    statsL.attacks = s5.statsL.attacks || 0;
+                    statsV.attacks = s5.statsV.attacks || 0;
+                    statsL.dangerousAttacks = s5.statsL.dangerousAttacks || 0;
+                    statsV.dangerousAttacks = s5.statsV.dangerousAttacks || 0;
+                }
             }
         } catch (_) {}
     }

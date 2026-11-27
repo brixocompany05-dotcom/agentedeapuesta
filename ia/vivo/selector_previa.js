@@ -1011,7 +1011,27 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
 }
 
 async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
-    const todos = await obtenerPartidosGlobal({ soloEnVivo: false, incluirProximas24h: true }).catch(() => []);
+    let todos = [];
+    let errorApiHoy = null;
+    if (Array.isArray(opts.todosOverride)) {
+        todos = opts.todosOverride;
+    } else {
+        try {
+            todos = await obtenerPartidosGlobal({ soloEnVivo: false, incluirProximas24h: true });
+        } catch (e) {
+            errorApiHoy = e?.message || 'Error consultando ESPN';
+        }
+    }
+    if (errorApiHoy) {
+        return {
+            totalProgramados: 0,
+            oportunidades: [],
+            tickets: [],
+            todos: [],
+            errorApi: errorApiHoy,
+            texto: `⚠️ <b>TICKETS DE HOY · FALLO TEMPORAL DE API</b>\nNo se pudo consultar la programación de ESPN (${errorApiHoy}).\nReintenta en unos segundos; nunca invento cuotas ni partidos.`
+        };
+    }
     let ligasBloqueadas = opts?.ligasBloqueadasOverride instanceof Set ? opts.ligasBloqueadasOverride : new Set();
     if (!opts?.ligasBloqueadasOverride && !process.env.NODE_TEST_CONTEXT) {
         try {
@@ -1044,14 +1064,21 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
         await FIVE_DOLLAR.obtenerFixturesHoy({ soloEnVivo: false }).catch(() => []);
     }
 
-    const poolSize = Math.min(programados.length, Math.max(maxAnalizar * 4, 32));
+    const poolSize = Math.min(programados.length, Math.max(maxAnalizar * 6, 48));
     const objetivos = programados.slice(0, poolSize);
     const analizadosPool = [];
+    let fallosPreviaApi = 0;
     const batchSize = 8;
     for (let i = 0; i < objetivos.length; i += batchSize) {
         const lote = objetivos.slice(i, i + batchSize);
-        const resLote = (await Promise.all(lote.map(p => analizarPartidoPrevia(p, { silencioso: true, usarTheOdds: true, usarFiveDollar: false, modoTicket: true }).catch(() => null)))).filter(Boolean);
-        analizadosPool.push(...resLote);
+        const resLote = await Promise.all(lote.map(async (p) => {
+            const r1 = await analizarPartidoPrevia(p, { silencioso: true, usarTheOdds: true, usarFiveDollar: false, modoTicket: true }).catch(() => null);
+            if (r1) return r1;
+            const r2 = await analizarPartidoPrevia(p, { silencioso: true, usarTheOdds: false, usarFiveDollar: false, modoTicket: true }).catch(() => null);
+            if (!r2) fallosPreviaApi++;
+            return r2;
+        }));
+        analizadosPool.push(...resLote.filter(Boolean));
     }
 
     const baseOrden = analizadosPool
@@ -1131,12 +1158,16 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
         }
     }
 
-    const texto = formatearTicketsPrevia(tickets, programados.length, analizadosPool.length);
+    const notaFallosPrevia = fallosPreviaApi > 0
+        ? `\n\n⚠️ <i>${fallosPreviaApi} partido(s) programado(s) fallaron en ESPN tras reintento y no se evaluaron.</i>`
+        : '';
+    const texto = formatearTicketsPrevia(tickets, programados.length, analizadosPool.length) + notaFallosPrevia;
 
     return {
         totalProgramados: programados.length,
         oportunidades,
         tickets,
+        fallidosCount: fallosPreviaApi,
         todos,
         texto
     };

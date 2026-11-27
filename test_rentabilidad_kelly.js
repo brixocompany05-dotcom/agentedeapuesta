@@ -285,3 +285,30 @@ test('5. 5DollarFootballAPI fixes reales: possession 0-0 -> 50-50, lineaTotales 
     assert.match(selHtUnder.jugada.clave, /^UNDER_2\.(25|5)$/);
     assert.ok(selHtUnder.jugada.ev >= 0.04);
 });
+
+test('6. Resiliencia anti-omisión en /radar: reintenta fallos de API y reporta transparentemente los que no respondieron', async () => {
+    let intentosP1 = 0;
+    const resRadar = await VIVO.escanearRadarEnVivo(10, {
+        omitirYaMostrados: false,
+        vivosOverride: [
+            { id: 'OK_RETRY', ligaId: 'esp.1', ligaNombre: 'LaLiga', estado: "40'", local: { nombre: 'A', goles: 0 }, visitante: { nombre: 'B', goles: 0 } },
+            { id: 'FAIL_BOTH', ligaId: 'ita.1', ligaNombre: 'Serie A', estado: "55'", local: { nombre: 'C', goles: 1 }, visitante: { nombre: 'D', goles: 1 } }
+        ],
+        analizarOverride: async (p) => {
+            if (p.id === 'OK_RETRY') {
+                intentosP1++;
+                if (intentosP1 === 1) throw new Error('timeout transitorio');
+                return {
+                    info: { ...p, partidoId: p.id, minuto: 40 },
+                    estado: { minuto: 40 },
+                    seleccion: { operar: false, decision: 'PARTIDO CERRADO', motivos: ['Sin ventaja clara todavía'] }
+                };
+            }
+            throw new Error('HTTP 502');
+        }
+    });
+    assert.equal(intentosP1, 2, 'Debe reintentar 1 vez si un partido falla por timeout');
+    assert.equal(resRadar.fallidosCount, 1, 'Debe contabilizar 1 partido fallido tras agotar reintento');
+    assert.match(resRadar.texto, /A 0-0 B/);
+    assert.match(resRadar.texto, /1 partido\(s\) en vivo sin telemetría estable/);
+});

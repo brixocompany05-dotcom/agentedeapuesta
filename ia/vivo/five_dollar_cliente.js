@@ -104,23 +104,30 @@ async function fetchFiveDollar(endpoint, { apiKeyOverride = null, fetchOverride 
     if (process.env.NODE_TEST_CONTEXT && !fetchOverride && !apiKeyOverride) return null;
     if (!puedeConsumirCuota()) return null;
 
-    registrarLlamada();
     const doFetch = fetchOverride || fetch;
-    try {
-        const res = await doFetch(`${BASE_URL}${endpoint}`, {
-            headers: {
-                Authorization: `Bearer ${key}`,
-                Accept: 'application/json'
-            },
-            signal: AbortSignal.timeout(8000)
-        });
-        if (!res || !res.ok) return null;
-        const json = await res.json().catch(() => null);
-        if (!json || json.success !== 1) return null;
-        return rawResponse ? json : json.data;
-    } catch (_) {
-        return null;
+    for (let intento = 0; intento < 2; intento++) {
+        if (intento > 0 && !puedeConsumirCuota()) return null;
+        registrarLlamada();
+        try {
+            const res = await doFetch(`${BASE_URL}${endpoint}`, {
+                headers: {
+                    Authorization: `Bearer ${key}`,
+                    Accept: 'application/json'
+                },
+                signal: AbortSignal.timeout(8000)
+            });
+            if (res && res.ok) {
+                const json = await res.json().catch(() => null);
+                if (json && json.success === 1) return rawResponse ? json : json.data;
+                return null;
+            }
+            // No reintentar si es error de autenticación o límite de cuota
+            if (res && [400, 401, 403, 404, 429].includes(res.status)) return null;
+        } catch (_) {
+            // reintento único ante caída transitoria
+        }
     }
+    return null;
 }
 
 async function obtenerFixturesHoy({ soloCache = false, soloEnVivo = false, opts = {} } = {}) {
