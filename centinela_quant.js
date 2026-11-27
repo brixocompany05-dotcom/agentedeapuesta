@@ -423,10 +423,25 @@ async function configurarComandosBot() {
     }
 }
 
+let recoleccionEnCurso = false;
+
+function autorizarColecta(req) {
+    const esperado = String(process.env.COLECTA_TOKEN || '').trim();
+    if (!esperado) return { ok: false, status: 503, motivo: 'COLECTA_TOKEN no configurado en el servidor' };
+    const directo = String(req.headers['x-collect-token'] || '').trim();
+    const auth = String(req.headers['authorization'] || '');
+    const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+    const recibido = directo || bearer;
+    if (!recibido || recibido !== esperado) return { ok: false, status: 403, motivo: 'token de recolección inválido' };
+    return { ok: true };
+}
+
 function iniciarServidorHTTP() {
     const PORT = process.env.PORT || 3000;
     const server = http.createServer((req, res) => {
-        if (req.method === 'POST' && req.url === '/telegram-webhook') {
+        const url = new URL(req.url || '/', 'http://localhost');
+        const path = url.pathname;
+        if (req.method === 'POST' && path === '/telegram-webhook') {
             const conf = obtenerConfigTelegram();
             const esperado = conf.botToken ? obtenerSecretoWebhook(conf.botToken) : null;
             const recibido = req.headers['x-telegram-bot-api-secret-token'];
@@ -451,13 +466,24 @@ function iniciarServidorHTTP() {
             });
             return;
         }
-        if (req.url === '/health' || req.url === '/ping') {
+        if (path === '/health' || path === '/ping') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'OK', hora: new Date().toISOString() }));
         }
-        if (req.url === '/collect' || req.url === '/collect-ml') {
-            require('./ia/recolector_ml')
-                .ejecutarCicloRecoleccion({ maxEnVivo: 10, cerrarPendientesFn: cerrarPartidosPendientesRapido })
+        if (path === '/collect' || path === '/collect-ml') {
+            const auth = autorizarColecta(req);
+            if (!auth.ok) {
+                res.writeHead(auth.status, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ ok: false, error: auth.motivo }));
+            }
+            if (recoleccionEnCurso) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ ok: false, error: 'recolección ya en curso' }));
+            }
+            recoleccionEnCurso = true;
+            Promise.resolve()
+                .then(() => require('./ia/recolector_ml')
+                    .ejecutarCicloRecoleccion({ maxEnVivo: 10, cerrarPendientesFn: cerrarPartidosPendientesRapido }))
                 .then(out => {
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify(out));
@@ -465,10 +491,11 @@ function iniciarServidorHTTP() {
                 .catch(err => {
                     res.writeHead(500, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ ok: false, error: err?.message || 'error' }));
-                });
+                })
+                .finally(() => { recoleccionEnCurso = false; });
             return;
         }
-        if (req.url === '/status') {
+        if (path === '/status') {
             const mc = MEMORIA_CASOS.resumenObservaciones();
             let calVivo = null;
             let iaAud = null;
@@ -480,6 +507,7 @@ function iniciarServidorHTTP() {
                 hora: new Date().toISOString(),
                 commit: process.env.RENDER_GIT_COMMIT ? String(process.env.RENDER_GIT_COMMIT).slice(0, 7) : null,
                 versionMotor: 'v2_puro',
+                gateAprobado: (() => { try { return require('./ia/parametros').estado().aprobado; } catch (_) { return null; } })(),
                 observaciones: mc.totalObservaciones,
                 partidosUnicos: mc.partidosUnicos,
                 partidosCerrados: mc.partidosCerrados,
@@ -742,6 +770,7 @@ module.exports = {
     iniciarCentinela,
     cerrarPartidosPendientesRapido,
     responderEnVivo,
+    autorizarColecta,
     COMANDOS_DE_ESTADO
 };
 

@@ -367,6 +367,94 @@ function parsearJsonDecisiones(raw) {
     return null;
 }
 
+// ---------------------------------------------------------------------------
+// INVARIANTES DE LA CAPA IA
+// La IA puede vetar o proponer un cambio, pero NUNCA puede convertir una jugada
+// en algo que el modelo no aprobaría: cuota real, EV calculado y sin bloqueo.
+// ---------------------------------------------------------------------------
+const CUOTA_MIN_IA = 1.45;
+const EV_MIN_IA_PREVIA = 0.02;
+const EV_MIN_IA_VIVO = 0.01;
+const IA_HARD_TIMEOUT_MS_DEF = 240000;
+
+function numFinitoIA(v) {
+    return (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+}
+
+function normalizarCandidatoIA(c) {
+    if (!c || !c.clave) return null;
+    const cuotaMercado = numFinitoIA(c.cuotaMercado) ?? numFinitoIA(c.cuota);
+    const ev = numFinitoIA(c.ev);
+    const prob = numFinitoIA(c.prob ?? c.probBruta ?? c.probModelo ?? c.score);
+    const clave = String(c.clave).toUpperCase();
+    const mercado = c.mercado || c.jugadaLimpia || clave;
+    return {
+        ...c,
+        clave,
+        cuotaMercado,
+        cuota: numFinitoIA(c.cuota) ?? cuotaMercado,
+        ev,
+        prob,
+        mercado,
+        jugadaLimpia: c.jugadaLimpia || c.mercado || clave,
+        tipo: c.tipo || 'IA',
+        bloqueo: c.bloqueo || null
+    };
+}
+
+function validarCandidatoIA(c, { esEnVivo = false } = {}) {
+    const cand = normalizarCandidatoIA(c);
+    if (!cand) return { ok: false, motivo: 'candidato inexistente o sin clave' };
+    if (cand.bloqueo) return { ok: false, motivo: `candidato bloqueado por el modelo (${cand.bloqueo})` };
+    if (!(cand.cuotaMercado >= CUOTA_MIN_IA)) {
+        return { ok: false, motivo: `cuota real ${cand.cuotaMercado ?? 'n/d'} < ${CUOTA_MIN_IA}` };
+    }
+    if (cand.ev === null) return { ok: false, motivo: 'EV no calculado' };
+    const evMin = esEnVivo ? EV_MIN_IA_VIVO : EV_MIN_IA_PREVIA;
+    if (cand.ev < evMin) {
+        return { ok: false, motivo: `EV ${(cand.ev * 100).toFixed(1)} pct < ${(evMin * 100).toFixed(1)} pct` };
+    }
+    if (!(cand.prob > 0 && cand.prob < 1)) return { ok: false, motivo: 'probabilidad inválida' };
+    return { ok: true, candidato: cand };
+}
+
+/**
+ * Normaliza y valida una decisión cruda de MiMo. Si `operar` no es booleano,
+ * la decisión se descarta: un JSON incompleto nunca debe aprobar una jugada.
+ */
+function normalizarDecisionIA(item) {
+    if (!item || typeof item !== 'object') return null;
+    if (item.id === undefined || item.id === null || item.id === '') return null;
+    if (typeof item.operar !== 'boolean') return null;
+    const claveRaw = item.claveElegida === null || item.claveElegida === undefined
+        ? null
+        : String(item.claveElegida).trim();
+    return {
+        id: String(item.id),
+        operar: item.operar,
+        claveElegida: claveRaw ? claveRaw.toUpperCase() : null,
+        razon: sanitizarRazonIA(item.razon),
+        lectura: sanitizarRazonIA(item.lectura),
+        riesgos: sanitizarRazonIA(item.riesgos),
+        confianza: ['ALTA', 'MEDIA', 'BAJA'].includes(String(item.confianza || '').toUpperCase())
+            ? String(item.confianza).toUpperCase()
+            : null
+    };
+}
+
+/** Timeout duro de seguridad, adicional al timeout interno del cliente LLM. */
+function conTimeoutDuro(promesa, ms) {
+    const n = Number(ms);
+    if (!(n > 0)) return Promise.resolve(promesa);
+    let timer = null;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timeout duro IA de ${Math.round(n)} ms`)), n);
+    });
+    return Promise.race([Promise.resolve(promesa), timeout]).finally(() => {
+        if (timer) clearTimeout(timer);
+    });
+}
+
 async function diagnosticarDisponibilidadIA(opts = {}) {
     if (typeof opts.responderOverride === 'function') return { disponible: true, reportarFallo: false, motivo: null };
     const forzarCheck = Boolean(opts.forzarDisponibilidadEnTest || opts.configOverride || opts.circuitoOverride);
@@ -461,8 +549,12 @@ async function consultarVeredictoBatchIA(analisisLista, {
     const prompt = `Analiza en tiempo real TODOS estos partidos y devuelve solo el JSON de decisiones:\n${JSON.stringify(payloadDatos)}`;
     const llamarFn = typeof responderOverride === 'function' ? responderOverride : LLM.responder;
 
-    // null/0 = SIN LÍMITE: se espera a MiMo (con thinking) todo lo que necesite.
+    // null/0 = sin timeout interno; igual aplicamos un timeout duro de seguridad
+    // para que un proveedor colgado no bloquee el handler de Telegram indefinidamente.
     const toMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : null;
+    const hardMs = toMs || (Number(process.env.IA_HARD_TIMEOUT_MS) > 0
+        ? Number(process.env.IA_HARD_TIMEOUT_MS)
+        : IA_HARD_TIMEOUT_MS_DEF);
     // Fase 4: 16384 tokens por defecto en batch (el modelo lo admite); si da HTTP 400 se cae a 8192.
     let tok = Number(maxTokens) > 0 ? Number(maxTokens) : 16384;
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -473,7 +565,7 @@ async function consultarVeredictoBatchIA(analisisLista, {
     const MAX_INTENTOS = 6; // 429/red: hasta 5 reintentos con espera; errores de auth no reintentan.
     for (let intento = 1; intento <= MAX_INTENTOS; intento++) {
         try {
-            const resp = await llamarFn(prompt, {
+            const resp = await conTimeoutDuro(llamarFn(prompt, {
                 forzarTema: true,
                 soloContextoDado: true,
                 sinThinking: Boolean(sinThinking),
@@ -483,7 +575,7 @@ async function consultarVeredictoBatchIA(analisisLista, {
                 sinTimeout: !toMs,
                 maxReintentos: 0, // los reintentos de 429/red los gestiona este bucle (con la espera debida)
                 systemPrompt
-            });
+            }), hardMs);
             if (!resp || !resp.ok || !resp.texto) {
                 ultimoMotivo = resp?.motivo || 'sin respuesta IA';
                 // HTTP 400 por maxTokens demasiado alto: bajar a 8192 y reintentar una vez.
@@ -515,23 +607,17 @@ async function consultarVeredictoBatchIA(analisisLista, {
             const arr = parsearJsonDecisiones(resp.texto);
             if (arr && arr.length) {
                 const mapa = new Map();
+                let invalidas = 0;
                 for (const item of arr) {
-                    if (!item?.id) continue;
-                    mapa.set(String(item.id), {
-                        id: String(item.id),
-                        operar: item.operar !== false,
-                        claveElegida: item.claveElegida ? String(item.claveElegida).toUpperCase() : null,
-                        razon: sanitizarRazonIA(item.razon),
-                        lectura: sanitizarRazonIA(item.lectura),
-                        riesgos: sanitizarRazonIA(item.riesgos),
-                        confianza: ['ALTA', 'MEDIA', 'BAJA'].includes(String(item.confianza || '').toUpperCase())
-                            ? String(item.confianza).toUpperCase()
-                            : null
-                    });
+                    const norm = normalizarDecisionIA(item);
+                    if (!norm) { invalidas++; continue; }
+                    mapa.set(norm.id, norm);
                 }
                 if (mapa.size > 0) return { usado: true, iaIntentada: true, decisiones: mapa, thinkingActivo: !sinThinking };
+                if (invalidas > 0) ultimoMotivo = 'JSON IA inválido (decisiones sin operar booleano o sin id)';
+            } else {
+                ultimoMotivo = 'JSON IA inválido';
             }
-            ultimoMotivo = 'JSON IA inválido';
             if (intento < 2) { if (!process.env.NODE_TEST_CONTEXT) await sleep(600); continue; }
             break;
         } catch (e) {
@@ -552,101 +638,123 @@ async function consultarVeredictoBatchIA(analisisLista, {
 }
 
 /**
- * Aplica el veredicto de Xiaomi MiMo sobre el objeto `analisis.seleccion` manteniendo invariantes duros.
- * Si el modelo matemático DESCARTÓ el partido pero MiMo pide operar, se acepta como RESCATE_IA
- * solo si la clave tiene cuota real >= 1.45 y EV del modelo >= 0 (nunca se inventa probabilidad).
+ * Aplica el veredicto de Xiaomi MiMo sobre `analisis.seleccion` con invariantes duros.
+ * La IA puede vetar o proponer un cambio, pero nunca puede:
+ *  - elegir un candidato bloqueado por el modelo,
+ *  - usar un precio que no sea una cuota real >= 1.45,
+ *  - usar una jugada sin EV calculado o con EV por debajo del mínimo,
+ *  - inventar probabilidad.
+ * Si algo no cumple, se mantiene la decisión del modelo y se deja constancia.
  */
 function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
     if (!analisis?.seleccion || !dec) return false;
+    const decNorm = normalizarDecisionIA(dec);
+    if (!decNorm) return false; // JSON incompleto: no aprueba ni veta nada.
+
     const sel = analisis.seleccion;
     const modeloDescarto = sel.operar === false || !sel.jugada;
 
     const pool = [];
-    const agregarPool = (j) => { if (j?.clave && !pool.some(x => String(x.clave).toUpperCase() === String(j.clave).toUpperCase())) pool.push(j); };
+    const scoreCand = x => (x.cuotaMercado != null ? 4 : 0) + (x.ev != null ? 2 : 0)
+        + (!x.bloqueo ? 1 : 0) + (x.mercado ? 1 : 0);
+    const agregarPool = (j) => {
+        const n = normalizarCandidatoIA(j);
+        if (!n) return;
+        const idx = pool.findIndex(x => x.clave === n.clave);
+        if (idx === -1) { pool.push(n); return; }
+        if (scoreCand(n) > scoreCand(pool[idx])) pool[idx] = n;
+    };
     if (sel.jugada) agregarPool(sel.jugada);
     if (Array.isArray(sel.candidatosTop)) for (const c of sel.candidatosTop) agregarPool(c);
     if (sel.alternativa) agregarPool(sel.alternativa);
     // Para rescate necesitamos también los candidatos que el modelo descartó (candidatosTodos).
     if (Array.isArray(sel.candidatosTodos)) for (const c of sel.candidatosTodos) agregarPool(c);
 
-    // Guardar siempre lectura/riesgos/confianza de MiMo en la selección (Fase 4).
     const guardarLectura = () => {
         sel.iaAplicada = true;
-        if (dec.lectura) sel.lecturaIA = dec.lectura;
-        if (dec.riesgos) sel.riesgosIA = dec.riesgos;
-        if (dec.confianza) sel.confianzaIA = dec.confianza;
-        if (dec.razon) sel.razonIA = dec.razon;
+        if (decNorm.lectura) sel.lecturaIA = decNorm.lectura;
+        if (decNorm.riesgos) sel.riesgosIA = decNorm.riesgos;
+        if (decNorm.confianza) sel.confianzaIA = decNorm.confianza;
+        if (decNorm.razon) sel.razonIA = decNorm.razon;
     };
+    const limpiarLectura = () => {
+        sel.lecturaIA = null;
+        sel.riesgosIA = null;
+        sel.confianzaIA = null;
+    };
+    const agregarMotivo = (txt) => { sel.motivos = [txt, ...(sel.motivos || [])]; };
 
-    if (dec.operar === false) {
+    if (decNorm.operar === false) {
         sel.operar = false;
         sel.decision = esEnVivo ? 'VETADO POR IA EN TIEMPO REAL' : 'PREVIA DESCARTADA POR IA';
         sel.jugada = null;
         sel.alternativa = null;
         sel.iaAplicada = true;
         guardarLectura();
-        if (dec.razon) {
-            sel.motivos = [`IA en tiempo real: ${dec.razon}`, ...(sel.motivos || [])];
-        }
+        if (decNorm.razon) agregarMotivo(`IA en tiempo real: ${decNorm.razon}`);
         return true;
     }
 
-    // MiMo pide operar. Si el modelo había descartado -> RESCATE_IA (con invariantes duras).
+    const elegida = decNorm.claveElegida
+        ? pool.find(c => c.clave === decNorm.claveElegida)
+        : null;
+
+    // MiMo pide operar. Si el modelo había descartado -> RESCATE_IA.
     if (modeloDescarto) {
-        const elegida = dec.claveElegida
-            ? pool.find(c => String(c.clave || '').toUpperCase() === dec.claveElegida)
-            : null;
-        const cuotaOk = elegida && Number.isFinite(Number(elegida.cuotaMercado)) && Number(elegida.cuotaMercado) >= 1.45;
-        const evCrudo = elegida ? elegida.ev : undefined;
-        const evOk = evCrudo !== null && evCrudo !== undefined && evCrudo !== '' && Number.isFinite(Number(evCrudo))
-            && Number(evCrudo) >= 0;
-        if (!cuotaOk || !evOk) {
-            // No cumple invariantes: se mantiene el descarte del modelo, con aviso.
+        const val = validarCandidatoIA(elegida, { esEnVivo });
+        if (!val.ok) {
             sel.operar = false;
             sel.decision = esEnVivo ? 'MANTENIDO FUERA POR MODELO (RESCATE IA RECHAZADO)' : 'PREVIA MANTENIDA FUERA (RESCATE IA RECHAZADO)';
             sel.jugada = null;
             sel.alternativa = null;
             sel.iaAplicada = true;
-            guardarLectura();
-            sel.motivos = [`MiMo propuso ${dec.claveElegida || '(sin clave)'} pero no cumple cuota real >= 1.45 o EV >= 0; se respeta el descarte del modelo.`, ...(sel.motivos || [])];
+            sel.iaRechazoCambio = `rescate rechazado: ${val.motivo}`;
+            limpiarLectura();
+            sel.razonIA = `MiMo propuso ${decNorm.claveElegida || '(sin clave)'} pero se rechazó: ${val.motivo}.`;
+            agregarMotivo(`MiMo propuso ${decNorm.claveElegida || '(sin clave)'} pero no cumple los invariantes (${val.motivo}); se respeta el descarte del modelo.`);
             return true;
         }
         // Rescate aceptado: la probabilidad es la del MODELO (no se inventa).
-        const probModelo = Number(elegida.prob ?? elegida.probBruta ?? elegida.score);
         const jugadaRescate = {
-            ...elegida,
-            probBruta: Number.isFinite(probModelo) ? probModelo : elegida.probBruta,
-            ev: Number(evCrudo)
+            ...val.candidato,
+            probBruta: val.candidato.prob,
+            ev: val.candidato.ev
         };
         sel.operar = true;
         sel.jugada = jugadaRescate;
         sel.origen = 'RESCATE_IA';
         sel.decision = esEnVivo ? 'RESCATE IA EN TIEMPO REAL' : 'RESCATE IA PREVIA';
-        if (Number.isFinite(Number(elegida.score))) sel.scoreInterno = +Number(elegida.score).toFixed(3);
+        if (Number.isFinite(Number(val.candidato.score))) sel.scoreInterno = +Number(val.candidato.score).toFixed(3);
         guardarLectura();
-        sel.motivos = [`🤖 Propuesta por MiMo (el modelo no la aprobaba): ${dec.razon || elegida.jugadaLimpia || elegida.clave}`, ...(sel.motivos || [])];
+        agregarMotivo(`🤖 Propuesta por MiMo (el modelo no la aprobaba): ${decNorm.razon || val.candidato.jugadaLimpia || val.candidato.clave}`);
         return true;
     }
 
-    // Caso normal: el modelo aprobó y MiMo puede cambiar a otra clave del pool (>= 1.45).
-    if (dec.claveElegida && sel.jugada && String(sel.jugada.clave || '').toUpperCase() !== dec.claveElegida) {
-        const elegida = pool.find(c => String(c.clave || '').toUpperCase() === dec.claveElegida);
-        if (elegida && (!Number.isFinite(Number(elegida.cuotaMercado)) || Number(elegida.cuotaMercado) >= 1.45)) {
-            const previaA = sel.jugada;
-            if (!sel.jugadaOriginal) sel.jugadaOriginal = { ...previaA };
-            sel.jugada = elegida;
-            if (!sel.alternativa || sel.alternativa.clave === elegida.clave) {
-                if (previaA.tipo !== elegida.tipo) sel.alternativa = previaA;
-            }
-            if (Number.isFinite(Number(elegida.score))) sel.scoreInterno = +Number(elegida.score).toFixed(3);
+    // Caso normal: el modelo aprobó. MiMo puede mantener o cambiar a otro candidato válido.
+    if (decNorm.claveElegida && sel.jugada && String(sel.jugada.clave || '').toUpperCase() !== decNorm.claveElegida) {
+        const val = validarCandidatoIA(elegida, { esEnVivo });
+        if (!val.ok) {
+            sel.iaAplicada = true;
+            sel.iaRechazoCambio = `cambio rechazado: ${val.motivo}`;
+            limpiarLectura();
+            sel.razonIA = `MiMo propuso ${decNorm.claveElegida} pero se mantiene la jugada del modelo: ${val.motivo}.`;
+            agregarMotivo(`MiMo propuso ${decNorm.claveElegida} pero no cumple los invariantes (${val.motivo}); se mantiene la jugada del modelo.`);
+            return true;
         }
+        const previaA = sel.jugada;
+        const previaNorm = normalizarCandidatoIA(previaA);
+        if (!sel.jugadaOriginal) sel.jugadaOriginal = { ...previaA };
+        sel.jugada = val.candidato;
+        if (sel.origen === 'RESCATE_IA') delete sel.origen;
+        if (!sel.alternativa || sel.alternativa.clave === val.candidato.clave) {
+            if (previaNorm && previaNorm.tipo !== val.candidato.tipo) sel.alternativa = previaNorm;
+        }
+        if (Number.isFinite(Number(val.candidato.score))) sel.scoreInterno = +Number(val.candidato.score).toFixed(3);
     }
 
     sel.iaAplicada = true;
     guardarLectura();
-    if (dec.razon) {
-        sel.motivos = [`IA en tiempo real: ${dec.razon}`, ...(sel.motivos || [])];
-    }
+    if (decNorm.razon) agregarMotivo(`IA en tiempo real: ${decNorm.razon}`);
     return true;
 }
 
@@ -926,6 +1034,10 @@ module.exports = {
     construirProbsModelo,
     limpiarVacios,
     parsearJsonDecisiones,
+    normalizarDecisionIA,
+    normalizarCandidatoIA,
+    validarCandidatoIA,
+    conTimeoutDuro,
     consultarVeredictoBatchIA,
     aplicarDecisionIA,
     auditarBatchPrevia,

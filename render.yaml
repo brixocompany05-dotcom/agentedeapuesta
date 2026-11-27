@@ -25,3 +25,5 @@ services:
         sync: false
       - key: FIVE_DOLLAR_API_KEY
         sync: false
+      - key: COLECTA_TOKEN
+        sync: false

@@ -11,8 +11,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Render /collect endpoint
+        env:
+          COLECTA_TOKEN: ${{ secrets.COLECTA_TOKEN }}
         run: |
+          if [ -z "$COLECTA_TOKEN" ]; then
+            echo "Falta el secret COLECTA_TOKEN; /collect está protegido."
+            exit 1
+          fi
           echo "Ejecutando recolección ML en Render..."
-          curl -fsS --max-time 45 "https://agente-deportivo-vivo.onrender.com/collect" || true
+          curl -fsS --max-time 45 -H "x-collect-token: $COLECTA_TOKEN" "https://agente-deportivo-vivo.onrender.com/collect"
           echo ""
           curl -fsS --max-time 15 "https://agente-deportivo-vivo.onrender.com/status" || true

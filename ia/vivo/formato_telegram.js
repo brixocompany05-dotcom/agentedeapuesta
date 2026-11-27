@@ -11,8 +11,21 @@ const U = require('../util');
 const ARMADOR = require('./armador_tickets');
 const BANCA = require('./banca_kelly');
 const IA_TR = require('./ia_tiempo_real');
+const MODO_OP = require('../modo_operacion');
 let CONOCIMIENTO = null;
 try { CONOCIMIENTO = require('../conocimiento_vivo'); } catch (e) { /* opcional */ }
+
+/** Aviso visible: el modelo en producción no pasó el gate de validación. */
+function avisoGateModelo() {
+    try {
+        const est = require('../parametros').estado();
+        return est?.aprobado
+            ? ''
+            : '⚠️ <i>Modelo no aprobado por el gate de validación (sin edge demostrado). Modo experimental.</i>\n\n';
+    } catch (_) {
+        return '';
+    }
+}
 
 const {
     norm,
@@ -80,23 +93,25 @@ function formatearAnalisisEnVivo(analisis) {
         ? `\n<b>Base:</b> ${motivoPrincipal}`
         : (riesgo?.resumen ? `\n<b>Base:</b> ${String(riesgo.resumen).replace(/1\.er/gi, '1er')}` : '');
 
+    const avisoGate = avisoGateModelo();
     if (!seleccion.operar) {
         const inc = seleccion.inclinacion;
         const bloqueInc = inc
             ? `\n<b>JUGADA:</b> ${inc.jugadaLimpia} | Riesgo: ALTO`
             : `\n<b>DECISIÓN:</b> ${seleccion.decision} | Riesgo: ALTO`;
-        return `${encabezado}${lineaTendencia}${bloqueInc}${lineaPorQue}${lineaIncidencias}${datosCancha}`
+        return `${avisoGate}${encabezado}${lineaTendencia}${bloqueInc}${lineaPorQue}${lineaIncidencias}${datosCancha}`
             .replace(/1\.er/gi, '1er')
             .replace(/%/g, ' pct')
             .replace(/@(\d)/g, '$1');
     }
 
     const j = seleccion.jugada;
+    const gate = MODO_OP.apuestasPermitidas();
     const cuotaTxt = (j.cuotaEsLive && j.cuotaMercado !== null && j.cuotaMercado !== undefined && Number(j.cuotaMercado) > 1.01)
         ? ` | Ref. live ${Number(j.cuotaMercado).toFixed(2)}`
         : '';
     let stakeLinea = '';
-    if (j.cuotaEsLive && j.cuotaMercado >= 1.45 && Number(j.ev) >= 0) {
+    if (gate.permitido && j.cuotaEsLive && j.cuotaMercado >= 1.45 && Number(j.ev) >= 0) {
         const cfgBanca = BANCA.obtenerBancaUsuario();
         const sk = BANCA.calcularKellyStake(j.probBruta ?? j.probModelo ?? seleccion.scoreInterno, j.cuotaMercado, {
             evMin: 0, evOverride: Number(j.ev), banca: cfgBanca.monto, moneda: cfgBanca.moneda, maxPct: cfgBanca.maxPctSimple
@@ -106,11 +121,16 @@ function formatearAnalisisEnVivo(analisis) {
     const alt = seleccion.alternativa
         ? `\n<b>Alternativa:</b> ${seleccion.alternativa.jugadaLimpia}`
         : '';
-    const etiquetaJugada = j.esJugadaBloqueada
-        ? `JUGADA OFICIAL (fijada min ${j.minutoOriginal ?? '-'}'${j.marcadorOriginal ? `, ${j.marcadorOriginal}` : ''})`
-        : 'PRONÓSTICO';
+    const etiquetaJugada = !gate.permitido
+        ? 'ANÁLISIS (SIN APUESTA RECOMENDADA)'
+        : (j.esJugadaBloqueada
+            ? `JUGADA OFICIAL (fijada min ${j.minutoOriginal ?? '-'}'${j.marcadorOriginal ? `, ${j.marcadorOriginal}` : ''})`
+            : 'PRONÓSTICO');
     const notaAlerta = seleccion.cambioTesisNota ? `\n${seleccion.cambioTesisNota}` : '';
     const notaSinIA = seleccion.iaFallo ? `\n⚠️ Respondido sin auditoría IA (${seleccion.iaFalloMotivo || 'no disponible'}).` : '';
+    const notaRechazoIA = seleccion.iaRechazoCambio
+        ? `\n⚠️ <b>MiMo:</b> ${seleccion.iaRechazoCambio}. Se mantiene la jugada del modelo.`
+        : '';
     const analisisIA = [
         seleccion.lecturaIA ? `\n🤖 <b>MiMo:</b> ${seleccion.lecturaIA}` : '',
         seleccion.razonIA ? `\n<b>Por qué:</b> ${seleccion.razonIA}` : '',
@@ -119,7 +139,7 @@ function formatearAnalisisEnVivo(analisis) {
         seleccion.datosRevalidacion ? `\n🕐 <i>${seleccion.datosRevalidacion}</i>` : ''
     ].filter(Boolean).join('');
 
-    return `${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${stakeLinea}${alt}${lineaPorQue}${notaAlerta}${notaSinIA}${analisisIA}${lineaIncidencias}${datosCancha}`
+    return `${avisoGate}${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${stakeLinea}${alt}${lineaPorQue}${notaAlerta}${notaSinIA}${notaRechazoIA}${analisisIA}${lineaIncidencias}${datosCancha}`
         .replace(/1\.er/gi, '1er')
         .replace(/%/g, ' pct')
         .replace(/@(\d)/g, '$1');
@@ -162,6 +182,14 @@ function inferirProbMercadoUsuario(textoSeg, estado) {
 }
 
 async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, responderOverride = null } = {}) {
+    const gate = MODO_OP.apuestasPermitidas();
+    if (!gate.permitido) {
+        return {
+            tipo: 'ticket',
+            texto: `⚠️ <b>TICKET BLOQUEADO</b>\n${gate.motivo}\n<i>No se arman combinados hasta que el modelo pase el gate. El análisis individual sigue disponible.</i>`,
+            analisis: null
+        };
+    }
     const t = String(textoUsuario || '').trim();
     const tieneCuotasUsuario = /(\d+\.\d{1,2})/.test(t) && /[,;\n]|\b(a|cuota)\b/i.test(t);
 

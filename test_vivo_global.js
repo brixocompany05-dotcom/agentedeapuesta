@@ -1,5 +1,8 @@
 'use strict';
 
+// La suite prueba la lógica pura de tickets; el bloqueo por gate se testea aparte.
+process.env.PERMITIR_APUESTAS_SIN_GATE = '1';
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
@@ -4626,17 +4629,17 @@ test('78. Hueco 3: los rescates se registran en decisiones_ia con tipo RESCATE_I
     assert.equal(fila.clave_elegida, 'L');
 });
 
-test('79. Hueco 4: 429 con cooldown no degrada en la llamada directa (chat)', async () => {
+test('79. Hueco 4: 429 con cooldown no degrada en la llamada directa (chat)', async (t) => {
     const fs = require('fs');
     const path = require('path');
     const LLM = require('./ia/llm_cliente');
     const ledgerPath = path.join(__dirname, 'ia', 'consumo_tokens.json');
     const prev = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : null;
     try {
+        const cfg = LLM.cargarConfig();
+        if (!cfg.apiKey) { t.skip('sin MIMO_API_KEY: no se prueba el proveedor real'); return; }
         LLM.registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_RATE_LIMIT', status: 429, cooldownHastaMs: Date.now() + 1000, ok: false });
         // En entorno de test NO se duerme; lo que importa es que NO se devuelva degradar:true.
-        const cfg = LLM.cargarConfig();
-        assert.ok(cfg.apiKey, 'se requiere clave para la prueba');
         const r = await LLM.responder('cuota live del partido', { forzarTema: true, sinTimeout: true });
         assert.notEqual(r.fuente, 'CIRCUITO_ABIERTO', 'Un cooldown 429 no debe degradar como si fuera 401/402');
         assert.notEqual(r.degradar, true);
@@ -4644,6 +4647,163 @@ test('79. Hueco 4: 429 con cooldown no degrada en la llamada directa (chat)', as
         if (prev === null) { try { fs.unlinkSync(ledgerPath); } catch (_) {} }
         else fs.writeFileSync(ledgerPath, prev, 'utf8');
     }
+});
+
+test('80. IA no puede cambiar una jugada aprobada por un candidato bloqueado sin cuota real', () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const op = {
+        info: { partidoId: 'BLQ', local: { nombre: 'A' }, visitante: { nombre: 'B' } },
+        seleccion: {
+            operar: true,
+            jugada: { clave: 'L', cuotaMercado: 1.80, ev: 0.08, prob: 0.60, mercado: 'Gana A', jugadaLimpia: 'Gana A', tipo: '1X2' },
+            candidatosTop: [],
+            alternativa: null,
+            candidatosTodos: [
+                { clave: 'BTTS_SI', prob: 0.62, cuota: 2.10, ev: null, bloqueo: 'Clima severo: mercados de goles vetados.' }
+            ]
+        }
+    };
+    IA_TR.aplicarDecisionIA(op, { id: 'BLQ', operar: true, claveElegida: 'BTTS_SI', razon: 'prueba' }, false);
+    assert.equal(op.seleccion.operar, true);
+    assert.equal(op.seleccion.jugada.clave, 'L');
+    assert.equal(op.seleccion.jugada.cuotaMercado, 1.80);
+    assert.match(op.seleccion.iaRechazoCambio, /bloqueado/i);
+});
+
+test('81. Rescate IA funciona con la forma real de candidatosTodos (campo cuota)', () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const op = {
+        info: { partidoId: 'RCOMP', local: { nombre: 'A' }, visitante: { nombre: 'B' } },
+        seleccion: {
+            operar: false, decision: 'CERRADO', jugada: null, motivos: [],
+            candidatosTodos: [
+                { clave: 'DNB_L', cuota: 2.10, ev: 0.18, prob: 0.56, jugadaLimpia: 'A (DNB)' }
+            ]
+        }
+    };
+    IA_TR.aplicarDecisionIA(op, { id: 'RCOMP', operar: true, claveElegida: 'DNB_L', razon: 'Dominio.' }, true);
+    assert.equal(op.seleccion.operar, true);
+    assert.equal(op.seleccion.origen, 'RESCATE_IA');
+    assert.equal(op.seleccion.jugada.clave, 'DNB_L');
+    assert.equal(op.seleccion.jugada.cuotaMercado, 2.10);
+    assert.equal(op.seleccion.jugada.probBruta, 0.56);
+});
+
+test('82. Parser IA rechaza decisiones sin operar booleano (nunca aprueba por omisión)', () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X1', operar: 'true' }), null);
+    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X2' }), null);
+    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X3', operar: 1 }), null);
+    const ok = IA_TR.normalizarDecisionIA({ id: 'X4', operar: false, razon: 'x' });
+    assert.equal(ok.operar, false);
+    assert.equal(ok.claveElegida, null);
+});
+
+test('83. Timeout duro de IA corta una promesa colgada', async () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    await assert.rejects(
+        IA_TR.conTimeoutDuro(new Promise(() => {}), 25),
+        /timeout duro IA/i
+    );
+});
+
+test('84. Dixon-Coles en vivo usa los lambdas restantes en la corrección tau', () => {
+    const U = require('./ia/util');
+    const est = VIVO.calcularEstadoEnVivo({
+        minuto: 80, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+        lambdaBaseL: 1.5, lambdaBaseV: 1.2, rho: -0.12
+    });
+    const pmf = (lam, k) => {
+        let p = Math.exp(-lam);
+        for (let i = 1; i <= k; i++) p = (p * lam) / i;
+        return p;
+    };
+    let masa = 0, p00 = 0;
+    for (let i = 0; i <= 10; i++) {
+        for (let j = 0; j <= 10; j++) {
+            const tau = Math.max(U.tauDC(i, j, est.lambdaRemL, est.lambdaRemV, -0.12), 0.05);
+            const p = pmf(est.lambdaRemL, i) * pmf(est.lambdaRemV, j) * tau;
+            masa += p;
+            if (i === 0 && j === 0) p00 += p;
+        }
+    }
+    assert.ok(Math.abs(est.probs.sinMasGoles - p00 / masa) < 1e-5,
+        `sinMasGoles debe usar tau con lambdas restantes (${est.probs.sinMasGoles} vs ${p00 / masa})`);
+});
+
+test('85. /collect exige COLECTA_TOKEN y rechaza llamadas sin token', () => {
+    const prev = process.env.COLECTA_TOKEN;
+    try {
+        delete process.env.COLECTA_TOKEN;
+        assert.equal(CENT.autorizarColecta({ headers: {} }).status, 503);
+        process.env.COLECTA_TOKEN = 'token-test';
+        assert.equal(CENT.autorizarColecta({ headers: {} }).status, 403);
+        assert.equal(CENT.autorizarColecta({ headers: { 'x-collect-token': 'token-test' } }).ok, true);
+        assert.equal(CENT.autorizarColecta({ headers: { authorization: 'Bearer token-test' } }).ok, true);
+        assert.equal(CENT.autorizarColecta({ headers: { 'x-collect-token': 'otro' } }).ok, false);
+    } finally {
+        if (prev === undefined) delete process.env.COLECTA_TOKEN;
+        else process.env.COLECTA_TOKEN = prev;
+    }
+});
+
+test('86. Calibrador vivo usa lambda_base real y no un prior fijo', () => {
+    const CAL = require('./ia/calibrador_vivo');
+    const db = new DatabaseSync(':memory:');
+    db.exec(`
+        CREATE TABLE predicciones_ia (partido_id TEXT, liga TEXT, minuto INTEGER, marcador_final TEXT, metadata_json TEXT, fecha_analisis TEXT, fecha TEXT);
+        CREATE TABLE observaciones_vivo (
+            partido_id TEXT, liga_id TEXT, minuto INTEGER, goles_l INTEGER, goles_v INTEGER,
+            final_l INTEGER, final_v INTEGER, sot_l INTEGER, sot_v INTEGER, shots_l INTEGER, shots_v INTEGER,
+            cor_l INTEGER, cor_v INTEGER, lambda_base_l REAL, lambda_base_v REAL, cerrado INTEGER, fecha TEXT
+        );
+        INSERT INTO observaciones_vivo VALUES ('P1','esp.1',40,0,0,1,2,3,2,7,5,4,2,1.80,0.90,1,'2026-11-27');
+    `);
+    const muestras = CAL.extraerMuestrasCalibracion(db);
+    assert.equal(muestras.length, 1);
+    assert.equal(muestras[0].lamBaseL, 1.80);
+    assert.equal(muestras[0].lamBaseV, 0.90);
+    assert.equal(muestras[0].tieneLamBaseReal, true);
+});
+
+test('87. Armador de tickets rechaza bloqueos y candidatos sin cuotaMercado verificada', () => {
+    const ARM = require('./ia/vivo/armador_tickets');
+    const mk = (jugada) => ({
+        info: { partidoId: 'TK1', ligaId: 'esp.1', local: { nombre: 'A' }, visitante: { nombre: 'B' } },
+        seleccion: { operar: true, jugada }
+    });
+    const bloqueada = mk({ clave: 'BTTS_SI', prob: 0.62, cuota: 2.10, ev: 0.10, bloqueo: 'Clima severo' });
+    assert.equal(ARM.construirTickets([bloqueada], { exigirCuotaReal: true }).length, 0);
+    const sinCuotaMercado = mk({ clave: 'L', prob: 0.70, cuota: 2.00, ev: 0.10 });
+    assert.equal(ARM.construirTickets([sinCuotaMercado], { exigirCuotaReal: true }).length, 0);
+    const valida = mk({ clave: 'L', prob: 0.70, cuotaMercado: 2.00, ev: 0.10 });
+    assert.equal(ARM.construirTickets([valida], { exigirCuotaReal: true }).length, 1);
+});
+
+test('88. Gate: sin aprobación no se permiten apuestas; override explícito sí', () => {
+    const MODO = require('./ia/modo_operacion');
+    assert.equal(MODO.decidirApuestas(false, false).permitido, false);
+    assert.equal(MODO.decidirApuestas(true, false).permitido, true);
+    assert.equal(MODO.decidirApuestas(false, true).permitido, true);
+});
+
+test('89. decision_ia_log conserva cada veredicto aunque decisiones_ia se actualice', () => {
+    const AUD = require('./ia/auditoria_ia');
+    const db = new DatabaseSync(':memory:');
+    AUD.asegurarTablaDecisionesIA(db);
+    const jugadaOriginal = { clave: 'L', jugadaLimpia: 'Gana A', cuotaMercado: 2.0, prob: 0.6 };
+    const analisis = {
+        info: { partidoId: 'LOG1', ligaId: 'esp.1', local: { nombre: 'A' }, visitante: { nombre: 'B' } },
+        estado: { minuto: 50 },
+        seleccion: { operar: true, jugada: { ...jugadaOriginal } }
+    };
+    AUD.registrarDecisionIA(analisis, jugadaOriginal, { razon: 'primera', operar: true, claveElegida: 'L' }, { dbOverride: db });
+    analisis.seleccion.jugada = { clave: 'V', jugadaLimpia: 'Gana B', cuotaMercado: 3.0, prob: 0.4 };
+    AUD.registrarDecisionIA(analisis, jugadaOriginal, { razon: 'segunda', operar: true, claveElegida: 'V' }, { dbOverride: db });
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM decisiones_ia').get().n, 1);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM decisiones_ia_log').get().n, 2);
+    const razones = db.prepare('SELECT razon FROM decisiones_ia_log ORDER BY id ASC').all().map(r => r.razon);
+    assert.deepEqual(razones, ['primera', 'segunda']);
 });
 
 

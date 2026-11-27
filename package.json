@@ -6,11 +6,12 @@
   "scripts": {
     "start": "node index.js",
     "entrenar": "node ia/entrenar.js",
-    "test": "node ia/entrenar.js",
+    "test": "node --test test_vivo_global.js test_rentabilidad_kelly.js",
     "validar": "node ia/validar.js",
     "analizar": "node ia/analisis_calibracion.js",
     "promover": "node ia/promover.js",
     "estado": "node ia/estado.js",
+    "scorecard": "node ia/scorecard.js",
     "llm": "node ia/test_llm.js",
     "llm:probar": "node ia/test_llm.js --probar",
     "odds": "node ia/test_odds.js",

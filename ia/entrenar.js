@@ -16,8 +16,9 @@
  *  - El gate se decide SÓLO en el holdout (2425/2526/2627).
  *  - Las cuotas de cierre de Pinnacle son EXCLUSIVAMENTE benchmark, nunca feature.
  *  - Las features rolling nunca miran el partido actual (ver feature_store.js).
- *  - Si el modelo no supera al mercado, el gate lo RECHAZA y el agente
- *    en vivo queda en modo "sin edge" (no recomienda apuestas).
+ *  - Si el modelo no supera al mercado, el gate lo RECHAZA y el agente debe
+ *    operar en modo experimental/paper. El aviso es visible en /hoy y /radar;
+ *    el gate no bloquea automáticamente las jugadas.
  */
 
 const fs = require('fs');

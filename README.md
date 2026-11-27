@@ -2,7 +2,7 @@
 
 Motor cuantitativo de análisis futbolístico en **pre-partido** (`/hoy`, `/ticket`) y **en vivo** (`/radar`, consultas por partido), ejecutado en Node.js puro (`node:sqlite` nativo), persistido en **Turso (libSQL)** y auditado en tiempo real por **Xiaomi MiMo (`mimo-v2.6-flash`)**.
 
-> **Filosofía del proyecto:** cero cuotas sintéticas o simuladas, cero relleno de tickets por debajo de `1.45` o `-EV`, y medición empírica de cada decisión contra el resultado real y contra la cuota de cierre (**CLV**).
+> **Filosofía del proyecto:** cero cuotas inventadas en tickets; si no hay precio real, no se arma ticket. Los precios derivados de 1X2 se usan solo como referencia y se etiquetan como derivados. Medición empírica de cada decisión contra el resultado real y contra la cuota de cierre (**CLV**).
 
 ---
 
@@ -11,11 +11,11 @@ Motor cuantitativo de análisis futbolístico en **pre-partido** (`/hoy`, `/tick
 | Capa | Módulos principales | Qué hace exactamente |
 |---|---|---|
 | **Fuentes reales ($0 / bajo presupuesto)** | [espn_cliente.js](ia/vivo/espn_cliente.js), [fotmob_cliente.js](ia/vivo/fotmob_cliente.js), [five_dollar_cliente.js](ia/vivo/five_dollar_cliente.js), [odds_feed.js](ia/odds_feed.js), [clima_estadio.js](ia/vivo/clima_estadio.js), [plantilla_xg.js](ia/vivo/plantilla_xg.js) | ESPN (`scoreboard`, `summary`, `/standings`, `roster` xG), FotMob (árbitro + tarjetas/penales, lesionados/suspendidos pre-XI, `expected_goals` y toques en área en vivo), 5DollarFootballAPI (cuotas multi-mercado pre + live y `dangerousAttacks`), TheOddsAPI (`eu` Pinnacle/Betfair/Bet365 como respaldo con caché 4h/liga y tope diario) y Open-Meteo (clima del estadio). |
-| **Modelo matemático (`v2_puro`)** | [modelo_estado.js](ia/vivo/modelo_estado.js), [selector_previa.js](ia/vivo/selector_previa.js), [selector_vivo.js](ia/vivo/selector_vivo.js), [banca_kelly.js](ia/vivo/banca_kelly.js), [armador_tickets.js](ia/vivo/armador_tickets.js) | Bivariante Dixon-Coles, fuerza por sede (casa/visita), ajuste por lesiones/portero/rotación, proceso de Hawkes/Markov en vivo, anti-trampas (vestuario, partidos juveniles, vuelta decidida), Kelly fraccional y armador de tickets (`1.45+` por pata, sin relleno). |
-| **Auditoría IA en tiempo real** | [llm_cliente.js](ia/llm_cliente.js), [ia_tiempo_real.js](ia/vivo/ia_tiempo_real.js) | Proveedor único: **Xiaomi MiMo (`mimo-v2.6-flash`)** sobre `api.xiaomimimo.com/v1`. Opera con **thinking completo (`sinThinking: false`)** y **`8192` tokens** tanto en `/hoy` como en `/radar` y `/ticket` (1 reintento automático ante fallo transitorio, manejo de HTTP `429` con cooldown y circuito abierto ante `401`/`402`). |
+| **Modelo matemático (`v2_puro`)** | [modelo_estado.js](ia/vivo/modelo_estado.js), [selector_previa.js](ia/vivo/selector_previa.js), [selector_vivo.js](ia/vivo/selector_vivo.js), [banca_kelly.js](ia/vivo/banca_kelly.js), [armador_tickets.js](ia/vivo/armador_tickets.js) | Bivariante Dixon-Coles, fuerza por sede (casa/visita), ajuste por lesiones/portero/rotación, ajustes heurísticos de momentum/game-state en vivo (no son un Hawkes/Markov ajustado formalmente), anti-trampas (vestuario, partidos juveniles, vuelta decidida), Kelly fraccional y armador de tickets (`1.45+` por pata, sin relleno). |
+| **Auditoría IA en tiempo real** | [llm_cliente.js](ia/llm_cliente.js), [ia_tiempo_real.js](ia/vivo/ia_tiempo_real.js) | Proveedor único: **Xiaomi MiMo (`mimo-v2.6-flash`)** sobre `api.xiaomimimo.com/v1`. Opera con **thinking completo (`sinThinking: false`)** y hasta **16.384 tokens** de salida (fallback 8.192) tanto en `/hoy` como en `/radar` y `/ticket`, con timeout duro de seguridad, manejo de HTTP `429` con cooldown y circuito abierto ante `401`/`402`. |
 | **Guard post-thinking en vivo** | [selector_vivo.js](ia/vivo/selector_vivo.js) (`revalidarCuotasPostThinkingVivo`) | En `/radar` y consultas en vivo, re-consulta la cuota y marcador justo después del análisis de MiMo; si cayó gol, cerró el mercado o la cuota cayó más de ~8 pp implícitos / perdió EV, invalida la jugada antes de enviarla. |
 | **Transparencia ante fallo IA** | [ia_tiempo_real.js](ia/vivo/ia_tiempo_real.js), [selector_previa.js](ia/vivo/selector_previa.js), [selector_vivo.js](ia/vivo/selector_vivo.js), [formato_telegram.js](ia/vivo/formato_telegram.js) | Si MiMo falla tras el reintento o entra en cooldown `429`, la respuesta avisa explícitamente: `Respondido sin auditoría IA`. |
-| **Auditoría empírica + CLV + Memoria** | [auditoria_ia.js](ia/auditoria_ia.js), [previa_aprendizaje.js](ia/previa_aprendizaje.js), [recolector_ml.js](ia/recolector_ml.js), [turso_sync.js](ia/turso_sync.js) | Registra cada `VETO`, `CAMBIO` y `APROBADA` en `decisiones_ia` (SQLite + Turso), liquida contra resultado final y `cuota_cierre` (`clv_pct`), aplica criterio pre-registrado (`CRITERIO_DECISION_IA`), e inyecta memoria propia cerrada (`generarMemoriaParaPrompt`) solo cuando existe muestra mínima suficiente (excluyendo ruido por tarjetas rojas). |
+| **Auditoría empírica + CLV + Memoria** | [auditoria_ia.js](ia/auditoria_ia.js), [previa_aprendizaje.js](ia/previa_aprendizaje.js), [recolector_ml.js](ia/recolector_ml.js), [turso_sync.js](ia/turso_sync.js) | `decisiones_ia` guarda el estado oficial deduplicado por partido/fase/clave y se liquida contra resultado final y `cuota_cierre` (`clv_pct`); `decisiones_ia_log` es un log append-only de cada veredicto IA. Aplica criterio pre-registrado (`CRITERIO_DECISION_IA`) e inyecta memoria propia cerrada (`generarMemoriaParaPrompt`) solo con muestra mínima suficiente (excluyendo ruido por tarjetas rojas). |
 
 ---
 
@@ -37,13 +37,23 @@ Para evitar racionalizar resultados a posteriori, los umbrales están fijados an
 
 ```bat
 node --test test_vivo_global.js test_rentabilidad_kelly.js
+npm run scorecard
 ```
+
+---
+
+## Seguridad operativa
+
+- **`/collect` protegido:** requiere `COLECTA_TOKEN` por header `x-collect-token` o `Authorization: Bearer ...`. Sin token configurado responde `503`; token inválido `403`; recolección concurrente `409`. Configurá el mismo valor en Render y en GitHub Secrets (`COLECTA_TOKEN`).
+- **Apuestas bloqueadas por defecto:** si el gate no está aprobado, `/hoy`, `/ticket` y `/radar` no arman tickets ni muestran stake. Para paper trading/manual existe el override explícito `PERMITIR_APUESTAS_SIN_GATE=1`; no lo uses para dinero real.
+- **Scorecard único:** `npm run scorecard` muestra gate, log-loss vs Pinnacle, yield, ligas con holdout, muestra IA y conteos reales de la base.
 
 ---
 
 ## Limitaciones reales declaradas (al día de hoy)
 
-1. **Muestra acumulada inicial en producción:** tanto el modelo walk-forward en vivo (`observaciones_vivo`) como `decisiones_ia` están en fase temprana de recolección (`iaVetosCerrados: 0`). Hasta superar `n >= 50-100` decisiones cerradas y medir **CLV** + unidades salvadas, no se puede afirmar ventaja neta de la capa IA.
-2. **Latencia en vivo con thinking completo:** al priorizar `sinThinking: false` y `8192` tokens en todas las jugadas, `/radar` tarda ~40–80 s; por eso existe `revalidarCuotasPostThinkingVivo` antes de entregar el precio al usuario.
-3. **MLE histórico:** [ampliar_mle_ligas.js](ia/ampliar_mle_ligas.js) cubre 15 ligas gratuitas de `football-data.co.uk`; el resto del mundo combina prior global + estadísticas reales de temporada de ESPN + xG de plantilla + FotMob.
-4. **Riesgo financiero:** este software es una herramienta estadística experimental; apostar dinero conlleva riesgo real de pérdida.
+1. **Gate rechazado:** el holdout de 3.910 partidos dio log-loss **0.96554** vs Pinnacle **0.96322** y yield **-5,34%** (IC95 **[-12,51 ; +1,83]**) con 1.470 apuestas. El modelo **no tiene edge demostrado**. Por defecto, `/hoy`, `/ticket` y `/radar` **no arman apuestas** si el gate no está aprobado; solo muestran análisis. La única excepción es `PERMITIR_APUESTAS_SIN_GATE=1` (paper/manual). No usar dinero real con este estado.
+2. **Muestra de producción casi nula:** `decisiones_ia`, `predicciones_ia` y las capas de calibración/ML están en fase inicial (`iaVetosCerrados: 0`). Con 0–100 decisiones cerradas no se puede afirmar nada sobre la IA ni sobre el motor en vivo; se necesita muestra real y CLV.
+3. **Cobertura de validación parcial:** solo 5 de las 15 ligas (`E0, SP1, I1, D1, F1`) tienen holdout. Las 10 extra se ajustaron con [ampliar_mle_ligas.js](ia/ampliar_mle_ligas.js) sin re-ejecutar el gate. [validar_real.js](ia/validar_real.js) solo evalúa jugadas con cuota real y no incluye forma histórica ni commentary; no es un backtest completo del motor en vivo.
+4. **Latencia en vivo con thinking completo:** al priorizar `sinThinking: false` y hasta 16.384 tokens, `/radar` tarda ~40–80 s; existe `revalidarCuotasPostThinkingVivo` y un timeout duro de seguridad antes de entregar el precio al usuario.
+5. **Riesgo financiero:** este software es una herramienta estadística experimental; apostar dinero conlleva riesgo real de pérdida.

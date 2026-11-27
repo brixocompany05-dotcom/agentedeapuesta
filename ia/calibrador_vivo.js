@@ -190,7 +190,8 @@ function extraerMuestrasCalibracion(dbOverride = null) {
     try {
         const obsRows = db.prepare(`
             SELECT partido_id, liga_id, minuto, goles_l, goles_v, final_l, final_v,
-                   sot_l, sot_v, shots_l, shots_v, cor_l, cor_v
+                   sot_l, sot_v, shots_l, shots_v, cor_l, cor_v,
+                   lambda_base_l, lambda_base_v
             FROM observaciones_vivo
             WHERE cerrado = 1 AND minuto BETWEEN 12 AND 82
             ORDER BY fecha ASC, minuto ASC
@@ -205,6 +206,10 @@ function extraerMuestrasCalibracion(dbOverride = null) {
             if (!Number.isFinite(fgL) || !Number.isFinite(fgV)) continue;
             const gL = Number(r.goles_l) || 0, gV = Number(r.goles_v) || 0;
             const golesRestReal = Math.max(0, (fgL + fgV) - (gL + gV));
+            const lamBaseL = Number(r.lambda_base_l);
+            const lamBaseV = Number(r.lambda_base_v);
+            const tieneLamBaseReal = Number.isFinite(lamBaseL) && Number.isFinite(lamBaseV)
+                && lamBaseL > 0.2 && lamBaseV > 0.2;
             vistos.add(pid);
             muestras.push({
                 partidoId: pid,
@@ -218,9 +223,9 @@ function extraerMuestrasCalibracion(dbOverride = null) {
                 shotsV,
                 corL: Number(r.cor_l) || 0,
                 corV: Number(r.cor_v) || 0,
-                lamBaseL: 1.35,
-                lamBaseV: 1.15,
-                tieneLamBaseReal: false,
+                lamBaseL: tieneLamBaseReal ? lamBaseL : 1.35,
+                lamBaseV: tieneLamBaseReal ? lamBaseV : 1.15,
+                tieneLamBaseReal,
                 golesRestReal,
                 yMasGol: golesRestReal > 0 ? 1 : 0,
                 y1X2: fgL > fgV ? 0 : (fgL === fgV ? 1 : 2)

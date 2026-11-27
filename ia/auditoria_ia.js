@@ -73,6 +73,32 @@ function asegurarTablaDecisionesIA(dbOverride = null) {
         );
         CREATE INDEX IF NOT EXISTS idx_dec_ia_cerrado ON decisiones_ia(cerrado, creado_el);
         CREATE INDEX IF NOT EXISTS idx_dec_ia_partido ON decisiones_ia(partido_id, cerrado);
+
+        -- Log append-only: conserva cada veredicto IA aunque luego se reanalice
+        -- el mismo partido/fase/clave. La tabla decisiones_ia mantiene el estado
+        -- oficial deduplicado para el cierre y el scorecard.
+        CREATE TABLE IF NOT EXISTS decisiones_ia_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            partido_id TEXT,
+            liga_id TEXT,
+            local TEXT,
+            visitante TEXT,
+            fase TEXT,
+            tipo TEXT,
+            thinking_activo INTEGER DEFAULT 0,
+            clave_original TEXT,
+            clave_elegida TEXT,
+            cuota_original REAL,
+            cuota_elegida REAL,
+            prob_original REAL,
+            prob_elegida REAL,
+            goles_momento_l INTEGER,
+            goles_momento_v INTEGER,
+            minuto_decision INTEGER,
+            razon TEXT,
+            creado_el TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_dec_ia_log_partido ON decisiones_ia_log(partido_id, fase, creado_el);
     `);
     for (const col of [
         'cuota_cierre_original REAL',
@@ -228,7 +254,10 @@ function registrarDecisionIA(analisis, jugadaOriginal, dec, opts = {}) {
         goles_momento_l: esEnVivo ? (Number(info.local?.goles) || 0) : 0,
         goles_momento_v: esEnVivo ? (Number(info.visitante?.goles) || 0) : 0,
         minuto_decision: esEnVivo ? (Number(estado.minuto ?? info.minuto) || 0) : 0,
-        razon: String(dec.razon || '').slice(0, 220),
+        razon: String([
+            dec.razon || '',
+            analisis?.seleccion?.iaRechazoCambio ? `RECHAZADO: ${analisis.seleccion.iaRechazoCambio}` : ''
+        ].filter(Boolean).join(' | ')).slice(0, 220),
         cerrado: 0,
         creado_el: ahora
     };
@@ -263,9 +292,30 @@ function registrarDecisionIA(analisis, jugadaOriginal, dec, opts = {}) {
             fila.goles_momento_l, fila.goles_momento_v, fila.minuto_decision, fila.razon, fila.creado_el
         );
 
+        // Log append-only: si el mismo partido se reanaliza, decisiones_ia se
+        // actualiza pero este log conserva cada veredicto para auditoría.
+        let logRow = null;
+        try {
+            db.prepare(`
+                INSERT INTO decisiones_ia_log (
+                    partido_id, liga_id, local, visitante, fase, tipo, thinking_activo,
+                    clave_original, clave_elegida, cuota_original, cuota_elegida,
+                    prob_original, prob_elegida, goles_momento_l, goles_momento_v,
+                    minuto_decision, razon, creado_el
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+                fila.partido_id, fila.liga_id, fila.local, fila.visitante, fila.fase, fila.tipo, fila.thinking_activo,
+                fila.clave_original, fila.clave_elegida, fila.cuota_original, fila.cuota_elegida,
+                fila.prob_original, fila.prob_elegida, fila.goles_momento_l, fila.goles_momento_v,
+                fila.minuto_decision, fila.razon, fila.creado_el
+            );
+            logRow = db.prepare(`SELECT * FROM decisiones_ia_log ORDER BY id DESC LIMIT 1`).get();
+        } catch (_) {}
+
         const esDbPrincipal = !dbOverride || dbOverride === obtenerDB();
         if (esDbPrincipal) {
             tursoSync()?.upsertFilas('decisiones_ia', [fila], db).catch(() => {});
+            if (logRow) tursoSync()?.upsertFilas('decisiones_ia_log', [logRow], db).catch(() => {});
         }
         return fila;
     } catch (_) {

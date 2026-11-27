@@ -52,38 +52,16 @@ async function ejecutarValidacionReal() {
     let oosOldG = 0, oosOldP = 0, oosNewG = 0, oosNewP = 0;
     let profitUnidadesTotal = 0, profitUnidadesOOS = 0;
     let sumaCuotasTotal = 0, sumaCuotasOOS = 0;
+    let omitidasSinCuotaReal = 0;
+    let partidosSinLambdaBase = 0;
     const porMercado = {};
-
-    const estimarCuotaConservadora = (clave, min, gL, gV, cuotaLiveReal = null) => {
-        const cNum = Number(cuotaLiveReal);
-        if (Number.isFinite(cNum) && cNum >= 1.35) return +cNum.toFixed(2);
-        const rem = Math.max(0.06, Math.min(1, (90 - (Number(min) || 0)) / 90));
-        const lamRel = 2.60 * rem;
-        const p1 = 1 - Math.exp(-lamRel);
-        const p2 = 1 - Math.exp(-lamRel) * (1 + lamRel);
-        const c = String(clave || '');
-        let pBase = 0.62;
-        if (c.startsWith('OVER_')) {
-            const lin = Number(c.slice(5));
-            const faltan = Math.max(1, Math.ceil(lin - (gL + gV)));
-            pBase = faltan === 1 ? p1 : p2;
-        } else if (c.startsWith('UNDER_')) {
-            const lin = Number(c.slice(6));
-            const maxAdic = Math.floor(lin - (gL + gV));
-            pBase = maxAdic <= 0 ? (1 - p1) : (1 - p2);
-        } else if (c === '1X' || c === 'X2') {
-            pBase = 0.64 + 0.14 * (1 - rem);
-        } else if (c.startsWith('DNB_')) {
-            pBase = 0.56;
-        } else if (c === 'L' || c === 'V') {
-            pBase = 0.45 * rem + 0.18;
-        }
-        return +Math.max(1.36, Math.min(2.65, 0.92 / Math.max(pBase, 0.32))).toFixed(2);
-    };
 
     pids.forEach((pid, idxPid) => {
         const snaps = porPartido.get(pid);
         const esOOS = idxPid >= corte70;
+        const tieneLamBase = snaps.some(s => Number(s.lambda_base_l) > 0.2 && Number(s.lambda_base_v) > 0.2);
+        if (!tieneLamBase) partidosSinLambdaBase++;
+        let sinCuotaEnPartido = false;
 
         const snapOrig = snaps.find(s => s.jugada_clave && (Number(s.acierto_jugada) === 0 || Number(s.acierto_jugada) === 1));
         if (snapOrig) {
@@ -105,34 +83,55 @@ async function ejecutarValidacionReal() {
                 deltaCornersV: Math.max(0, (Number(s.cor_v) || 0) - (Number(prev.cor_v) || 0))
             } : null;
 
+            const num = v => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
             const min = Number(s.minuto) || 0;
             const gL = Number(s.goles_l) || 0, gV = Number(s.goles_v) || 0;
             const statsL = {
                 shotsOnTarget: Number(s.sot_l) || 0,
                 totalShots: Number(s.shots_l) || 0,
                 wonCorners: Number(s.cor_l) || 0,
-                possessionPct: Number(s.pos_l) ?? 50,
+                possessionPct: num(s.pos_l) ?? 50,
                 redCards: Number(s.rojas_l) || 0,
                 effectiveClearance: Number(s.clr_l) || 0,
-                blockedShots: Number(s.blk_l) || 0
+                blockedShots: Number(s.blk_l) || 0,
+                saves: Number(s.saves_l) || 0
             };
             const statsV = {
                 shotsOnTarget: Number(s.sot_v) || 0,
                 totalShots: Number(s.shots_v) || 0,
                 wonCorners: Number(s.cor_v) || 0,
-                possessionPct: Number(s.pos_v) ?? 50,
+                possessionPct: num(s.pos_v) ?? 50,
                 redCards: Number(s.rojas_v) || 0,
                 effectiveClearance: Number(s.clr_v) || 0,
-                blockedShots: Number(s.blk_v) || 0
+                blockedShots: Number(s.blk_v) || 0,
+                saves: Number(s.saves_v) || 0
             };
+            // Solo pasamos xG explícito cuando la observación lo marca como real
+            // (no cuando es un proxy estimado por el propio motor).
+            if (Number(s.es_xg_real) === 1) {
+                const xgLReal = num(s.xg_l);
+                const xgVReal = num(s.xg_v);
+                if (xgLReal !== null) statsL.expectedGoals = xgLReal;
+                if (xgVReal !== null) statsV.expectedGoals = xgVReal;
+            }
+            const inBoxL = num(s.inside_box_l);
+            const inBoxV = num(s.inside_box_v);
+            if (inBoxL !== null && inBoxL > 0) statsL.shotsInsideBox = inBoxL;
+            if (inBoxV !== null && inBoxV > 0) statsV.shotsInsideBox = inBoxV;
             const teleDisp = (statsL.shotsOnTarget + statsV.shotsOnTarget + statsL.totalShots + statsV.totalShots + statsL.wonCorners + statsV.wonCorners) > 0;
-            const lamL = Number(s.lambda_vivo_l) || 1.35;
-            const lamV = Number(s.lambda_vivo_v) || 1.15;
-            const formaL = { pj: 10, gfMedio: lamL, gcMedio: lamV };
-            const formaV = { pj: 10, gfMedio: lamV, gcMedio: lamL };
-            const cuotasLive = (Number(s.live_h) > 1.01 && Number(s.live_a) > 1.01) ? {
-                H: Number(s.live_h), D: Number(s.live_d), A: Number(s.live_a),
-                lineaTotales: Number(s.live_linea) || null, Over: Number(s.live_over) || null, Under: Number(s.live_under) || null
+            // lambda_base_l/v es el lambda PRE-multiplicadores; lambda_vivo_l/v ya los incluye.
+            // Usar lambda_vivo aquí volvería a aplicar los multiplicadores dentro del motor.
+            const lamBaseL = num(s.lambda_base_l);
+            const lamBaseV = num(s.lambda_base_v);
+            const lamL = (lamBaseL !== null && lamBaseL > 0.2) ? lamBaseL : 1.35;
+            const lamV = (lamBaseV !== null && lamBaseV > 0.2) ? lamBaseV : 1.15;
+            // Sin forma histórica en el snapshot: se prefiere no inventarla.
+            const formaL = null;
+            const formaV = null;
+            const liveH = num(s.live_h), liveD = num(s.live_d), liveA = num(s.live_a);
+            const cuotasLive = (liveH > 1.01 && liveA > 1.01) ? {
+                H: liveH, D: liveD, A: liveA,
+                lineaTotales: num(s.live_linea), Over: num(s.live_over), Under: num(s.live_under)
             } : null;
 
             const est = VIVO.calcularEstadoEnVivo({
@@ -165,12 +164,18 @@ async function ejecutarValidacionReal() {
                     proximoGolScorer: s.primer_gol_resto === 'local' || s.primer_gol_resto === 'visitante' ? s.primer_gol_resto : null
                 });
                 if (ev === 'GANADA' || ev === 'PERDIDA') {
-                    const cuotaRef = estimarCuotaConservadora(sel.jugada.clave, min, gL, gV, sel.jugada.cuotaMercado);
+                    // Cero cuotas sintéticas: si no hay precio real, la jugada no entra al ROI.
+                    const cuotaRef = Number(sel.jugada.cuotaMercado);
+                    if (!(Number.isFinite(cuotaRef) && cuotaRef >= 1.35)) {
+                        sinCuotaEnPartido = true;
+                        continue;
+                    }
                     emitida = { ev, tipo: sel.jugada.tipo, clave: sel.jugada.clave, cuotaRef };
                     break;
                 }
             }
         }
+        if (!emitida && sinCuotaEnPartido) omitidasSinCuotaReal++;
 
         if (emitida) {
             newTotal++;
@@ -198,6 +203,14 @@ async function ejecutarValidacionReal() {
     const resultado = {
         snapshotsRealesCerrados: snapsRows.length,
         partidosRealesUnicos: pids.length,
+        omitidasSinCuotaReal,
+        partidosSinLambdaBase,
+        limitaciones: [
+            'Sin forma histórica por snapshot: el replay no incluye la forma previa real.',
+            'Sin commentary/eventos minuto a minuto: solo stats agregadas del snapshot.',
+            'Solo entran al ROI jugadas con cuota de mercado real >= 1.35.',
+            'Si falta lambda_base, se usa un prior 1.35/1.15; ver partidosSinLambdaBase.'
+        ],
         totalHistoricoReal: {
             anterior: { jugadas: oldTotal, aciertos: oldG, fallos: oldP, pct: +(100 * oldG / Math.max(oldTotal, 1)).toFixed(1) },
             actual: {

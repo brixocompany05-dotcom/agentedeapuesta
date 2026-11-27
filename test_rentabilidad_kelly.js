@@ -1,5 +1,8 @@
 'use strict';
 
+// La suite prueba la lógica pura de tickets; el bloqueo por gate se testea aparte.
+process.env.PERMITIR_APUESTAS_SIN_GATE = '1';
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');

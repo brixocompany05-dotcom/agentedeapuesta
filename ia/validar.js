@@ -63,7 +63,7 @@ function ejecutar() {
     console.log(`  Yield                  : ${fmt(salida.metricas.yieldPct)}%  IC95 [${(salida.metricas.yieldIC95 || []).join(', ')}]`);
     console.log('---------------------------------------------------------------');
     for (const r of reglas) console.log(`  ${r.ok ? '✅' : '❌'} ${r.nombre}: ${fmt(r.valor)} (requerido ${r.esperado})`);
-    console.log(`\n  RESULTADO: ${pasado ? '✅ PASS — modelo promovible' : '❌ FAIL — el agente queda en modo SIN EDGE'}`);
+    console.log(`\n  RESULTADO: ${pasado ? '✅ PASS — modelo promovible' : '❌ FAIL — sin edge demostrado; operar solo en paper/experimental'}`);
     console.log(`  Motivo: ${salida.motivo}`);
     console.log(`  Modelo activo aprobado: ${salida.activosAprobados ? 'SÍ' : 'NO'}`);
     console.log(`  Auditoría: ${RUTAS.umbral}\n`);

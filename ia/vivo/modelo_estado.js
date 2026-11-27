@@ -743,7 +743,9 @@ function calcularEstadoEnVivo(ctx) {
         for (let j = 0; j <= MAX_G; j++) {
             const fL = g0L + i;
             const fV = g0V + j;
-            const tau = Math.max(U.tauDC(fL, fV, lambdaVivoL, lambdaVivoV, ctx.rho), 0.05);
+            // La corrección Dixon-Coles debe usar los lambdas de la distribución
+            // que se está modelando (goles RESTANTES), no los del partido completo.
+            const tau = Math.max(U.tauDC(fL, fV, lambdaRemL, lambdaRemV, ctx.rho), 0.05);
             const p = Math.max(pmfL[i] * pmfV[j] * tau, 0);
             masa += p;
             distRaw.push([fL, fV, p]);

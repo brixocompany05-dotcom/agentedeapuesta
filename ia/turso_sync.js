@@ -29,6 +29,7 @@ const TABLAS_SQLITE = [
     { tabla: 'predicciones_ia', idCol: 'id' },
     { tabla: 'predicciones_previa', idCol: 'partido_id' },
     { tabla: 'decisiones_ia', idCol: 'id' },
+    { tabla: 'decisiones_ia_log', idCol: 'id' },
     { tabla: 'tickets_historial', idCol: 'id' },
     { tabla: 'calibracion_algoritmo', idCol: 'liga_id' },
     { tabla: 'eventos_aprendizaje', idCol: 'id' },

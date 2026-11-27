@@ -16,6 +16,7 @@ const CLIMA = require('./clima_estadio');
 const PLANTILLA_XG = require('./plantilla_xg');
 const FOTMOB = require('./fotmob_cliente');
 const IA_TR = require('./ia_tiempo_real');
+const MODO_OP = require('../modo_operacion');
 const {
     obtenerPartidosGlobal,
     obtenerResumenEnVivoESPN,
@@ -1281,6 +1282,8 @@ function prioridadLigaPrevia(ligaId, ligaNombre) {
 }
 
 function construirTicketsPrevia(oportunidades = [], opts = {}) {
+    const gate = MODO_OP.apuestasPermitidas();
+    if (!gate.permitido && opts.permitirSinGate !== true) return [];
     return ARMADOR.construirTickets(oportunidades, {
         exigirCuotaReal: opts.exigirCuotaReal !== false,
         prioridadLigaFn: prioridadLigaPrevia,
@@ -1289,9 +1292,26 @@ function construirTicketsPrevia(oportunidades = [], opts = {}) {
     });
 }
 
+function avisoGatePrevia() {
+    try {
+        const est = require('../parametros').estado();
+        return est?.aprobado
+            ? ''
+            : '⚠️ <i>Modelo no aprobado por el gate de validación (sin edge demostrado). Modo experimental.</i>\n\n';
+    } catch (_) {
+        return '';
+    }
+}
+
 function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluados = 0) {
+    const gate = MODO_OP.apuestasPermitidas();
+    if (!gate.permitido) {
+        return `${avisoGatePrevia()}📅 <b>TICKETS DE HOY</b> (0 de ${totalProgramados})\n` +
+            `No se arman tickets: ${gate.motivo}\n` +
+            `<i>El sistema puede seguir analizando partidos, pero no recomienda apuestas hasta que el gate pase.</i>`;
+    }
     if (!Array.isArray(tickets) || !tickets.length) {
-        return `📅 <b>TICKETS DE HOY</b> (0 de ${totalProgramados})\n` +
+        return `${avisoGatePrevia()}📅 <b>TICKETS DE HOY</b> (0 de ${totalProgramados})\n` +
             `Se evaluaron ${totalEvaluados} partidos programados, pero ninguno superó el filtro de valor (>= 1.45).\n` +
             `<i>No armo tickets con cuotas basura ni relleno.</i>`;
     }
@@ -1331,7 +1351,7 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
     };
 
     const totalJugadas = tickets.reduce((s, t) => s + t.patas.length, 0);
-    let msg = `📅 <b>TICKETS DE HOY</b> · ${tickets.length} ticket${tickets.length === 1 ? '' : 's'} (${totalJugadas} jugada${totalJugadas === 1 ? '' : 's'})\n\n`;
+    let msg = avisoGatePrevia() + `📅 <b>TICKETS DE HOY</b> · ${tickets.length} ticket${tickets.length === 1 ? '' : 's'} (${totalJugadas} jugada${totalJugadas === 1 ? '' : 's'})\n\n`;
 
     for (const tk of tickets) {
         const patasA = [];

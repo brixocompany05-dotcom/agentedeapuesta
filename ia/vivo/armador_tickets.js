@@ -39,6 +39,13 @@ function esPataAptaCombo(a, { exigirCuotaReal = true, permitirHT = false } = {})
     const j = a.seleccion.jugada;
     const cl = String(j.clave || '').toUpperCase();
     if (!permitirHT && cl.startsWith('HT_')) return false;
+    // Una jugada bloqueada por el modelo nunca entra a un ticket, ni siquiera
+    // si viene con una cuota de referencia.
+    if (j.bloqueo) return false;
+    // `cuotaMercado` es la cuota verificada; `cuota` es un campo de referencia
+    // de los candidatos compactos y no debe usarse para armar un ticket real.
+    const cuotaMercado = Number(j.cuotaMercado);
+    if (exigirCuotaReal && !(Number.isFinite(cuotaMercado) && cuotaMercado >= CUOTA_MIN_PATA)) return false;
 
     const cuota = extraerCuotaPata(a);
     const ev = extraerEvPata(a);

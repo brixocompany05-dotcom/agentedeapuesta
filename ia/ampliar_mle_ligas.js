@@ -133,6 +133,21 @@ async function ampliarMLE() {
     for (const item of LIGAS_EXTRA) {
         const todas = [];
         const conteo = {};
+        // Colapsa variantes que solo difieren en mayúsculas/acentos/puntuación
+        // (ej. "Colon Santa FE" y "Colon Santa Fe") antes de ajustar el modelo.
+        const canon = new Map();
+        const canonizarEquipo = (nombre) => {
+            const raw = String(nombre || '').trim();
+            const k = raw.normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .toLowerCase()
+                .replace(/[^a-z0-9 ]/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim();
+            if (!k) return raw;
+            if (!canon.has(k)) canon.set(k, raw);
+            return canon.get(k);
+        };
         for (const u of item.urls) {
             try {
                 const resp = await fetch(u, { signal: AbortSignal.timeout(12000) });
@@ -140,6 +155,8 @@ async function ampliarMLE() {
                 const txt = await resp.text();
                 const parsed = parsearCSVCrudo(txt, item.desdeAnio || 2021);
                 for (const f of parsed) {
+                    f.local = canonizarEquipo(f.local);
+                    f.visita = canonizarEquipo(f.visita);
                     todas.push(f);
                     conteo[f.local] = (conteo[f.local] || 0) + 1;
                     conteo[f.visita] = (conteo[f.visita] || 0) + 1;
