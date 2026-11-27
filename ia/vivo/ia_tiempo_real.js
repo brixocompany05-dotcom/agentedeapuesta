@@ -271,6 +271,13 @@ async function consultarVeredictoBatchIA(analisisLista, {
     const tok = Number(maxTokens) > 0 ? Number(maxTokens) : 8192;
 
     let ultimoMotivo = 'sin respuesta IA';
+    const inicioBatch = Date.now();
+    const esErrorNoReintentable = (msg, err = null) => Boolean(
+        err?.name === 'AbortError' ||
+        err?.name === 'TimeoutError' ||
+        /401|402|429|rate.?limit|circuito|abort|timeout|timed.?out|tiempo de espera/i.test(String(msg || ''))
+    );
+
     for (let intento = 1; intento <= 2; intento++) {
         try {
             const resp = await llamarFn(prompt, {
@@ -284,7 +291,7 @@ async function consultarVeredictoBatchIA(analisisLista, {
             });
             if (!resp || !resp.ok || !resp.texto) {
                 ultimoMotivo = resp?.motivo || 'sin respuesta IA';
-                if (/401|402|429|rate.?limit|circuito/i.test(ultimoMotivo)) break;
+                if (esErrorNoReintentable(ultimoMotivo)) break;
             } else {
                 const arr = parsearJsonDecisiones(resp.texto);
                 if (arr && arr.length) {
@@ -304,9 +311,13 @@ async function consultarVeredictoBatchIA(analisisLista, {
             }
         } catch (e) {
             ultimoMotivo = e?.message || 'error IA';
+            if (esErrorNoReintentable(ultimoMotivo, e)) break;
         }
-        if (intento === 1 && !process.env.NODE_TEST_CONTEXT) {
-            await new Promise(r => setTimeout(r, 600));
+        if (intento === 1) {
+            if ((Date.now() - inicioBatch) > toMs * 0.6) break;
+            if (!process.env.NODE_TEST_CONTEXT) {
+                await new Promise(r => setTimeout(r, 600));
+            }
         }
     }
     return { usado: false, iaIntentada: true, decisiones: new Map(), thinkingActivo: !sinThinking, motivo: ultimoMotivo };
@@ -362,6 +373,87 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
     return true;
 }
 
+async function ejecutarAuditoriaBatch(oportunidades, {
+    esEnVivo = false,
+    subLista = null,
+    maxPorSublote = 4,
+    timeoutDefecto = 75000
+} = {}, opts = {}) {
+    if (!Array.isArray(oportunidades) || !oportunidades.length) return oportunidades || [];
+    const sub = Array.isArray(subLista) ? subLista : oportunidades;
+    const origMap = new Map();
+    for (const op of sub) {
+        const pid = String(op?.info?.partidoId || '');
+        if (pid && op?.seleccion?.jugada) origMap.set(pid, { ...op.seleccion.jugada });
+    }
+
+    const chunks = [];
+    for (let i = 0; i < sub.length; i += maxPorSublote) {
+        chunks.push(sub.slice(i, i + maxPorSublote));
+    }
+
+    const resultadosChunks = await Promise.all(chunks.map(c => consultarVeredictoBatchIA(c, {
+        esEnVivo,
+        sinThinking: false,
+        maxTokens: opts.maxTokens || 8192,
+        responderOverride: opts.responderOverride,
+        memoriaOverride: opts.memoriaOverride,
+        timeoutMs: opts.timeoutMs || timeoutDefecto,
+        forzarDisponibilidadEnTest: opts.forzarDisponibilidadEnTest,
+        configOverride: opts.configOverride,
+        circuitoOverride: opts.circuitoOverride
+    })));
+
+    const decisionesTotales = new Map();
+    let huboUsado = false;
+    let huboIntentada = false;
+    let motivoFallo = null;
+    for (const r of resultadosChunks) {
+        if (r?.iaIntentada) huboIntentada = true;
+        if (r?.usado) {
+            huboUsado = true;
+            for (const [k, v] of r.decisiones.entries()) decisionesTotales.set(k, v);
+        } else if (r?.motivo && !motivoFallo) {
+            motivoFallo = r.motivo;
+        }
+    }
+
+    if (!huboUsado) {
+        if (huboIntentada) {
+            for (const op of oportunidades) {
+                if (op?.seleccion) {
+                    op.seleccion.iaFallo = true;
+                    op.seleccion.iaFalloMotivo = motivoFallo || 'IA no disponible';
+                }
+            }
+        }
+        return oportunidades;
+    }
+
+    const filtradas = [];
+    for (const op of oportunidades) {
+        const pid = String(op?.info?.partidoId || '');
+        const dec = decisionesTotales.get(pid);
+        if (dec) {
+            const jOrig = origMap.get(pid);
+            aplicarDecisionIA(op, dec, esEnVivo);
+            if (op.seleccion) op.seleccion.thinkingActivo = true;
+            AUD_IA.registrarDecisionIA(op, jOrig, dec, {
+                esEnVivo,
+                thinkingActivo: true,
+                registrarOficial: opts.registrarOficial,
+                dbOverride: opts.dbOverride
+            });
+            if (!op.seleccion?.operar || !op.seleccion?.jugada) continue;
+        } else if (huboIntentada && motivoFallo && origMap.has(pid) && op?.seleccion) {
+            op.seleccion.iaFallo = true;
+            op.seleccion.iaFalloMotivo = motivoFallo;
+        }
+        filtradas.push(op);
+    }
+    return filtradas;
+}
+
 async function auditarBatchPrevia(oportunidades, opts = {}) {
     if (!Array.isArray(oportunidades) || !oportunidades.length) return oportunidades || [];
     const ordenadasIA = oportunidades.slice().sort((a, b) => {
@@ -370,111 +462,24 @@ async function auditarBatchPrevia(oportunidades, opts = {}) {
         if (cA !== cB) return cB - cA;
         return (Number(b?.seleccion?.jugada?.ev) || 0) - (Number(a?.seleccion?.jugada?.ev) || 0);
     });
-    const maxBatch = Math.min(ordenadasIA.length, 8);
-    const sub = ordenadasIA.slice(0, maxBatch);
-    const origMap = new Map();
-    for (const op of sub) {
-        const pid = String(op?.info?.partidoId || '');
-        if (pid && op?.seleccion?.jugada) origMap.set(pid, { ...op.seleccion.jugada });
-    }
-
-    // Análisis completo SIN recorte de tokens ni thinking desactivado
-    const res = await consultarVeredictoBatchIA(sub, {
+    const sub = ordenadasIA.slice(0, Math.min(ordenadasIA.length, 8));
+    return ejecutarAuditoriaBatch(oportunidades, {
         esEnVivo: false,
-        sinThinking: false,
-        maxTokens: opts.maxTokens || 8192,
-        responderOverride: opts.responderOverride,
-        memoriaOverride: opts.memoriaOverride,
-        timeoutMs: opts.timeoutMs || 75000,
-        forzarDisponibilidadEnTest: opts.forzarDisponibilidadEnTest,
-        configOverride: opts.configOverride,
-        circuitoOverride: opts.circuitoOverride
-    });
-    if (!res.usado) {
-        if (res.iaIntentada) {
-            for (const op of oportunidades) {
-                if (op?.seleccion) {
-                    op.seleccion.iaFallo = true;
-                    op.seleccion.iaFalloMotivo = res.motivo || 'IA no disponible';
-                }
-            }
-        }
-        return oportunidades;
-    }
-
-    const filtradas = [];
-    for (const op of oportunidades) {
-        const pid = String(op?.info?.partidoId || '');
-        const dec = res.decisiones.get(pid);
-        if (dec) {
-            const jOrig = origMap.get(pid);
-            aplicarDecisionIA(op, dec, false);
-            if (op.seleccion) op.seleccion.thinkingActivo = true;
-            AUD_IA.registrarDecisionIA(op, jOrig, dec, {
-                esEnVivo: false,
-                thinkingActivo: true,
-                registrarOficial: opts.registrarOficial,
-                dbOverride: opts.dbOverride
-            });
-            if (!op.seleccion?.operar || !op.seleccion?.jugada) continue;
-        }
-        filtradas.push(op);
-    }
-
-    return filtradas;
+        subLista: sub,
+        maxPorSublote: 4,
+        timeoutDefecto: 75000
+    }, opts);
 }
 
 async function auditarBatchVivo(oportunidades, opts = {}) {
     if (!Array.isArray(oportunidades) || !oportunidades.length) return oportunidades || [];
-    const maxBatch = Math.min(oportunidades.length, 6);
-    const sub = oportunidades.slice(0, maxBatch);
-    const origMap = new Map();
-    for (const op of sub) {
-        const pid = String(op?.info?.partidoId || '');
-        if (pid && op?.seleccion?.jugada) origMap.set(pid, { ...op.seleccion.jugada });
-    }
-    const res = await consultarVeredictoBatchIA(sub, {
+    const sub = oportunidades.slice(0, Math.min(oportunidades.length, 6));
+    return ejecutarAuditoriaBatch(oportunidades, {
         esEnVivo: true,
-        sinThinking: false,
-        maxTokens: opts.maxTokens || 8192,
-        responderOverride: opts.responderOverride,
-        memoriaOverride: opts.memoriaOverride,
-        timeoutMs: opts.timeoutMs || 70000,
-        forzarDisponibilidadEnTest: opts.forzarDisponibilidadEnTest,
-        configOverride: opts.configOverride,
-        circuitoOverride: opts.circuitoOverride
-    });
-    if (!res.usado) {
-        if (res.iaIntentada) {
-            for (const op of oportunidades) {
-                if (op?.seleccion) {
-                    op.seleccion.iaFallo = true;
-                    op.seleccion.iaFalloMotivo = res.motivo || 'IA no disponible';
-                }
-            }
-        }
-        return oportunidades;
-    }
-
-    const filtradas = [];
-    for (const op of oportunidades) {
-        const pid = String(op?.info?.partidoId || '');
-        const dec = res.decisiones.get(pid);
-        if (dec) {
-            const jOrig = origMap.get(pid);
-            aplicarDecisionIA(op, dec, true);
-            if (op.seleccion) op.seleccion.thinkingActivo = true;
-            AUD_IA.registrarDecisionIA(op, jOrig, dec, {
-                esEnVivo: true,
-                thinkingActivo: true,
-                registrarOficial: opts.registrarOficial,
-                dbOverride: opts.dbOverride
-            });
-            if (!op.seleccion?.operar || !op.seleccion?.jugada) continue;
-        }
-        filtradas.push(op);
-    }
-    return filtradas;
+        subLista: sub,
+        maxPorSublote: 3,
+        timeoutDefecto: 70000
+    }, opts);
 }
 
 async function evaluarPartidoIndividualIA(analisis, {

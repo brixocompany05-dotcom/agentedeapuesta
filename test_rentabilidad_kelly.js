@@ -893,7 +893,7 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
         responderOverride: async (_p, opts) => {
             intentosRetry++;
             ticketTimeoutVisto = opts.timeoutMs;
-            if (intentosRetry === 1) return { ok: false, texto: null, motivo: 'timeout temporal' };
+            if (intentosRetry === 1) return { ok: false, texto: null, motivo: 'HTTP 502 error temporal de gateway' };
             return {
                 ok: true,
                 texto: JSON.stringify({ decisiones: [{ id: 'MR1', operar: false, claveElegida: null, razon: 'Veto tras reintento en ticket manual.' }] })
@@ -1074,4 +1074,37 @@ test('18. Correcciones auditoría: CLV solo PREVIA (nunca VIVO), aviso con circu
         cambios: { unidadesDelta: 0 }
     });
     assert.equal(critVeinteVetos.estado, 'QUITAR_O_AFLOJAR_IA');
+
+    // 4) No reintentar ante timeout/abort (evita 75s+75s = 150s) y sublotes paralelos (6 partidos -> 4+2)
+    let intentosTimeout = 0;
+    const opTO = mkOp('TO1');
+    await IA_TR.auditarBatchPrevia([opTO], {
+        registrarOficial: false,
+        memoriaOverride: null,
+        responderOverride: async () => {
+            intentosTimeout++;
+            return { ok: false, texto: null, motivo: 'No se pudo conectar con MiMo: The operation was aborted due to timeout' };
+        }
+    });
+    assert.equal(intentosTimeout, 1, 'No debe reintentar cuando el fallo fue un timeout');
+    assert.equal(opTO.seleccion.iaFallo, true);
+
+    const lote6 = [1, 2, 3, 4, 5, 6].map(i => mkOp(`SUB_${i}`));
+    const tamanosSublotes = [];
+    const resSub = await IA_TR.auditarBatchPrevia(lote6, {
+        registrarOficial: false,
+        memoriaOverride: null,
+        responderOverride: async (prompt) => {
+            const parsed = JSON.parse(prompt.slice(prompt.indexOf('{')));
+            tamanosSublotes.push(parsed.partidos.length);
+            return {
+                ok: true,
+                texto: JSON.stringify({
+                    decisiones: parsed.partidos.map(p => ({ id: p.id, operar: true, claveElegida: 'L', razon: 'Aprobado sublote.' }))
+                })
+            };
+        }
+    });
+    assert.deepEqual(tamanosSublotes.sort((a, b) => b - a), [4, 2], 'Lote de 6 previa debe dividirse en sublotes paralelos de max 4');
+    assert.equal(resSub.length, 6);
 });
