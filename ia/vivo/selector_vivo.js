@@ -1428,11 +1428,26 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
 
     if (!oportunidades.length) {
         const omitTxt = omitidosCount > 0 ? ` · ${omitidosCount} ya entregados` : '';
+        const revisados = resultados
+            .filter(r => r?.info && !omitidos.has(String(r.info?.partidoId || '')))
+            .slice(0, 4)
+            .map(r => {
+                const inf = r.info;
+                const ligaVis = etiquetaLigaVisible(inf.ligaId, inf.ligaNombre);
+                const estTxt = inf.estado || `${inf.minuto || 0}'`;
+                const marc = `${inf.local?.goles ?? 0}-${inf.visitante?.goles ?? 0}`;
+                const motivos = Array.isArray(r.seleccion?.motivos) ? r.seleccion.motivos : [];
+                const razon = motivos.find(m => m && !/^En cancha/i.test(m)) || r.seleccion?.decision || 'Sin ventaja estadística clara';
+                return `• <b>${inf.local?.nombre || 'Local'} ${marc} ${inf.visitante?.nombre || 'Visita'}</b> (${estTxt} · ${ligaVis}): ${String(razon).replace(/%/g, ' pct')}`;
+            });
+        const bloqueRev = revisados.length
+            ? `\n\n<b>En juego revisados:</b>\n${revisados.join('\n')}`
+            : '';
         return {
             totalEnVivo: vivos.length,
             oportunidades: [],
             omitidosCount,
-            texto: `<b>RADAR EN VIVO (${vivos.length} en juego${omitTxt})</b>\nNo hay partidos nuevos con pronóstico claro en este momento. Cuando otro partido cumpla el criterio aparecerá en la próxima tanda.`
+            texto: `<b>RADAR EN VIVO (${vivos.length} en juego${omitTxt})</b>\nNo hay partidos nuevos con pronóstico claro en este momento.${bloqueRev}\n\n<i>Cuando otro partido cumpla el criterio aparecerá aquí o en la próxima tanda.</i>`
         };
     }
 
