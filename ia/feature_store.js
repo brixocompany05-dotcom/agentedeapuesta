@@ -173,8 +173,11 @@ function _parsearFila(fila, liga, temp, indice) {
         };
 
         // CIERRE: SOLO Pinnacle, SOLO benchmark. Nunca entra en features.
+        // Las temporadas nuevas usan PPCH/PPCD/PPCA; las viejas PSCH/PSCD/PSCA.
         const cierrePinnacle = {
-            H: num(fila.PSCH), D: num(fila.PSCD), A: num(fila.PSCA)
+            H: num(fila.PSCH) ?? num(fila.PPCH),
+            D: num(fila.PSCD) ?? num(fila.PPCD),
+            A: num(fila.PSCA) ?? num(fila.PPCA)
         };
 
         return {

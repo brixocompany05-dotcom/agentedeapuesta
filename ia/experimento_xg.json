@@ -1,0 +1,146 @@
+{
+  "generadoEn": "2026-11-27T21:59:00.689Z",
+  "fotmobPartidos": 1659,
+  "partidosConXg": 1404,
+  "filasConHistorial": 1223,
+  "train": 846,
+  "test": 377,
+  "epocas": 160,
+  "resultados": [
+    {
+      "nombre": "DC fundamental",
+      "n": 377,
+      "logLoss": 0.96082,
+      "brier": 0.56851,
+      "apuestas": 286,
+      "aciertoPct": 25.52,
+      "yieldPct": -7.94,
+      "yieldIC95": [
+        -28.42,
+        12.55
+      ],
+      "clvMedioPct": 2.59,
+      "bateCierrePct": 50
+    },
+    {
+      "nombre": "Mercado apertura",
+      "n": 377,
+      "logLoss": 0.94464,
+      "brier": 0.55779,
+      "apuestas": 0,
+      "aciertoPct": null,
+      "yieldPct": null,
+      "yieldIC95": [
+        null,
+        null
+      ],
+      "clvMedioPct": null,
+      "bateCierrePct": null
+    },
+    {
+      "nombre": "ML base",
+      "n": 377,
+      "logLoss": 0.9719,
+      "brier": 0.5765,
+      "apuestas": 292,
+      "aciertoPct": 29.11,
+      "yieldPct": -16.85,
+      "yieldIC95": [
+        -33.31,
+        -0.39
+      ],
+      "clvMedioPct": 3.31,
+      "bateCierrePct": 66.1
+    },
+    {
+      "nombre": "ML + contexto",
+      "n": 377,
+      "logLoss": 0.96842,
+      "brier": 0.57634,
+      "apuestas": 321,
+      "aciertoPct": 33.96,
+      "yieldPct": -9.94,
+      "yieldIC95": [
+        -25.44,
+        5.56
+      ],
+      "clvMedioPct": 3.11,
+      "bateCierrePct": 63.9
+    },
+    {
+      "nombre": "ML + contexto + xG (sin bajas/árbitro)",
+      "n": 377,
+      "logLoss": 0.96081,
+      "brier": 0.56952,
+      "apuestas": 336,
+      "aciertoPct": 41.07,
+      "yieldPct": 4.04,
+      "yieldIC95": [
+        -11.46,
+        19.54
+      ],
+      "clvMedioPct": 3.4,
+      "bateCierrePct": 65.5
+    },
+    {
+      "nombre": "ML + contexto + xG",
+      "n": 377,
+      "logLoss": 0.95438,
+      "brier": 0.56467,
+      "apuestas": 349,
+      "aciertoPct": 45.27,
+      "yieldPct": 9.68,
+      "yieldIC95": [
+        -5.16,
+        24.51
+      ],
+      "clvMedioPct": 2.95,
+      "bateCierrePct": 63
+    },
+    {
+      "nombre": "ML xG core + mercado 50/50",
+      "n": 377,
+      "logLoss": 0.93991,
+      "brier": 0.55578,
+      "apuestas": 240,
+      "aciertoPct": 38.33,
+      "yieldPct": 5.32,
+      "yieldIC95": [
+        -13.55,
+        24.18
+      ],
+      "clvMedioPct": 3.37,
+      "bateCierrePct": 64.2
+    },
+    {
+      "nombre": "ML xG + mercado 50/50",
+      "n": 377,
+      "logLoss": 0.93629,
+      "brier": 0.55322,
+      "apuestas": 271,
+      "aciertoPct": 43.17,
+      "yieldPct": 10.23,
+      "yieldIC95": [
+        -7.29,
+        27.74
+      ],
+      "clvMedioPct": 2.87,
+      "bateCierrePct": 62
+    },
+    {
+      "nombre": "Mercado cierre (benchmark)",
+      "n": 377,
+      "logLoss": 0.94194,
+      "brier": 0.55612,
+      "apuestas": 0,
+      "aciertoPct": null,
+      "yieldPct": null,
+      "yieldIC95": [
+        null,
+        null
+      ],
+      "clvMedioPct": null,
+      "bateCierrePct": null
+    }
+  ]
+}

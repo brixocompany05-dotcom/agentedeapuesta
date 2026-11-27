@@ -44,25 +44,26 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 108 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 110 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
 - **`/status` observable:** incluye frescura de datos, estado del circuito IA, sync de Turso, conteos de `decisiones_ia`, `decisiones_ia_log`, predicciones y tickets, gate y `apuestasPermitidas`.
 
-## Fase 0: experimento de contexto (gratis)
+## Fase 0: contexto + xG (gratis)
 
-`npm run experimento:contexto` agrega H2H, casa/fuera, tabla y congestión sobre el feature store existente. Resultado en 9.360 filas walk-forward:
+`npm run experimento:contexto` agrega H2H, casa/fuera, tabla y congestión. Resultado en 9.360 filas walk-forward: el contexto **no mejoró** el log-loss (ML base 0,97107; con contexto 0,97632; mercado cierre 0,96591) y se descartó.
 
-| Política | Log-loss | Yield | CLV |
-|---|---:|---:|---:|
-| DC fundamental | 1,00048 | -12,63% | -4,00% |
-| ML base | 0,97107 | -5,67% | -2,05% |
-| ML + contexto | 0,97632 | -3,44% | -2,19% |
-| ML contexto + mercado 50/50 | 0,96901 | -3,32% | -2,40% |
-| Mercado cierre | 0,96591 | — | — |
+Para xG se backfillearon 1.659 partidos de las 5 ligas con FotMob (`npm run backfill:fotmob`), gratis. `npm run experimento:xg` probó 377 partidos de la 2026-27:
 
-Las features de contexto **no mejoraron** el log-loss y se descartan. El xG histórico gratuito no está disponible de forma confiable: Understat devuelve página de error y FBref bloquea con 403. El siguiente paso requiere API paga o recolección forward.
+| Política | Log-loss | Yield | CLV | Cierre |
+|---|---:|---:|---:|---:|
+| DC fundamental | 0,96082 | -7,94% | +2,59% | 0,94194 |
+| ML + contexto + xG (sin bajas/árbitro) | 0,96081 | +4,04% | +3,40% | — |
+| ML + contexto + xG (con bajas/árbitro) | 0,95438 | +9,68% | +2,95% | — |
+| ML xG + mercado 50/50 | **0,93629** | +10,23% | +2,87% | — |
+
+**Cuidado:** muestra chica (377 partidos, una temporada), IC de yield incluye 0 y parte de la mejora viene de bajas/árbitro, que puede tener fuga. **No es edge demostrado.** Es la primera señal positiva y justifica completar el backfill y validar en más temporadas. Understat/FBref bloquean scraping; FotMob sí funciona.
 
 ## Seguridad operativa
 
