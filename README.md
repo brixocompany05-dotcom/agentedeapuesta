@@ -4,6 +4,8 @@ Motor cuantitativo de análisis futbolístico en **pre-partido** (`/hoy`, `/tick
 
 > **Filosofía del proyecto:** cero cuotas inventadas en tickets; si no hay precio real, no se arma ticket. Los precios derivados de 1X2 se usan solo como referencia y se etiquetan como derivados. Medición empírica de cada decisión contra el resultado real y contra la cuota de cierre (**CLV**).
 
+> **Estado en lenguaje simple:** [ESTADO.md](ESTADO.md).
+
 ---
 
 ## Arquitectura actual (lo que corre hoy)
@@ -50,7 +52,7 @@ npm run scorecard
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
 - **`/status` observable:** incluye frescura de datos, estado del circuito IA, sync de Turso, conteos de `decisiones_ia`, `decisiones_ia_log`, predicciones y tickets, gate y `apuestasPermitidas`.
 
-## Fase 0: contexto y foco en una liga (gratis)
+## Fase 0: qué probamos y qué descartamos (gratis)
 
 `npm run experimento:contexto` agrega H2H, casa/fuera, tabla y congestión. Resultado en 9.360 filas walk-forward: el contexto **no mejoró** el log-loss (ML base 0,97107; con contexto 0,97632; mercado cierre 0,96591) y se descartó.
 
@@ -66,7 +68,7 @@ El xG histórico se probó con un backfill temporal de FotMob y **se descartó**
 | Bundesliga | 612 | 0,98379 | 0,96602 | 0,97167 | +0,00565 |
 | Ligue 1 | 612 | 0,98010 | 0,95643 | 0,96593 | +0,00950 |
 
-Serie A es la única donde la mezcla batió al cierre, y por solo 0,0015 (dentro del ruido). No hay edge estable en ninguna liga. **Conclusión operativa:** dejar de repartir esfuerzo en 5 ligas. Foco en **Serie A** y en información que el mercado tarda en precio (alineaciones confirmadas, movimiento de cuotas). No se vuelve a invertir en backfill de xG.
+Serie A fue la única con señal positiva, pero por solo 0,0015 y sin estabilidad por temporada: es ruido. **No hay edge estable en ninguna liga.** La liga no es la ventaja; es una decisión operativa para reducir variables. Propuesta: **LaLiga** por volumen (869 partidos de holdout) y familiaridad, no por señal. El próximo paso es un piloto de alineaciones confirmadas y movimiento de cuotas; no más backfill de xG.
 
 ## Seguridad operativa
 
