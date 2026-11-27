@@ -791,6 +791,10 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 bloqueos.push(`Sin valor esperado positivo (${cand.clave} @ ${cand.cuotaMercado.toFixed(2)}, EV ${(cand.ev * 100).toFixed(1)} pct < 0 pct): descartada.`);
                 continue;
             }
+            if (cand.ev >= 0.36 && Number.isFinite(cand.probMercadoLive) && cand.probMercadoLive < 0.48 && (probBruta - cand.probMercadoLive) >= 0.20) {
+                bloqueos.push(`Cuota live congelada o desfasada (${cand.clave} @ ${cand.cuotaMercado.toFixed(2)}, EV irreal +${(cand.ev * 100).toFixed(0)} pct): descartada para esperar actualización de la casa.`);
+                continue;
+            }
             ajusteValorLive = 0.14 + U.clamp(0.55 * cand.ev, 0, 0.22);
             if (cand.cuotaMercado >= 1.55 && cand.cuotaMercado <= 2.60) ajusteValorLive += 0.04;
         } else if (probBruta > 0.73) {

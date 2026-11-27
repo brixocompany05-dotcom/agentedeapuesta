@@ -358,4 +358,24 @@ test('7. Selección en vivo realista por +EV: escala shots con minuto, evalúa �
     assert.equal(selOverArea.operar, true);
     assert.equal(selOverArea.jugada.clave, 'OVER_1.5');
     assert.ok(selOverArea.jugada.ev >= 0.05);
+
+    // C) Blindaje contra cuota live congelada tras gol reciente (ej. 1-1 min 50 con Over 2.5 @ 2.17 atrasado = EV +43% irreal)
+    const estStale = VIVO.calcularEstadoEnVivo({
+        minuto: 50, golesLocal: 1, golesVisita: 1,
+        statsL: { shotsOnTarget: 2, totalShots: 10, shotsInsideBox: 5, wonCorners: 4, possessionPct: 52 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, shotsInsideBox: 2, wonCorners: 0, possessionPct: 48 },
+        telemetriaDisponible: true, lambdaBaseL: 1.35, lambdaBaseV: 1.35, rho: -0.04,
+        cuotasLive: { H: 7.0, D: 3.35, A: 1.588, lineaTotales: 2.5, Over: 2.17, Under: 1.592 }
+    });
+    const selStale = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'STALE_11_50', ligaId: 'mex.1', ligaNombre: 'Liga MX', minuto: 50, estado: "50'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 7.0, D: 3.35, A: 1.588, lineaTotales: 2.5, Over: 2.17, Under: 1.592 } },
+            local: { nombre: 'Pachuca', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Guadalajara', goles: 1, rojas: 0 }
+        },
+        estado: estStale
+    });
+    assert.equal(selStale.operar && selStale.jugada?.clave === 'OVER_2.5', false, 'Debe bloquear Over 2.5 @ 2.17 congelado de 0-1 cuando ya van 1-1');
 });

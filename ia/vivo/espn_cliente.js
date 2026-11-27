@@ -1112,36 +1112,66 @@ function combinarCuotasConFiveDollar(base, c5) {
     };
     if (c5.live) {
         if (base.live) {
-            const mapaTotales = {
-                ...(c5.live.totalesPorLinea || {}),
-                ...(base.live.totalesPorLinea || {})
-            };
-            if (Number.isFinite(Number(base.live.lineaTotales)) && (base.live.Over > 1.01 || base.live.Under > 1.01)) {
+            const pOverBase = (base.live.Over > 1.01 && base.live.Under > 1.01)
+                ? ((1 / base.live.Over) / ((1 / base.live.Over) + (1 / base.live.Under)))
+                : null;
+            const c5PairBaseLine = (Number.isFinite(Number(base.live.lineaTotales)) && c5.live.totalesPorLinea)
+                ? c5.live.totalesPorLinea[String(Number(base.live.lineaTotales))]
+                : null;
+            const pOverC5EnLineaBase = (c5PairBaseLine?.Over > 1.01 && c5PairBaseLine?.Under > 1.01)
+                ? ((1 / c5PairBaseLine.Over) / ((1 / c5PairBaseLine.Over) + (1 / c5PairBaseLine.Under)))
+                : null;
+            const pHBase = (base.live.H > 1.01 && base.live.D > 1.01 && base.live.A > 1.01)
+                ? ((1 / base.live.H) / ((1 / base.live.H) + (1 / base.live.D) + (1 / base.live.A)))
+                : null;
+            const pHC5 = (c5.live.H > 1.01 && c5.live.D > 1.01 && c5.live.A > 1.01)
+                ? ((1 / c5.live.H) / ((1 / c5.live.H) + (1 / c5.live.D) + (1 / c5.live.A)))
+                : null;
+
+            // Detectar cuando DraftKings/ESPN quedó congelado tras un gol reciente respecto a Bet365 en vivo
+            const totalesDesfasados = Boolean(
+                (Number.isFinite(Number(c5.live.lineaTotales)) && Number.isFinite(Number(base.live.lineaTotales)) && c5.live.lineaTotales > base.live.lineaTotales + 0.45) ||
+                (pOverBase !== null && pOverC5EnLineaBase !== null && Math.abs(pOverC5EnLineaBase - pOverBase) >= 0.16)
+            );
+            const unoX2Desfasado = Boolean(pHBase !== null && pHC5 !== null && Math.abs(pHC5 - pHBase) >= 0.14);
+            const baseDesfasada = totalesDesfasados || unoX2Desfasado;
+
+            // Nunca mezclar Over de una casa con Under de otra en la misma línea: cada línea queda íntegra de un solo proveedor
+            const mapaTotales = { ...(c5.live.totalesPorLinea || {}) };
+            if (!baseDesfasada && Number.isFinite(Number(base.live.lineaTotales)) && base.live.Over > 1.01 && base.live.Under > 1.01) {
                 const kBase = String(Number(base.live.lineaTotales));
-                const prev = mapaTotales[kBase] || {};
-                mapaTotales[kBase] = {
-                    Over: Math.max(Number(prev.Over) || 0, Number(base.live.Over) || 0) || null,
-                    Under: Math.max(Number(prev.Under) || 0, Number(base.live.Under) || 0) || null
+                if (!mapaTotales[kBase]) {
+                    mapaTotales[kBase] = { Over: base.live.Over, Under: base.live.Under };
+                }
+            }
+
+            if (baseDesfasada) {
+                merged.live = {
+                    ...c5.live,
+                    totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
+                    spreadEsMarcadorFinal: false,
+                    baseESPNDesfasada: true
+                };
+            } else {
+                const tieneSpreadBase = Number.isFinite(Number(base.live.spreadLinea)) && (base.live.spreadLocal > 1.01 || base.live.spreadVisita > 1.01);
+                merged.live = {
+                    ...c5.live,
+                    ...base.live,
+                    H: base.live.H || c5.live.H,
+                    D: base.live.D || c5.live.D,
+                    A: base.live.A || c5.live.A,
+                    Over: base.live.Over || c5.live.Over,
+                    Under: base.live.Under || c5.live.Under,
+                    lineaTotales: base.live.lineaTotales ?? c5.live.lineaTotales,
+                    bttsSi: base.live.bttsSi || c5.live.bttsSi,
+                    bttsNo: base.live.bttsNo || c5.live.bttsNo,
+                    totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
+                    htTotalesPorLinea: base.live.htTotalesPorLinea || c5.live.htTotalesPorLinea,
+                    spreadEsMarcadorFinal: tieneSpreadBase ? (base.live.spreadEsMarcadorFinal !== false) : false,
+                    completo1X2: !!( (base.live.H || c5.live.H) && (base.live.D || c5.live.D) && (base.live.A || c5.live.A) ),
+                    completosTotales: !!( (base.live.Over || c5.live.Over) && (base.live.Under || c5.live.Under) )
                 };
             }
-            const tieneSpreadBase = Number.isFinite(Number(base.live.spreadLinea)) && (base.live.spreadLocal > 1.01 || base.live.spreadVisita > 1.01);
-            merged.live = {
-                ...c5.live,
-                ...base.live,
-                H: base.live.H || c5.live.H,
-                D: base.live.D || c5.live.D,
-                A: base.live.A || c5.live.A,
-                Over: base.live.Over || c5.live.Over,
-                Under: base.live.Under || c5.live.Under,
-                lineaTotales: base.live.lineaTotales ?? c5.live.lineaTotales,
-                bttsSi: base.live.bttsSi || c5.live.bttsSi,
-                bttsNo: base.live.bttsNo || c5.live.bttsNo,
-                totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
-                htTotalesPorLinea: base.live.htTotalesPorLinea || c5.live.htTotalesPorLinea,
-                spreadEsMarcadorFinal: tieneSpreadBase ? (base.live.spreadEsMarcadorFinal !== false) : false,
-                completo1X2: !!( (base.live.H || c5.live.H) && (base.live.D || c5.live.D) && (base.live.A || c5.live.A) ),
-                completosTotales: !!( (base.live.Over || c5.live.Over) && (base.live.Under || c5.live.Under) )
-            };
         } else {
             merged.live = {
                 ...c5.live,
