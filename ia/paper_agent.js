@@ -23,10 +23,14 @@ const { analizarPartidoPrevia } = require('./vivo/selector_previa');
 const IA_TR = require('./vivo/ia_tiempo_real');
 
 const RUTA = path.join(__dirname, 'paper_agent_decisiones.json');
-// En paper, la IA puede elegir entre candidatos por defecto.
-// Producción no se toca: este script es solo un simulador.
-const IA_PERMITIR_CAMBIOS = String(process.env.IA_PERMITIR_CAMBIOS ?? '1') !== '0';
-process.env.IA_PERMITIR_CAMBIOS = IA_PERMITIR_CAMBIOS ? '1' : '0';
+
+/**
+ * El modo de cambios de IA se activa SOLO durante la corrida de paper.
+ * La integración con Telegram lo enciende y lo restaura al terminar.
+ */
+function permitirCambiosIA() {
+    return String(process.env.IA_PERMITIR_CAMBIOS ?? '1') !== '0';
+}
 
 function arg(nombre, def) {
     const p = process.argv.find(a => a.startsWith(`--${nombre}=`));
@@ -79,7 +83,7 @@ function guardarDecisiones(decisiones) {
     fs.writeFileSync(RUTA, JSON.stringify({
         generadoEn: new Date().toISOString(),
         paper: true,
-        iaPermitirCambios: IA_PERMITIR_CAMBIOS,
+        iaPermitirCambios: permitirCambiosIA(),
         total: decisiones.length,
         decisiones
     }, null, 2), 'utf8');
@@ -97,15 +101,18 @@ function resumenJugada(j) {
     };
 }
 
-async function main() {
-    const max = Math.max(1, Number(arg('max', 20)) || 20);
-    const dias = Math.max(1, Math.min(30, Number(arg('dias', 7)) || 7));
-    const fechasArg = String(arg('fechas', '')).trim();
+async function main(opts = {}) {
+    const max = Math.max(1, Number(opts.max ?? arg('max', 20)) || 20);
+    const dias = Math.max(1, Math.min(30, Number(opts.dias ?? arg('dias', 7)) || 7));
+    const fechasArg = String(opts.fechas ?? arg('fechas', '')).trim();
+    const silencioso = Boolean(opts.silencioso);
+    const log = silencioso ? () => {} : (...args) => console.log(...args);
     const fechas = fechasArg
         ? fechasArg.split(',').map(s => s.trim()).filter(Boolean)
         : Array.from({ length: dias }, (_, i) => sumarDias(isoHoy(), i));
 
     const previas = leerDecisiones();
+    const antes = previas.length;
     const vistos = new Set(previas.map(d => String(d.partidoId)));
 
     const partidos = [];
@@ -125,7 +132,7 @@ async function main() {
 
     partidos.sort((a, b) => (a.fecha?.getTime?.() || 0) - (b.fecha?.getTime?.() || 0));
     const lote = partidos.slice(0, max);
-    console.log(`[paper] LaLiga pendientes: ${partidos.length} | a analizar: ${lote.length} | IA cambios: ${IA_PERMITIR_CAMBIOS}`);
+    log(`[paper] LaLiga pendientes: ${partidos.length} | a analizar: ${lote.length} | IA cambios: ${permitirCambiosIA()}`);
 
     for (const p of lote) {
         const base = {
@@ -184,7 +191,7 @@ async function main() {
             };
             previas.push(decision);
             guardarDecisiones(previas);
-            console.log(`[paper] ${base.local} vs ${base.visita} -> ${final ? `${final.clave} @ ${final.cuota}` : 'SIN JUGADA'} (modelo: ${modelo ? modelo.clave : 'sin jugada'}, IA: ${ia.aplicada ? 'aplicada' : 'no'})`);
+            log(`[paper] ${base.local} vs ${base.visita} -> ${final ? `${final.clave} @ ${final.cuota}` : 'SIN JUGADA'} (modelo: ${modelo ? modelo.clave : 'sin jugada'}, IA: ${ia.aplicada ? 'aplicada' : 'no'})`);
         } catch (e) {
             const decision = {
                 ...base,
@@ -198,11 +205,12 @@ async function main() {
         await sleep(500);
     }
 
-    console.log(`[paper] guardado en ${RUTA} (${previas.length} decisiones)`);
-    return previas;
+    log(`[paper] guardado en ${RUTA} (${previas.length} decisiones)`);
+    return { nuevas: previas.slice(antes), total: previas.length, lote };
 }
 
 if (require.main === module) {
+    if (process.env.IA_PERMITIR_CAMBIOS === undefined) process.env.IA_PERMITIR_CAMBIOS = '1';
     main().catch(e => {
         console.error('[ERROR]', e?.stack || e);
         process.exitCode = 1;

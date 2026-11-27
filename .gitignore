@@ -1,4 +1,4 @@
-node_modules/
+﻿node_modules/
 centinela.log
 daemon_eventos.log
 backtest/datos/
@@ -42,5 +42,4 @@ ia/calibracion_vivo.json
 ia/registro_modelos.json
 backups/
 ia/piloto_xi_datos.json
-ia/paper_agent_decisiones.json
 ia/paper_radar_decisiones.json

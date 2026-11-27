@@ -35,7 +35,7 @@ Para evitar racionalizar resultados a posteriori, los umbrales están fijados an
 
 ## Comandos principales (Telegram y diagnóstico)
 
-- **Telegram:** `/partidos` (lista pre-partido numerada), `/vivo` (lista en vivo numerada), `/hoy` (análisis automático pre-partido), `/radar` (análisis automático en vivo), `/ticket` (combinado automático o revisión manual de patas con cuotas), `/encurso`, `/historial`, `/historialdoc` (exporta HTML/CSV por día o mes), `/vetos` / `/ia` (scorecard real de vetos, cambios, ROI y CLV), `/aprendizaje`, `/banca`.
+- **Telegram:** `/partidos` (lista pre-partido numerada), `/vivo` (lista en vivo numerada), `/paper` (paper trading multi-mercado), `/hoy` (análisis automático pre-partido), `/radar` (análisis automático en vivo), `/ticket` (combinado automático o revisión manual de patas con cuotas), `/encurso`, `/historial`, `/historialdoc` (exporta HTML/CSV por día o mes), `/vetos` / `/ia` (scorecard real de vetos, cambios, ROI y CLV), `/aprendizaje`, `/banca`.
 
 ### Selección por número
 
@@ -46,6 +46,17 @@ El flujo recomendado es no analizar todo:
 3. El bot analiza **solo ese partido**.
 
 Igual con `/vivo` para partidos en curso. La lista queda guardada por chat 15 minutos; si el partido ya arrancó o terminó, el bot avisa antes de analizar. `/partidos 2` pasa a la página siguiente. La lista vive en memoria: si Render reinicia entre la lista y la selección, hay que pedirla de nuevo.
+
+### Paper trading desde Telegram
+
+- `/paper` — estado del paper pre-partido y live.
+- `/paper lista` — últimas jugadas, resultados y vetos.
+- `/paper run` — analiza **1 partido nuevo** de LaLiga con el agente multi-mercado.
+- `/paper cierre` — liquida resultados, profit y CLV.
+- `/paper radar` — corre el radar live en paper.
+- `/paper radar cierre` — liquida el live por resultado final (sin CLV).
+
+La IA en modo cambios se activa **solo durante esa corrida** y se restaura al terminar; producción sigue en modo veto. No hay dinero real.
 - **Automatización (`0` tokens IA):** [recolector_ml.yml](.github/workflows/recolector_ml.yml) llama cada 20 min a `/collect` en Render para capturar telemetría en vivo (`observaciones_vivo`) y cerrar partidos/vetos en Turso.
 
 ```bat
@@ -57,7 +68,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 123 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 131 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -118,3 +129,4 @@ Primer lote (28–30 nov 2026): **9 partidos, 3 jugadas Over 2.5 con cuota real 
 4. **Cobertura de validación parcial:** solo 5 de las 15 ligas (`E0, SP1, I1, D1, F1`) tienen holdout. Las 10 extra se ajustaron en el pasado sin re-ejecutar el gate; el script de expansión se eliminó para no seguir agregando ligas sin validación. [validar_real.js](ia/validar_real.js) solo evalúa jugadas con cuota real y no incluye forma histórica ni commentary; no es un backtest completo del motor en vivo.
 5. **Latencia en vivo con thinking completo:** al priorizar `sinThinking: false` y hasta 16.384 tokens, `/radar` tarda ~40–80 s; existe `revalidarCuotasPostThinkingVivo` y un timeout duro de seguridad antes de entregar el precio al usuario.
 6. **Riesgo financiero:** este software es una herramienta estadística experimental; apostar dinero conlleva riesgo real de pérdida.
+7. **Paper en Render es efímero:** las decisiones de `/paper` se guardan en JSON locales. Si Render reinicia o se redeploya, el historial de paper se pierde; no está en Turso. Para persistencia real hay que moverlo a la base.

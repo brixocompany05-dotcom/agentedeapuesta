@@ -1,0 +1,213 @@
+'use strict';
+
+/**
+ * COMANDOS DE PAPER TRADING PARA TELEGRAM
+ * =======================================
+ * - /paper           -> estado y resumen
+ * - /paper lista     -> últimas decisiones
+ * - /paper run       -> analiza 1 partido nuevo de LaLiga (paper)
+ * - /paper cierre    -> liquida el pre-partido
+ * - /paper radar     -> corre el radar live en paper
+ * - /paper radar cierre -> liquida el live
+ *
+ * La IA en modo cambios se activa solo durante la corrida y se restaura.
+ * No apuesta dinero real.
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const RUTA_PRE = path.join(__dirname, 'paper_agent_decisiones.json');
+const RUTA_PRE_RES = path.join(__dirname, 'paper_agent_resumen.json');
+const RUTA_RADAR = path.join(__dirname, 'paper_radar_decisiones.json');
+const RUTA_RADAR_RES = path.join(__dirname, 'paper_radar_resumen.json');
+
+let enCurso = false;
+
+function leerJSON(ruta, def) {
+    try {
+        if (!fs.existsSync(ruta)) return def;
+        return JSON.parse(fs.readFileSync(ruta, 'utf8'));
+    } catch (_) {
+        return def;
+    }
+}
+
+function esc(s) {
+    return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+}
+
+function short(s, n = 140) {
+    const t = String(s || '').replace(/\s+/g, ' ').trim();
+    return t.length > n ? `${t.slice(0, n)}…` : t;
+}
+
+function formatearEstado(preResumen = null, radarResumen = null) {
+    const p = preResumen || leerJSON(RUTA_PRE_RES, {});
+    const r = radarResumen || leerJSON(RUTA_RADAR_RES, {});
+    return [
+        '📊 <b>PAPER TRADING</b>',
+        `<b>Pre-partido:</b> ${p.decisiones || 0} decisiones · ${p.conJugada || 0} jugadas · ${p.pendientes || 0} pendientes · ${p.resueltas || 0} resueltas`,
+        `<b>Live:</b> ${r.decisiones || 0} jugadas · ${r.resueltas || 0} resueltas`,
+        '<i>Sin dinero real · Gate cerrado</i>',
+        '',
+        'Comandos: /paper lista · /paper run · /paper cierre · /paper radar · /paper radar cierre'
+    ].join('\n');
+}
+
+function estadoJugada(d) {
+    if (d.resultado?.estado) {
+        const prof = Number(d.resultado.profit);
+        const signo = Number.isFinite(prof) && prof > 0 ? '+' : '';
+        return `${d.resultado.estado}${Number.isFinite(prof) ? ` ${signo}${prof.toFixed(2)}u` : ''}`;
+    }
+    return 'pendiente';
+}
+
+function formatearLista(preDecisiones = null, radarDecisiones = null) {
+    const pre = preDecisiones || leerJSON(RUTA_PRE, {})?.decisiones || [];
+    const radar = radarDecisiones || leerJSON(RUTA_RADAR, {})?.decisiones || [];
+    const lineas = [];
+
+    const conJugada = pre.filter(d => d.final).slice(-8);
+    if (conJugada.length) {
+        lineas.push('<b>Pre-partido</b>');
+        for (const d of conJugada) {
+            const f = d.final;
+            const ia = d.ia?.fallo ? ' · IA falló' : (d.ia?.origen === 'RESCATE_IA' ? ' · rescate IA' : '');
+            lineas.push(`• ${esc(d.local)} vs ${esc(d.visita)} — <b>${esc(f.jugada || f.clave)}</b> @ ${f.cuota} · ${estadoJugada(d)}${ia}`);
+        }
+    }
+
+    const vetos = pre.filter(d => !d.final && !d.error).slice(-3);
+    if (vetos.length) {
+        if (lineas.length) lineas.push('');
+        lineas.push('<b>Vetos recientes</b>');
+        for (const d of vetos) {
+            const razon = d.ia?.razon ? ` · ${esc(short(d.ia.razon, 90))}` : '';
+            lineas.push(`• ${esc(d.local)} vs ${esc(d.visita)} — SIN JUGADA${razon}`);
+        }
+    }
+
+    const radarCon = radar.filter(d => d.clave).slice(-6);
+    if (radarCon.length) {
+        if (lineas.length) lineas.push('');
+        lineas.push('<b>Live</b>');
+        for (const d of radarCon) {
+            lineas.push(`• ${esc(d.local)} ${d.golesL ?? '-'}-${d.golesV ?? '-'} ${esc(d.visita)} — <b>${esc(d.jugada || d.clave)}</b> @ ${d.cuota} · ${estadoJugada(d)}`);
+        }
+    }
+
+    if (!lineas.length) {
+        return '📭 <b>PAPER</b>\nTodavía no hay decisiones guardadas. Usá <b>/paper run</b> o <b>/paper radar</b>.';
+    }
+    return `📋 <b>PAPER · DECISIONES</b>\n\n${lineas.join('\n')}`;
+}
+
+function formatearNuevas(nuevas) {
+    if (!nuevas?.length) {
+        return 'No había partidos nuevos de LaLiga para analizar (ya estaban vistos o no hay fixtures).';
+    }
+    const lineas = nuevas.map(d => {
+        if (d.error) return `• ${esc(d.local)} vs ${esc(d.visita)} — error: ${esc(short(d.error, 100))}`;
+        if (!d.final) {
+            const razon = d.ia?.razon ? ` · IA: ${esc(short(d.ia.razon, 100))}` : '';
+            return `• ${esc(d.local)} vs ${esc(d.visita)} — <b>SIN JUGADA</b>${razon}`;
+        }
+        const ia = d.ia?.fallo ? ' · IA falló, quedó modelo' : (d.ia?.origen === 'RESCATE_IA' ? ' · rescate IA' : ' · IA aprobada');
+        return `• ${esc(d.local)} vs ${esc(d.visita)} — <b>${esc(d.final.jugada || d.final.clave)}</b> @ ${d.final.cuota}${ia}`;
+    });
+    return `${lineas.join('\n')}\n\n<i>Guardado en paper. Sin dinero real.</i>`;
+}
+
+function formatearCierre(nombre, r) {
+    if (!r) return `No se pudo cerrar ${nombre}.`;
+    const clv = r.clvMedioPct !== undefined && r.clvMedioPct !== null
+        ? `${r.clvMedioPct}%`
+        : (r.clv || 'n/d');
+    return [
+        `✅ <b>CIERRE PAPER · ${esc(nombre)}</b>`,
+        `Resueltas: ${r.resueltas || 0} · Ganadas: ${r.ganadas || 0} · Perdidas: ${r.perdidas || 0} · Nulas: ${r.nulas || 0}`,
+        `Profit: ${Number(r.profitUnidades || 0) >= 0 ? '+' : ''}${Number(r.profitUnidades || 0).toFixed(2)} u · Yield: ${r.yieldPct ?? 'n/d'}%`,
+        `CLV: ${clv}`,
+        `Pendientes: ${r.pendientes ?? 0}`
+    ].join('\n');
+}
+
+function conCambiosIA(fn) {
+    const previo = process.env.IA_PERMITIR_CAMBIOS;
+    process.env.IA_PERMITIR_CAMBIOS = '1';
+    return Promise.resolve()
+        .then(fn)
+        .finally(() => {
+            if (previo === undefined) delete process.env.IA_PERMITIR_CAMBIOS;
+            else process.env.IA_PERMITIR_CAMBIOS = previo;
+        });
+}
+
+async function ejecutarPre({ max = 1 } = {}) {
+    if (enCurso) return { texto: '⏳ Ya hay un paper corriendo. Esperá a que termine.' };
+    enCurso = true;
+    try {
+        const P = require('./paper_agent');
+        const r = await conCambiosIA(() => P.main({ max, silencioso: true }));
+        return {
+            texto: `📊 <b>PAPER PRE-PARTIDO</b>\nAnalizados: ${r.nuevas.length} nuevos · total: ${r.total}\n\n${formatearNuevas(r.nuevas)}`
+        };
+    } catch (e) {
+        return { texto: `⚠️ Error en paper pre-partido: ${esc(short(e?.message || e, 160))}` };
+    } finally {
+        enCurso = false;
+    }
+}
+
+async function ejecutarRadar({ tanda = 3 } = {}) {
+    if (enCurso) return { texto: '⏳ Ya hay un paper corriendo. Esperá a que termine.' };
+    enCurso = true;
+    try {
+        const R = require('./paper_radar');
+        const r = await conCambiosIA(() => R.main({ tanda, silencioso: true }));
+        const extra = r.nuevas?.length
+            ? `\n\n<b>Nuevas en paper:</b>\n${r.nuevas.map(d => `• ${esc(d.local)} ${d.golesL ?? '-'}-${d.golesV ?? '-'} ${esc(d.visita)} — ${esc(d.jugada || d.clave)} @ ${d.cuota}`).join('\n')}`
+            : '\n\n<i>Sin jugadas nuevas para paper.</i>';
+        return { texto: `${r.radar?.texto || 'Radar sin texto.'}${extra}` };
+    } catch (e) {
+        return { texto: `⚠️ Error en paper radar: ${esc(short(e?.message || e, 160))}` };
+    } finally {
+        enCurso = false;
+    }
+}
+
+async function cerrarPre() {
+    try {
+        const C = require('./paper_agent_cierre');
+        const r = await C.cerrar();
+        return { texto: formatearCierre('Pre-partido', r) };
+    } catch (e) {
+        return { texto: `⚠️ No pude cerrar el paper pre-partido: ${esc(short(e?.message || e, 160))}` };
+    }
+}
+
+async function cerrarRadar() {
+    try {
+        const C = require('./paper_radar_cierre');
+        const r = await C.cerrar();
+        return { texto: formatearCierre('Live', r) };
+    } catch (e) {
+        return { texto: `⚠️ No pude cerrar el paper live: ${esc(short(e?.message || e, 160))}` };
+    }
+}
+
+module.exports = {
+    formatearEstado,
+    formatearLista,
+    formatearNuevas,
+    formatearCierre,
+    ejecutarPre,
+    ejecutarRadar,
+    cerrarPre,
+    cerrarRadar
+};

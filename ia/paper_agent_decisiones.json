@@ -1,0 +1,992 @@
+{
+  "generadoEn": "2026-11-27T23:34:04.200Z",
+  "paper": true,
+  "iaPermitirCambios": true,
+  "total": 9,
+  "decisiones": [
+    {
+      "partidoId": "401882796",
+      "fecha": "2026-11-28T13:00:00.000Z",
+      "local": "Real Betis",
+      "visita": "Rayo Vallecano",
+      "liga": "2026-27-laliga",
+      "estado": "Sat, November 28th at 8:00 AM EST",
+      "candidatos": 4,
+      "candidatosTop": 1,
+      "candidatosDetalle": [
+        {
+          "clave": "L",
+          "prob": 0.5848628086433587,
+          "cuota": 1.606,
+          "ev": 0,
+          "bloqueo": "EV -7.4 pct < 2 pct."
+        },
+        {
+          "clave": "DNB_L",
+          "prob": 0.7419333585082832,
+          "cuota": 1.241,
+          "ev": 0,
+          "bloqueo": "Cuota 1.24 < 1.45."
+        },
+        {
+          "clave": "BTTS_SI",
+          "prob": 0.6059,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": null
+        },
+        {
+          "clave": "OVER_2.5",
+          "prob": 0.6122,
+          "cuota": 1.571,
+          "ev": 0,
+          "bloqueo": "EV -8.2 pct < 2 pct."
+        }
+      ],
+      "modelo": {
+        "clave": "BTTS_SI",
+        "jugada": "Ambos Equipos Anotan (Sí)",
+        "cuota": 0,
+        "prob": 0.5853,
+        "ev": null,
+        "tipo": "BTTS_SI"
+      },
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "PREVIA DESCARTADA POR IA",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "Sin candidatos en el dossier no hay clave elegible; además Betis llega fatigado y las cuotas de resultado presentan EV negativo salvo visitante, de poca solidez.",
+        "lectura": "Partido en fase previa, sin estadísticas en vivo ni candidatos definidos. Betis domina en casa (2.63 PPG, anota siempre) pero Rayo anota en el 75 de sus visitas.",
+        "riesgos": "Fatiga de Betis con solo 3.1 días de descanso, tres bajas en Rayo y arbitraje con amarillas por encima de la media podrían desvirtar cualquier lectura previa.",
+        "confianza": "BAJA"
+      },
+      "final": null,
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "proveedores": [
+          "DraftKings"
+        ],
+        "fuente": "ESPN summary /odds",
+        "ligaId": null,
+        "eventId": "401882796",
+        "capturadoEn": "2026-11-27T23:31:45.002Z",
+        "H": 1.606,
+        "D": 4.4,
+        "A": 5,
+        "Over": 1.571,
+        "Under": 2.4,
+        "lineaTotales": 2.5,
+        "lineaOverUnder": 2.5,
+        "spreadLinea": -0.5,
+        "spreadLocal": 1.556,
+        "spreadVisita": 2.3,
+        "live": null,
+        "apertura": {
+          "H": 1.513,
+          "D": 4.5,
+          "A": 5.5,
+          "Over": 2.3,
+          "Under": 1.556
+        },
+        "cierre": {
+          "H": 1.606,
+          "D": 4.4,
+          "A": 5,
+          "Over": 1.571,
+          "Under": 2.4
+        },
+        "movimientoPp": {
+          "H": -3.82,
+          "D": 0.51,
+          "A": 1.82,
+          "Over": 20.17,
+          "Under": -22.6
+        },
+        "Over25": 1.571,
+        "Under25": 2.4,
+        "Over35": null,
+        "Under35": null,
+        "completo1X2": true,
+        "completosTotales": true,
+        "numProveedores": 1,
+        "esPrecioEnVivoVerificado": false,
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "registradoEn": "2026-11-27T23:31:57.555Z"
+    },
+    {
+      "partidoId": "401882790",
+      "fecha": "2026-11-28T15:15:00.000Z",
+      "local": "Málaga",
+      "visita": "Athletic Club",
+      "liga": "2026-27-laliga",
+      "estado": "Sat, November 28th at 10:15 AM EST",
+      "candidatos": 5,
+      "candidatosTop": 2,
+      "candidatosDetalle": [
+        {
+          "clave": "V",
+          "prob": 0.5518076210110177,
+          "cuota": 1.741,
+          "ev": 0,
+          "bloqueo": "EV -4.8 pct < 2 pct."
+        },
+        {
+          "clave": "DNB_V",
+          "prob": 0.7103387315827846,
+          "cuota": 1.289,
+          "ev": 0,
+          "bloqueo": "Cuota 1.29 < 1.45."
+        },
+        {
+          "clave": "GOL_L_0.5",
+          "prob": 0.6924,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": "Sin cuota real y sin ventaja sobre la tasa base del mercado."
+        },
+        {
+          "clave": "BTTS_SI",
+          "prob": 0.6085,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": null
+        },
+        {
+          "clave": "OVER_2.5",
+          "prob": 0.5801,
+          "cuota": 1.833,
+          "ev": 0,
+          "bloqueo": null
+        }
+      ],
+      "modelo": {
+        "clave": "OVER_2.5",
+        "jugada": "Más de 2.5 Goles",
+        "cuota": 1.83,
+        "prob": 0.5601,
+        "ev": 0.0267,
+        "tipo": "TOTALES"
+      },
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "JUGADA PRE-PARTIDO",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "Modelo da 58 por ciento de probabilidad contra cuota implícita de 54,6 por ciento, con EV positivo de 6,33 en el mercado. Historial local de Málaga respalda: 63 por ciento Over 2.5 y 88 por ciento BTTS en casa.",
+        "lectura": "Partido sin iniciar: Málaga necesita puntos desesperadamente en casa, donde anota en 8 por 10 y su Over 2.5 rinde 63 por ciento. Athletic llega sólido pero visitante con defensa menos impenetrable de lo que sugiere la tabla.",
+        "riesgos": "Athletic defiende bien fuera y puede imponer ritmo bajo con posesión; 4 bajas en cada equipo y arbitro de amarillas bajas podrían frenar el partido.",
+        "confianza": "MEDIA"
+      },
+      "final": {
+        "clave": "OVER_2.5",
+        "jugada": "Más de 2.5 Goles",
+        "cuota": 1.83,
+        "prob": 0.5601,
+        "ev": 0.0267,
+        "tipo": "TOTALES"
+      },
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "proveedores": [
+          "DraftKings"
+        ],
+        "fuente": "ESPN summary /odds",
+        "ligaId": null,
+        "eventId": "401882790",
+        "capturadoEn": "2026-11-27T23:31:58.502Z",
+        "H": 4.7,
+        "D": 3.85,
+        "A": 1.741,
+        "Over": 1.833,
+        "Under": 2,
+        "lineaTotales": 2.5,
+        "lineaOverUnder": 2.5,
+        "spreadLinea": 0.5,
+        "spreadLocal": 2.1,
+        "spreadVisita": 1.667,
+        "live": null,
+        "apertura": {
+          "H": 4.4,
+          "D": 3.75,
+          "A": 1.741,
+          "Over": 1.769,
+          "Under": 1.952
+        },
+        "cierre": {
+          "H": 4.7,
+          "D": 3.85,
+          "A": 1.741,
+          "Over": 1.833,
+          "Under": 2
+        },
+        "movimientoPp": {
+          "H": -1.45,
+          "D": -0.7,
+          "A": 0,
+          "Over": -1.97,
+          "Under": -1.23
+        },
+        "Over25": 1.833,
+        "Under25": 2,
+        "Over35": null,
+        "Under35": null,
+        "completo1X2": true,
+        "completosTotales": true,
+        "numProveedores": 1,
+        "esPrecioEnVivoVerificado": false,
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "registradoEn": "2026-11-27T23:32:22.013Z"
+    },
+    {
+      "partidoId": "401882793",
+      "fecha": "2026-11-28T17:30:00.000Z",
+      "local": "Elche",
+      "visita": "Atlético Madrid",
+      "liga": "2026-27-laliga",
+      "estado": "Sat, November 28th at 12:30 PM EST",
+      "candidatos": 3,
+      "candidatosTop": 0,
+      "candidatosDetalle": [
+        {
+          "clave": "V",
+          "prob": 0.6331853456780644,
+          "cuota": 1.465,
+          "ev": 0,
+          "bloqueo": "EV -9.2 pct < 2 pct."
+        },
+        {
+          "clave": "DNB_V",
+          "prob": 0.7950018669094544,
+          "cuota": 1.16,
+          "ev": 0,
+          "bloqueo": "Cuota 1.16 < 1.45."
+        },
+        {
+          "clave": "OVER_2.5",
+          "prob": 0.57,
+          "cuota": 1.606,
+          "ev": 0,
+          "bloqueo": "EV -11.3 pct < 2 pct."
+        }
+      ],
+      "modelo": null,
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "PREVIA DESCARTADA POR IA",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "Sin candidatos ni cuota rentable con ventaja clara; Atlético fuera a 1.465 tiene EV negativo y Elche en casa rinde mal pero descansa más.",
+        "lectura": "Es una previa sin flujo en vivo: Atlético domina por forma (2º con 33 pts) frente a Elche (19º), pero jugará fuera con solo 2 días de descanso y fatiga declarada, y el modelo no marca ventaja rentable.",
+        "riesgos": "Fatiga y bajas de Atlético (Lookman, Sørloth) podrían dejar el favorito sin gol y castigar cualquier entrada tardía.",
+        "confianza": "MEDIA"
+      },
+      "final": null,
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "proveedores": [
+          "DraftKings"
+        ],
+        "fuente": "ESPN summary /odds",
+        "ligaId": null,
+        "eventId": "401882793",
+        "capturadoEn": "2026-11-27T23:32:23.053Z",
+        "H": 6.5,
+        "D": 4.8,
+        "A": 1.465,
+        "Over": 1.606,
+        "Under": 2.35,
+        "lineaTotales": 2.5,
+        "lineaOverUnder": 2.5,
+        "spreadLinea": 1.5,
+        "spreadLocal": 1.606,
+        "spreadVisita": 2.2,
+        "live": null,
+        "apertura": {
+          "H": 5.25,
+          "D": 4.2,
+          "A": 1.556,
+          "Over": 2.35,
+          "Under": 1.556
+        },
+        "cierre": {
+          "H": 6.5,
+          "D": 4.8,
+          "A": 1.465,
+          "Over": 1.606,
+          "Under": 2.35
+        },
+        "movimientoPp": {
+          "H": -3.67,
+          "D": -2.98,
+          "A": 3.99,
+          "Over": 19.72,
+          "Under": -21.72
+        },
+        "Over25": 1.606,
+        "Under25": 2.35,
+        "Over35": null,
+        "Under35": null,
+        "completo1X2": true,
+        "completosTotales": true,
+        "numProveedores": 1,
+        "esPrecioEnVivoVerificado": false,
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "registradoEn": "2026-11-27T23:32:31.371Z"
+    },
+    {
+      "partidoId": "401882789",
+      "fecha": "2026-11-28T20:00:00.000Z",
+      "local": "Real Madrid",
+      "visita": "Alavés",
+      "liga": "2026-27-laliga",
+      "estado": "Sat, November 28th at 3:00 PM EST",
+      "candidatos": 4,
+      "candidatosTop": 2,
+      "candidatosDetalle": [
+        {
+          "clave": "L",
+          "prob": 0.8098194097017873,
+          "cuota": 1.125,
+          "ev": 0,
+          "bloqueo": "Cuota 1.13 < 1.45."
+        },
+        {
+          "clave": "DNB_L",
+          "prob": 0.9235521705933588,
+          "cuota": 1.012,
+          "ev": 0,
+          "bloqueo": "Cuota 1.01 < 1.45."
+        },
+        {
+          "clave": "OVER_2.5",
+          "prob": 0.7149,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": null
+        },
+        {
+          "clave": "HT_L",
+          "prob": 0.5921,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": null
+        }
+      ],
+      "modelo": {
+        "clave": "OVER_2.5",
+        "jugada": "Más de 2.5 Goles",
+        "cuota": 0,
+        "prob": 0.6612,
+        "ev": 0,
+        "tipo": "TOTALES"
+      },
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "PREVIA DESCARTADA POR IA",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "Sin candidatos de clave disponibles y sin información en vivo no hay jugada seleccionable. Además el Over 3.5 tiene probabilidad 0.5041 con cuota 1.8 y EV negativo, por lo que no existe valor coherente para operar.",
+        "lectura": "Partido en fase previa, sin flujo en vivo ni datos de cancha. Real Madrid llega como claro favorito en casa pero con cinco bajas relevantes (Rodrygo, Trent, Mendy, Endrick) que debilitan su delantera.",
+        "riesgos": "Las cinco bajas ofensivas del Madrid podrían reducir su producción de goles; sin lectura en vivo no se puede validar dominio real, xG ni fatiga.",
+        "confianza": "BAJA"
+      },
+      "final": null,
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "proveedores": [
+          "DraftKings"
+        ],
+        "fuente": "ESPN summary /odds",
+        "ligaId": null,
+        "eventId": "401882789",
+        "capturadoEn": "2026-11-27T23:32:32.313Z",
+        "H": 1.125,
+        "D": 10,
+        "A": 18,
+        "Over": 1.8,
+        "Under": 2,
+        "lineaTotales": 3.5,
+        "lineaOverUnder": 3.5,
+        "spreadLinea": -2.5,
+        "spreadLocal": 1.909,
+        "spreadVisita": 1.769,
+        "live": null,
+        "apertura": {
+          "H": 1.143,
+          "D": 8.5,
+          "A": 13,
+          "Over": 1.8,
+          "Under": 1.909
+        },
+        "cierre": {
+          "H": 1.125,
+          "D": 10,
+          "A": 18,
+          "Over": 1.8,
+          "Under": 2
+        },
+        "movimientoPp": {
+          "H": 1.4,
+          "D": -1.76,
+          "A": -2.13,
+          "Over": 0,
+          "Under": -2.38
+        },
+        "Over25": null,
+        "Under25": null,
+        "Over35": 1.8,
+        "Under35": 2,
+        "completo1X2": true,
+        "completosTotales": true,
+        "numProveedores": 1,
+        "esPrecioEnVivoVerificado": false,
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "registradoEn": "2026-11-27T23:32:42.322Z"
+    },
+    {
+      "partidoId": "401882787",
+      "fecha": "2026-11-29T13:00:00.000Z",
+      "local": "Valencia",
+      "visita": "Osasuna",
+      "liga": "2026-27-laliga",
+      "estado": "Sun, November 29th at 8:00 AM EST",
+      "candidatos": 1,
+      "candidatosTop": 0,
+      "candidatosDetalle": [
+        {
+          "clave": "GOL_V_0.5",
+          "prob": 0.7027,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": "Baja crítica visitante: vetado ir a favor del visitante."
+        }
+      ],
+      "modelo": null,
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "PREVIA DESCARTADA POR IA",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "Sin candidatos definidos y sin estadísticas de partido en curso, no hay jugada verificable. El bloqueo previo del modelo por bajas y falta de cuota rentable se mantiene.",
+        "lectura": "Previa sin datos de cancha en vivo: no hay minuto, xG en tiempo real ni flujo de partido. El modelo da Over 2.5 con valor positivo, pero Osasuna llega con cinco bajas y Valencia solo marca el 38 por ciento en casa.",
+        "riesgos": "Cualquier apuesta sería especulativa sin evidencia de cancha; bajas de Osasuna y racha local de Valencia pueden desarmar cualquier escenario.",
+        "confianza": "BAJA"
+      },
+      "final": null,
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "proveedores": [
+          "DraftKings"
+        ],
+        "fuente": "ESPN summary /odds",
+        "ligaId": null,
+        "eventId": "401882787",
+        "capturadoEn": "2026-11-27T23:32:43.272Z",
+        "H": 2.15,
+        "D": 3.2,
+        "A": 3.6,
+        "Over": 2.25,
+        "Under": 1.625,
+        "lineaTotales": 2.5,
+        "lineaOverUnder": 2.5,
+        "spreadLinea": -0.5,
+        "spreadLocal": 2.05,
+        "spreadVisita": 1.69,
+        "live": null,
+        "apertura": {
+          "H": 2.15,
+          "D": 3.25,
+          "A": 3.35,
+          "Over": 2.05,
+          "Under": 1.714
+        },
+        "cierre": {
+          "H": 2.15,
+          "D": 3.2,
+          "A": 3.6,
+          "Over": 2.25,
+          "Under": 1.625
+        },
+        "movimientoPp": {
+          "H": 0,
+          "D": 0.48,
+          "A": -2.07,
+          "Over": -4.34,
+          "Under": 3.2
+        },
+        "Over25": 2.25,
+        "Under25": 1.625,
+        "Over35": null,
+        "Under35": null,
+        "completo1X2": true,
+        "completosTotales": true,
+        "numProveedores": 1,
+        "esPrecioEnVivoVerificado": false,
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "registradoEn": "2026-11-27T23:32:50.316Z"
+    },
+    {
+      "partidoId": "401882794",
+      "fecha": "2026-11-29T15:15:00.000Z",
+      "local": "Deportivo",
+      "visita": "Barcelona",
+      "liga": "2026-27-laliga",
+      "estado": "Sun, November 29th at 10:15 AM EST",
+      "candidatos": 4,
+      "candidatosTop": 1,
+      "candidatosDetalle": [
+        {
+          "clave": "V",
+          "prob": 0.6921346041587122,
+          "cuota": 1.222,
+          "ev": 0,
+          "bloqueo": "Baja crítica visitante: vetado ir a favor del visitante."
+        },
+        {
+          "clave": "DNB_V",
+          "prob": 0.831201424971144,
+          "cuota": 1.059,
+          "ev": 0,
+          "bloqueo": "Baja crítica visitante: vetado ir a favor del visitante."
+        },
+        {
+          "clave": "OVER_2.5",
+          "prob": 0.7128,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": null
+        },
+        {
+          "clave": "HT_V",
+          "prob": 0.5067,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": "Baja crítica visitante: vetado ir a favor del visitante."
+        }
+      ],
+      "modelo": {
+        "clave": "OVER_2.5",
+        "jugada": "Más de 2.5 Goles",
+        "cuota": 0,
+        "prob": 0.6596,
+        "ev": 0,
+        "tipo": "TOTALES"
+      },
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "PREVIA DESCARTADA POR IA",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "No hay candidatos en la lista para esta fase previa, por lo que no se puede fijar una clave concreta. El modelo muestra valor en local y Under 3,5, pero falta definición operativa.",
+        "lectura": "Partido aún en fase previa: Barcelona llega como líder visitante con récord de 8 victorias fuera, 3,46 goles por partido y 100 por ciento anotando de visitante, pero con 9 bajas (Fermín López, Balde, Christensen, Rodri) que descuadran su solidez defensiva. Deportivo es competitivo en casa (1,29 puntos por partido, 71 por ciento marcando).",
+        "riesgos": "La fatiga y las nueve bajas del Barcelona podrían reducir su efectividad ofensiva; cualquier lesión tardía o cambio de alineación altera el escenario previo.",
+        "confianza": "MEDIA"
+      },
+      "final": null,
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "proveedores": [
+          "DraftKings"
+        ],
+        "fuente": "ESPN summary /odds",
+        "ligaId": null,
+        "eventId": "401882794",
+        "capturadoEn": "2026-11-27T23:32:51.273Z",
+        "H": 10,
+        "D": 7.5,
+        "A": 1.222,
+        "Over": 1.645,
+        "Under": 2.25,
+        "lineaTotales": 3.5,
+        "lineaOverUnder": 3.5,
+        "spreadLinea": 2.5,
+        "spreadLocal": 1.571,
+        "spreadVisita": 2.25,
+        "live": null,
+        "apertura": {
+          "H": 8,
+          "D": 5.75,
+          "A": 1.303,
+          "Over": 1.667,
+          "Under": 2.1
+        },
+        "cierre": {
+          "H": 10,
+          "D": 7.5,
+          "A": 1.222,
+          "Over": 1.645,
+          "Under": 2.25
+        },
+        "movimientoPp": {
+          "H": -2.5,
+          "D": -4.06,
+          "A": 5.08,
+          "Over": 0.8,
+          "Under": -3.18
+        },
+        "Over25": null,
+        "Under25": null,
+        "Over35": 1.645,
+        "Under35": 2.25,
+        "completo1X2": true,
+        "completosTotales": true,
+        "numProveedores": 1,
+        "esPrecioEnVivoVerificado": false,
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "registradoEn": "2026-11-27T23:33:02.374Z"
+    },
+    {
+      "partidoId": "401882795",
+      "fecha": "2026-11-29T17:30:00.000Z",
+      "local": "Celta Vigo",
+      "visita": "Villarreal",
+      "liga": "2026-27-laliga",
+      "estado": "Sun, November 29th at 12:30 PM EST",
+      "candidatos": 3,
+      "candidatosTop": 2,
+      "candidatosDetalle": [
+        {
+          "clave": "X2",
+          "prob": 0.660019990943183,
+          "cuota": 1.467,
+          "ev": 0,
+          "bloqueo": "EV -3.2 pct < 2 pct."
+        },
+        {
+          "clave": "BTTS_SI",
+          "prob": 0.6031,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": null
+        },
+        {
+          "clave": "OVER_2.5",
+          "prob": 0.6177,
+          "cuota": 1.769,
+          "ev": 0,
+          "bloqueo": null
+        }
+      ],
+      "modelo": {
+        "clave": "OVER_2.5",
+        "jugada": "Más de 2.5 Goles",
+        "cuota": 1.77,
+        "prob": 0.5883,
+        "ev": 0.0407,
+        "tipo": "TOTALES"
+      },
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "JUGADA PRE-PARTIDO",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "El modelo aprueba el Over con valor positivo y la historia de ambos confirma equipos que convierten fuera y en casa. Cuota de 1.77 coherente con una probabilidad realista por encima del 58 por ciento.",
+        "lectura": "Partido sin iniciar (previa): ambos en mitad de tabla y sin presión real. Celta anota en el 75 por ciento de sus locales y Villarreal en el 88 por ciento como visitante, con lambdas que suman cerca de tres goles esperados.",
+        "riesgos": "Celta solo llega al 63 por ciento de Over en casa, ambos equipos llegan fatigados con cinco bajas cada uno y un partido táctico sin goles tempranos rompería la jugada.",
+        "confianza": "MEDIA"
+      },
+      "final": {
+        "clave": "OVER_2.5",
+        "jugada": "Más de 2.5 Goles",
+        "cuota": 1.77,
+        "prob": 0.5883,
+        "ev": 0.0407,
+        "tipo": "TOTALES"
+      },
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "proveedores": [
+          "DraftKings"
+        ],
+        "fuente": "ESPN summary /odds",
+        "ligaId": null,
+        "eventId": "401882795",
+        "capturadoEn": "2026-11-27T23:33:03.319Z",
+        "H": 2.75,
+        "D": 3.55,
+        "A": 2.5,
+        "Over": 1.769,
+        "Under": 2.05,
+        "lineaTotales": 2.5,
+        "lineaOverUnder": 2.5,
+        "spreadLinea": 0.5,
+        "spreadLocal": 1.526,
+        "spreadVisita": 2.35,
+        "live": null,
+        "apertura": {
+          "H": 2.65,
+          "D": 3.4,
+          "A": 2.5,
+          "Over": 1.741,
+          "Under": 2
+        },
+        "cierre": {
+          "H": 2.75,
+          "D": 3.55,
+          "A": 2.5,
+          "Over": 1.769,
+          "Under": 2.05
+        },
+        "movimientoPp": {
+          "H": -1.38,
+          "D": -1.24,
+          "A": 0,
+          "Over": -0.91,
+          "Under": -1.22
+        },
+        "Over25": 1.769,
+        "Under25": 2.05,
+        "Over35": null,
+        "Under35": null,
+        "completo1X2": true,
+        "completosTotales": true,
+        "numProveedores": 1,
+        "esPrecioEnVivoVerificado": false,
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "registradoEn": "2026-11-27T23:33:15.885Z"
+    },
+    {
+      "partidoId": "401882788",
+      "fecha": "2026-11-29T20:00:00.000Z",
+      "local": "Real Sociedad",
+      "visita": "Sevilla",
+      "liga": "2026-27-laliga",
+      "estado": "Sun, November 29th at 3:00 PM EST",
+      "candidatos": 3,
+      "candidatosTop": 2,
+      "candidatosDetalle": [
+        {
+          "clave": "DNB_L",
+          "prob": 0.5913487944260079,
+          "cuota": 1.569,
+          "ev": 0,
+          "bloqueo": "Baja crítica local: vetado ir a favor del local."
+        },
+        {
+          "clave": "BTTS_SI",
+          "prob": 0.6391,
+          "cuota": null,
+          "ev": 0,
+          "bloqueo": null
+        },
+        {
+          "clave": "OVER_2.5",
+          "prob": 0.6197,
+          "cuota": 1.8,
+          "ev": 0,
+          "bloqueo": null
+        }
+      ],
+      "modelo": {
+        "clave": "OVER_2.5",
+        "jugada": "Más de 2.5 Goles",
+        "cuota": 1.8,
+        "prob": 0.5898,
+        "ev": 0.0616,
+        "tipo": "TOTALES"
+      },
+      "ia": {
+        "aplicada": false,
+        "fallo": true,
+        "motivoFallo": "JSON IA inválido",
+        "decision": "JUGADA PRE-PARTIDO",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": null,
+        "lectura": null,
+        "riesgos": null,
+        "confianza": null
+      },
+      "final": {
+        "clave": "OVER_2.5",
+        "jugada": "Más de 2.5 Goles",
+        "cuota": 1.8,
+        "prob": 0.5898,
+        "ev": 0.0616,
+        "tipo": "TOTALES"
+      },
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "proveedores": [
+          "DraftKings"
+        ],
+        "fuente": "ESPN summary /odds",
+        "ligaId": null,
+        "eventId": "401882788",
+        "capturadoEn": "2026-11-27T23:33:16.826Z",
+        "H": 2.15,
+        "D": 3.7,
+        "A": 3.2,
+        "Over": 1.8,
+        "Under": 2.05,
+        "lineaTotales": 2.5,
+        "lineaOverUnder": 2.5,
+        "spreadLinea": -0.5,
+        "spreadLocal": 2.05,
+        "spreadVisita": 1.69,
+        "live": null,
+        "apertura": {
+          "H": 2.2,
+          "D": 3.6,
+          "A": 3,
+          "Over": 1.741,
+          "Under": 2
+        },
+        "cierre": {
+          "H": 2.15,
+          "D": 3.7,
+          "A": 3.2,
+          "Over": 1.8,
+          "Under": 2.05
+        },
+        "movimientoPp": {
+          "H": 1.06,
+          "D": -0.75,
+          "A": -2.08,
+          "Over": -1.88,
+          "Under": -1.22
+        },
+        "Over25": 1.8,
+        "Under25": 2.05,
+        "Over35": null,
+        "Under35": null,
+        "completo1X2": true,
+        "completosTotales": true,
+        "numProveedores": 1,
+        "esPrecioEnVivoVerificado": false,
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "registradoEn": "2026-11-27T23:33:56.326Z"
+    },
+    {
+      "partidoId": "401882792",
+      "fecha": "2026-11-30T20:00:00.000Z",
+      "local": "Espanyol",
+      "visita": "Getafe",
+      "liga": "2026-27-laliga",
+      "estado": "Mon, November 30th at 3:00 PM EST",
+      "candidatos": 3,
+      "candidatosTop": 0,
+      "candidatosDetalle": [
+        {
+          "clave": "L",
+          "prob": 0.5638805752953415,
+          "cuota": 2.1,
+          "ev": 0,
+          "bloqueo": "Baja crítica local: vetado ir a favor del local."
+        },
+        {
+          "clave": "DNB_L",
+          "prob": 0.7391275626438859,
+          "cuota": 1.444,
+          "ev": 0,
+          "bloqueo": "Baja crítica local: vetado ir a favor del local."
+        },
+        {
+          "clave": "AH_L_-0.5",
+          "prob": 0.5639,
+          "cuota": 2,
+          "ev": 0.1278,
+          "bloqueo": "Baja crítica local: vetado ir a favor del local."
+        }
+      ],
+      "modelo": null,
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "PREVIA DESCARTADA POR IA",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "No hay claves candidatas en la lista y el veredicto del modelo bloquea la operación por falta de cuota rentable con ventaja clara; respeto el filtro previo.",
+        "lectura": "Previa sin datos en vivo: Espanyol llega con 4 bajas y Getafe agotado tras solo 1.2 días de descanso, sin mercado de candidatos propuesto por el modelo.",
+        "riesgos": "Getafe en zona de descenso podría replegar y empatar; las bajas de ambos equipos hacen impredecible el marcador final.",
+        "confianza": "MEDIA"
+      },
+      "final": null,
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "proveedores": [
+          "DraftKings"
+        ],
+        "fuente": "ESPN summary /odds",
+        "ligaId": null,
+        "eventId": "401882792",
+        "capturadoEn": "2026-11-27T23:33:57.276Z",
+        "H": 2.1,
+        "D": 3.2,
+        "A": 3.9,
+        "Over": 2.45,
+        "Under": 1.556,
+        "lineaTotales": 2.5,
+        "lineaOverUnder": 2.5,
+        "spreadLinea": -0.5,
+        "spreadLocal": 2,
+        "spreadVisita": 1.714,
+        "live": null,
+        "apertura": {
+          "H": 2.15,
+          "D": 3.15,
+          "A": 3.45,
+          "Over": 2.35,
+          "Under": 1.541
+        },
+        "cierre": {
+          "H": 2.1,
+          "D": 3.2,
+          "A": 3.9,
+          "Over": 2.45,
+          "Under": 1.556
+        },
+        "movimientoPp": {
+          "H": 1.11,
+          "D": -0.5,
+          "A": -3.35,
+          "Over": -1.73,
+          "Under": -0.62
+        },
+        "Over25": 2.45,
+        "Under25": 1.556,
+        "Over35": null,
+        "Under35": null,
+        "completo1X2": true,
+        "completosTotales": true,
+        "numProveedores": 1,
+        "esPrecioEnVivoVerificado": false,
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "registradoEn": "2026-11-27T23:34:04.200Z"
+    }
+  ]
+}

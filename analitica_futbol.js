@@ -164,6 +164,19 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
         return r.texto;
     }
 
+    // Paper trading: estado, lista, corrida y cierre. Sin dinero real.
+    const mPaper = texto.match(/^\/?paper(?:\s+(run|lista|cierre|radar(?:\s+cierre)?))?$/i);
+    if (mPaper) {
+        const PAPER = require('./ia/paper_telegram');
+        const sub = String(mPaper[1] || '').replace(/\s+/g, ' ').trim();
+        if (!sub) return PAPER.formatearEstado();
+        if (sub === 'lista') return PAPER.formatearLista();
+        if (sub === 'run') return (await PAPER.ejecutarPre({ max: 1 })).texto;
+        if (sub === 'cierre') return (await PAPER.cerrarPre()).texto;
+        if (sub === 'radar') return (await PAPER.ejecutarRadar({ tanda: 3 })).texto;
+        if (sub === 'radar cierre') return (await PAPER.cerrarRadar()).texto;
+    }
+
     if (/^(salir|exit|cerrar|chau|adios)$/i.test(texto)) {
         console.log('\n👋 Sesión finalizada.\n');
         process.exit(0);
@@ -184,6 +197,7 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
                `/hoy       | Análisis automático previo\n` +
                `/radar     | Análisis automático vivo\n` +
                `/ticket    | Ticket en vivo (3-7)\n` +
+               `/paper     | Paper multi-mercado\n` +
                `/banca     | Tu capital y stake\n` +
                `/encurso   | Mis jugadas activas\n` +
                `/historial | Mis resultados + ROI\n` +

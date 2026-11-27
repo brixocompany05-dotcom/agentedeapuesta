@@ -15,7 +15,6 @@
 const fs = require('fs');
 const path = require('path');
 try { require('./validar_entorno').cargarEnvLocal(); } catch (_) {}
-process.env.IA_PERMITIR_CAMBIOS = '1';
 
 const { escanearRadarEnVivo } = require('./vivo/selector_vivo');
 
@@ -49,8 +48,10 @@ function guardar(data) {
     }, null, 2), 'utf8');
 }
 
-async function main() {
-    const tanda = Math.max(1, Math.min(10, Number(arg('tanda', 3)) || 3));
+async function main(opts = {}) {
+    const tanda = Math.max(1, Math.min(10, Number(opts.tanda ?? arg('tanda', 3)) || 3));
+    const silencioso = Boolean(opts.silencioso);
+    const log = silencioso ? () => {} : (...args) => console.log(...args);
     const data = leer();
     const radar = await escanearRadarEnVivo(40, { tanda, omitirYaMostrados: false });
     const oportunidades = radar.oportunidades || [];
@@ -103,15 +104,16 @@ async function main() {
     });
     guardar(data);
 
-    console.log(radar.texto || '');
-    console.log(`\n[paper-radar] total en vivo: ${radar.totalEnVivo || 0} | jugadas: ${oportunidades.length} | nuevas: ${nuevas.length}`);
+    log(radar.texto || '');
+    log(`\n[paper-radar] total en vivo: ${radar.totalEnVivo || 0} | jugadas: ${oportunidades.length} | nuevas: ${nuevas.length}`);
     for (const d of nuevas) {
-        console.log(`[paper-radar] ${d.local} ${d.golesL}-${d.golesV} ${d.visita} (${d.minuto}') -> ${d.clave} @ ${d.cuota}`);
+        log(`[paper-radar] ${d.local} ${d.golesL}-${d.golesV} ${d.visita} (${d.minuto}') -> ${d.clave} @ ${d.cuota}`);
     }
     return { radar, nuevas };
 }
 
 if (require.main === module) {
+    if (process.env.IA_PERMITIR_CAMBIOS === undefined) process.env.IA_PERMITIR_CAMBIOS = '1';
     main().catch(e => {
         console.error('[ERROR]', e?.stack || e);
         process.exitCode = 1;

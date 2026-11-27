@@ -257,15 +257,16 @@ async function procesarUpdateTelegram(item, conf) {
             } catch (e) {
                 respuesta = `Error al resolver comando: ${e.message}`;
             }
-        } else if (/^\//.test(textoOriginal) && !/^\/(vivo|partidos|radar|ticket|hoy|previa|alertas|historial|historialdoc|historialcsv|encurso|pendientes|activas)\b/i.test(textoOriginal)) {
-            respuesta = `<b>Comandos:</b>\n/vivo — Lista en vivo (elegís número)\n/partidos — Lista pre-partido (elegís número)\n/radar — Análisis automático en vivo\n/hoy — Análisis automático pre-partido\n/ticket — Ticket combinado (3-7)\n/encurso — Jugadas activas\n/historial — Mis aciertos y fallos\n/historialdoc — Descargar historial (hoy, mes, YYYY-MM-DD, YYYY-MM)`;
+        } else if (/^\//.test(textoOriginal) && !/^\/(vivo|partidos|paper|radar|ticket|hoy|previa|alertas|historial|historialdoc|historialcsv|encurso|pendientes|activas)\b/i.test(textoOriginal)) {
+            respuesta = `<b>Comandos:</b>\n/vivo — Lista en vivo (elegís número)\n/partidos — Lista pre-partido (elegís número)\n/paper — Paper multi-mercado (sin dinero real)\n/radar — Análisis automático en vivo\n/hoy — Análisis automático pre-partido\n/ticket — Ticket combinado (3-7)\n/encurso — Jugadas activas\n/historial — Mis aciertos y fallos\n/historialdoc — Descargar historial (hoy, mes, YYYY-MM-DD, YYYY-MM)`;
         } else {
             // Sin límite de tiempo: /radar, /ticket y combinadas esperan SIEMPRE a MiMo (thinking).
             // Fase 9: avisar al usuario que MiMo está analizando; mantener "escribiendo..." cada 4 s y
             // editar el mensaje inicial con el resultado al terminar.
             const esSeleccionMenu = /^\d{1,2}$/.test(textoOriginal.trim())
                 && Boolean(require('./ia/menu_partidos').obtenerLista(msg.chat.id));
-            const esAnalisis = /\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal) || esSeleccionMenu;
+            const esPaperLargo = /^\/?paper\s+(run|radar)\b/i.test(textoOriginal.trim());
+            const esAnalisis = /\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal) || esSeleccionMenu || esPaperLargo;
             let idMensajeEspera = null;
             if (esAnalisis && !process.env.NODE_TEST_CONTEXT) {
                 try {
