@@ -1457,7 +1457,7 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
 
     const analizarFn = typeof opts.analizarOverride === 'function'
         ? opts.analizarOverride
-        : (p => analizarPartidoEnVivo(p, { guardarSnapshot: false, origen: 'RADAR', registrarOficial: false }).catch(() => null));
+        : (p => analizarPartidoEnVivo(p, { guardarSnapshot: false, origen: 'RADAR', registrarOficial: false }));
 
     // Escaneo por lotes paralelos de 8 para cubrir todo el tablero sin saturar ESPN; con 1 reintento si alguno falla
     const resultados = [];
@@ -1466,11 +1466,24 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
     for (let i = 0; i < ordenados.length; i += batchSize) {
         const lote = ordenados.slice(i, i + batchSize);
         const resLote = await Promise.all(lote.map(async (p) => {
-            const r1 = await Promise.resolve(analizarFn(p)).catch(() => null);
-            if (r1) return r1;
-            const r2 = await Promise.resolve(analizarFn(p)).catch(() => null);
-            if (!r2) fallidos.push(p);
-            return r2;
+            let errUlt = null;
+            for (let t = 0; t < 2; t++) {
+                try {
+                    const r = await Promise.resolve(analizarFn(p));
+                    if (r) return r;
+                    errUlt = new Error('respuesta vacía del motor');
+                } catch (e) {
+                    errUlt = e;
+                    if (!process.env.NODE_TEST_CONTEXT) {
+                        console.error(`[RADAR] Error analizando ${p?.local?.nombre || p?.id} (intento ${t + 1}):`, e?.stack || e?.message || e);
+                    }
+                }
+            }
+            fallidos.push({
+                partido: p,
+                motivo: String(errUlt?.message || 'sin respuesta').replace(/<[^>]+>/g, '').slice(0, 90)
+            });
+            return null;
         }));
         resultados.push(...resLote.filter(Boolean));
     }
@@ -1502,7 +1515,14 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
         const bloqueRev = revisados.length
             ? `\n\n<b>En juego revisados:</b>\n${revisados.join('\n')}`
             : '';
-        const notaFallos = fallidos.length > 0 ? `\n\n⚠️ <i>${fallidos.length} partido(s) en vivo sin telemetría estable en este instante (reintentados sin éxito).</i>` : '';
+        const analizarFnSeguro = typeof opts.analizarOverride === 'function';
+        const detFallos = fallidos.slice(0, 2)
+            .map(f => `${f.partido?.local?.nombre || 'Partido'} vs ${f.partido?.visitante?.nombre || '-'}: ${f.motivo}`)
+            .join(' | ');
+        const notaFallos = fallidos.length > 0
+            ? `\n\n⚠️ <i>${fallidos.length} partido(s) en vivo sin telemetría estable en este instante (reintentados sin éxito${detFallos ? ` · ${detFallos}` : ''}).</i>`
+            : '';
+        if (analizarFnSeguro) { /* noop */ }
         return {
             totalEnVivo: vivos.length,
             oportunidades: [],

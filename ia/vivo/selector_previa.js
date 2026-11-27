@@ -1067,16 +1067,26 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
     const poolSize = Math.min(programados.length, Math.max(maxAnalizar * 6, 48));
     const objetivos = programados.slice(0, poolSize);
     const analizadosPool = [];
-    let fallosPreviaApi = 0;
+    const fallosPreviaLista = [];
     const batchSize = 8;
     for (let i = 0; i < objetivos.length; i += batchSize) {
         const lote = objetivos.slice(i, i + batchSize);
         const resLote = await Promise.all(lote.map(async (p) => {
-            const r1 = await analizarPartidoPrevia(p, { silencioso: true, usarTheOdds: true, usarFiveDollar: false, modoTicket: true }).catch(() => null);
-            if (r1) return r1;
-            const r2 = await analizarPartidoPrevia(p, { silencioso: true, usarTheOdds: false, usarFiveDollar: false, modoTicket: true }).catch(() => null);
-            if (!r2) fallosPreviaApi++;
-            return r2;
+            let errUlt = null;
+            for (let t = 0; t < 2; t++) {
+                try {
+                    const r = await analizarPartidoPrevia(p, { silencioso: true, usarTheOdds: t === 0, usarFiveDollar: false, modoTicket: true });
+                    if (r) return r;
+                    errUlt = new Error('respuesta vacía');
+                } catch (e) {
+                    errUlt = e;
+                    if (!process.env.NODE_TEST_CONTEXT) {
+                        console.error(`[HOY] Error analizando ${p?.local?.nombre || p?.id} (intento ${t + 1}):`, e?.message || e);
+                    }
+                }
+            }
+            fallosPreviaLista.push(`${p?.local?.nombre || 'Local'} vs ${p?.visitante?.nombre || 'Visita'}: ${String(errUlt?.message || 'sin respuesta').slice(0, 80)}`);
+            return null;
         }));
         analizadosPool.push(...resLote.filter(Boolean));
     }
@@ -1158,8 +1168,8 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
         }
     }
 
-    const notaFallosPrevia = fallosPreviaApi > 0
-        ? `\n\n⚠️ <i>${fallosPreviaApi} partido(s) programado(s) fallaron en ESPN tras reintento y no se evaluaron.</i>`
+    const notaFallosPrevia = fallosPreviaLista.length > 0
+        ? `\n\n⚠️ <i>${fallosPreviaLista.length} partido(s) programado(s) fallaron en ESPN tras reintento (${fallosPreviaLista.slice(0, 2).join(' | ')}).</i>`
         : '';
     const texto = formatearTicketsPrevia(tickets, programados.length, analizadosPool.length) + notaFallosPrevia;
 
@@ -1167,7 +1177,7 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
         totalProgramados: programados.length,
         oportunidades,
         tickets,
-        fallidosCount: fallosPreviaApi,
+        fallidosCount: fallosPreviaLista.length,
         todos,
         texto
     };

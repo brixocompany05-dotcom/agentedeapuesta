@@ -418,6 +418,7 @@ function iniciarServidorHTTP() {
             return res.end(JSON.stringify({
                 status: 'OK',
                 hora: new Date().toISOString(),
+                commit: process.env.RENDER_GIT_COMMIT ? String(process.env.RENDER_GIT_COMMIT).slice(0, 7) : null,
                 versionMotor: 'v2_puro',
                 observaciones: mc.totalObservaciones,
                 partidosUnicos: mc.partidosUnicos,
