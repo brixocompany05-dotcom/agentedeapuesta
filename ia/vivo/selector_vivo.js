@@ -12,6 +12,7 @@ const ODDS = require('../odds_feed');
 const BANCA = require('./banca_kelly');
 const PLANTILLA_XG = require('./plantilla_xg');
 const IA_TR = require('./ia_tiempo_real');
+const MODO_OP = require('../modo_operacion');
 const {
     parsearMinuto,
     obtenerPartidosGlobal,
@@ -1812,11 +1813,13 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
     }
 
     const top = oportunidades.slice(0, tanda);
+    const gateRadar = MODO_OP.apuestasPermitidas();
     // Registrar / marcar como entregados SOLO los partidos de esta tanda (máx. 3)
     for (const op of top) {
         if (omitirYaMostrados) {
             if (op.info?.partidoId) partidosEntregadosRadar.add(String(op.info.partidoId));
-            registrarJugadaOficialAnalisis(op, { origen: 'RADAR' });
+            // Sin gate aprobado no se registra una jugada oficial: solo análisis.
+            if (gateRadar.permitido) registrarJugadaOficialAnalisis(op, { origen: 'RADAR' });
         }
     }
 
@@ -1828,7 +1831,13 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
     const subHeader = infoExtra ? ` · ${infoExtra}` : '';
 
     const sinIA = top.filter(r => r?.seleccion?.iaFallo);
-    let msg = `📡 <b>RADAR EN VIVO</b> · ${top.length} jugada${top.length === 1 ? '' : 's'} clara${top.length === 1 ? '' : 's'}${subHeader}\n\n`;
+    const etiquetaRadar = gateRadar.permitido
+        ? `${top.length} jugada${top.length === 1 ? '' : 's'} clara${top.length === 1 ? '' : 's'}`
+        : `${top.length} análisis`;
+    let msg = `📡 <b>RADAR EN VIVO</b> · ${etiquetaRadar}${subHeader}\n\n`;
+    if (!gateRadar.permitido) {
+        msg += `⚠️ <b>Modo análisis:</b> ${gateRadar.motivo} No se recomienda apostar.\n\n`;
+    }
     if (sinIA.length) {
         msg += `⚠️ <b>MiMo NO respondió</b> en ${sinIA.length} de ${top.length} jugada${top.length === 1 ? '' : 's'} (${sinIA[0].seleccion.iaFalloMotivo || 'no disponible'}). Esas van filtradas solo por modelo matemático.\n\n`;
     }
@@ -1842,7 +1851,7 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
         const incLinea = incRadar ? `\n⚠️ ${incRadar}` : '';
         const tabla = info.telemetriaDisponible ? `\n${construirTablaCanchaVivo(estado)}` : '';
         const cfgBanca = BANCA.obtenerBancaUsuario();
-        const stakeRadar = (jR.cuotaEsLive && jR.cuotaMercado >= 1.45 && Number(jR.ev) >= 0)
+        const stakeRadar = (gateRadar.permitido && jR.cuotaEsLive && jR.cuotaMercado >= 1.45 && Number(jR.ev) >= 0)
             ? BANCA.calcularKellyStake(jR.probBruta ?? jR.probModelo ?? seleccion.scoreInterno, jR.cuotaMercado, {
                 evMin: 0, evOverride: Number(jR.ev), banca: cfgBanca.monto, moneda: cfgBanca.moneda, maxPct: cfgBanca.maxPctSimple
             })
@@ -1861,7 +1870,7 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
         const horaDato = seleccion.datosRevalidacion ? `\n🕐 <i>${seleccion.datosRevalidacion}</i>` : '';
         msg += `<b>${idx + 1}. ${nivel.etiqueta}</b>\n` +
             `<b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> · ${info.estado || info.minuto + "'"} · ${ligaVis}\n` +
-            `🎯 <b>Jugada:</b> ${jR.jugadaLimpia} · Riesgo ${riesgoR}${stakeLinea}${tabla}${incLinea}` +
+            `🎯 <b>${gateRadar.permitido ? 'Jugada' : 'Análisis'}:</b> ${jR.jugadaLimpia} · Riesgo ${riesgoR}${stakeLinea}${tabla}${incLinea}` +
             (seleccion.iaFallo ? `\n⚠️ <i>Sin revisión de MiMo</i>` : '') +
             etiquetaRescate + analisisIA + horaDato + `\n\n`;
     });

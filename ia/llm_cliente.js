@@ -158,8 +158,10 @@ function registrarConsumo(reg) {
     } catch (e) {}
 }
 
-function estadoCircuito() {
-    const arr = U.leerJSON(LEDGER, []) || [];
+const AUTH_COOLDOWN_MS = 10 * 60 * 1000;
+
+function estadoCircuito(ledgerOverride = null) {
+    const arr = Array.isArray(ledgerOverride) ? ledgerOverride : (U.leerJSON(LEDGER, []) || []);
     const propios = arr.filter(x => x && x.proveedor === 'mimo');
     const ultimos = propios.slice(-3);
     if (!ultimos.length) return { abierto: false, tipo: null, motivo: null };
@@ -174,13 +176,25 @@ function estadoCircuito() {
             motivo: `Cooldown HTTP 429 rate-limit activo (${retrySec}s)`
         };
     }
-    const authErr = ultimos.find(x => x && x.ok === false && (x.status === 402 || x.status === 401));
+    // 401/402: circuito semiabierto. No puede quedar pegado para siempre:
+    // tras un cooldown se permite una sonda; si el proveedor ya tiene saldo,
+    // la siguiente llamada exitosa cierra el circuito.
+    // Solo el ÚLTIMO intento define el estado de auth. Si después hubo un 429
+    // (u otro error), el circuito no debe quedar pegado a un 402 viejo.
+    const authErr = (ultimo && ultimo.ok === false && (ultimo.status === 402 || ultimo.status === 401)) ? ultimo : null;
     if (authErr) {
-        return {
-            abierto: true,
-            tipo: 'CREDITO_AUTH',
-            motivo: `Circuito abierto HTTP ${authErr.status} (sin crédito o clave inválida)`
-        };
+        const ts = Date.parse(String(authErr.fecha || ''));
+        const edadMs = Number.isFinite(ts) ? (Date.now() - ts) : Infinity;
+        if (edadMs < AUTH_COOLDOWN_MS) {
+            const retrySec = Math.max(1, Math.ceil((AUTH_COOLDOWN_MS - edadMs) / 1000));
+            return {
+                abierto: true,
+                tipo: 'CREDITO_AUTH',
+                retrySec,
+                motivo: `Circuito abierto HTTP ${authErr.status} (sin crédito o clave inválida); sonda automática en ${retrySec}s`
+            };
+        }
+        // Cooldown vencido: se permite una llamada de prueba.
     }
     return { abierto: false, tipo: null, motivo: null };
 }

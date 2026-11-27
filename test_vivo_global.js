@@ -4806,6 +4806,21 @@ test('89. decision_ia_log conserva cada veredicto aunque decisiones_ia se actual
     assert.deepEqual(razones, ['primera', 'segunda']);
 });
 
+test('90. Circuito 401/402 no queda pegado: permite sonda tras el cooldown', () => {
+    const LLM = require('./ia/llm_cliente');
+    const viejo = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+    const reciente = new Date().toISOString();
+    const base = { proveedor: 'mimo', evento: 'ERROR_HTTP', ok: false };
+    assert.equal(
+        LLM.estadoCircuito([{ ...base, status: 402, fecha: viejo }]).abierto,
+        false,
+        'tras 10 min debe permitir una sonda'
+    );
+    const c = LLM.estadoCircuito([{ ...base, status: 402, fecha: reciente }]);
+    assert.equal(c.abierto, true);
+    assert.equal(c.tipo, 'CREDITO_AUTH');
+});
+
 
 
 

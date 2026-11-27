@@ -1182,8 +1182,9 @@ function formatearAnalisisPrevia(analisis) {
     const vis = info.visitante?.nombre || 'Visitante';
     const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
     const r3 = resumenTresPreguntasPrevia(analisis);
+    const gate = MODO_OP.apuestasPermitidas();
 
-    let msg = `<b>PRONÓSTICO PRE-PARTIDO</b>\n` +
+    let msg = `<b>${gate.permitido ? 'PRONÓSTICO PRE-PARTIDO' : 'ANÁLISIS PRE-PARTIDO'}</b>\n` +
         `<b>${loc} vs ${vis}</b> (${ligaVis} | ${info.estado || 'Programado'})\n`;
 
     if (info.cuotas?.H && info.cuotas?.A) {
@@ -1235,8 +1236,8 @@ function formatearAnalisisPrevia(analisis) {
     if (seleccion?.operar && seleccion?.jugada) {
         const j = seleccion.jugada;
         const cTxt = j.cuotaMercado ? ` | Ref. ${Number(j.cuotaMercado).toFixed(2)}` : '';
-        msg += `<b>JUGADA PRE-PARTIDO:</b> ${j.jugadaLimpia}${cTxt} | Riesgo: ${riesgoNivel}\n`;
-        if (j.cuotaMercado >= 1.45 && Number(j.ev) >= 0.02) {
+        msg += `<b>${gate.permitido ? 'JUGADA PRE-PARTIDO' : 'ANÁLISIS (SIN APUESTA RECOMENDADA)'}:</b> ${j.jugadaLimpia}${cTxt} | Riesgo: ${riesgoNivel}\n`;
+        if (gate.permitido && j.cuotaMercado >= 1.45 && Number(j.ev) >= 0.02) {
             const cfgBanca = BANCA.obtenerBancaUsuario();
             const sk = BANCA.calcularKellyStake(j.prob, j.cuotaMercado, {
                 evMin: 0.02, evOverride: Number(j.ev), banca: cfgBanca.monto, moneda: cfgBanca.moneda, maxPct: cfgBanca.maxPctSimple
