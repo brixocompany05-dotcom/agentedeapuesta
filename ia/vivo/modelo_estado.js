@@ -52,7 +52,7 @@ function shareDesdeCuotasMercado(cuotas, lambdaTotal, rho) {
     const pAmkt = invA / sum;
     const targetRatio = pHmkt / Math.max(pHmkt + pAmkt, 1e-6);
 
-    let lo = 0.15, hi = 0.85;
+    let lo = 0.08, hi = 0.92;
     for (let it = 0; it < 14; it++) {
         const mid = (lo + hi) / 2;
         const dc = U.matrizDixonColes(lambdaTotal * mid, lambdaTotal * (1 - mid), rho, 6);
@@ -64,8 +64,8 @@ function shareDesdeCuotasMercado(cuotas, lambdaTotal, rho) {
     }
     const share = (lo + hi) / 2;
     return {
-        lambdaMktL: U.clamp(lambdaTotal * share, 0.35, 3.2),
-        lambdaMktV: U.clamp(lambdaTotal * (1 - share), 0.35, 3.2)
+        lambdaMktL: U.clamp(lambdaTotal * share, 0.25, 3.6),
+        lambdaMktV: U.clamp(lambdaTotal * (1 - share), 0.25, 3.6)
     };
 }
 
@@ -199,12 +199,13 @@ function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = nul
     let lambdaBaseL = U.clamp(Math.exp(mu + home + attL - defV), usaMLE ? 0.38 : 0.55, usaMLE ? 3.4 : 2.55);
     let lambdaBaseV = U.clamp(Math.exp(mu + attV - defL), usaMLE ? 0.38 : 0.55, usaMLE ? 3.4 : 2.55);
 
-    const lambdaTotal = U.clamp(lambdaBaseL + lambdaBaseV, 1.85, 3.45);
+    const lambdaTotal = U.clamp(lambdaBaseL + lambdaBaseV, 1.85, 3.85);
     const mkt = shareDesdeCuotasMercado(cuotas, lambdaTotal, rho);
     if (mkt) {
-        const wMkt = usaMLE ? 0.55 : 0.72;
-        lambdaBaseL = U.clamp((1 - wMkt) * lambdaBaseL + wMkt * mkt.lambdaMktL, 0.38, 3.3);
-        lambdaBaseV = U.clamp((1 - wMkt) * lambdaBaseV + wMkt * mkt.lambdaMktV, 0.38, 3.3);
+        const esMegaFav = (cuotas?.H > 1.01 && cuotas.H <= 1.35) || (cuotas?.A > 1.01 && cuotas.A <= 1.35);
+        const wMkt = usaMLE ? (esMegaFav ? 0.68 : 0.55) : (esMegaFav ? 0.86 : 0.72);
+        lambdaBaseL = U.clamp((1 - wMkt) * lambdaBaseL + wMkt * mkt.lambdaMktL, 0.25, 3.6);
+        lambdaBaseV = U.clamp((1 - wMkt) * lambdaBaseV + wMkt * mkt.lambdaMktV, 0.25, 3.6);
     }
 
     const partes = [];

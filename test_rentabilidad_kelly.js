@@ -394,4 +394,14 @@ test('7. Selección en vivo realista por +EV: escala shots con minuto, evalúa �
     const cmpXi = LE.calcularCambios('__test_xi_11__', hist['__test_xi_11__'].jugadores.map(n => ({ nombre: n, posicion: 'M' })));
     delete hist['__test_xi_11__'];
     assert.equal(cmpXi.cambios, 0, 'Mismo XI no puede reportar 11 cambios falsos');
+
+    // F) Mega-favorito con cuota real (1.174 / línea 3.5) no queda comprimido artificialmente debajo de 2.55 tras calibración
+    const bMegaCruda = VIVO.estimarFuerzaBase({
+        ligaId: 'sau.1', local: 'Mega Fav', visita: 'Chico',
+        formaL: { pj: 10, gfMedio: 2.1, gcMedio: 0.9 },
+        formaV: { pj: 10, gfMedio: 1.0, gcMedio: 1.3 },
+        cuotas: { H: 1.174, D: 8.0, A: 13.0, lineaTotales: 3.5, Over: 1.769, Under: 1.952 }
+    });
+    const bMega = VIVO.calibrarLambdasPreviaConTotales(bMegaCruda, { H: 1.174, D: 8.0, A: 13.0, lineaTotales: 3.5, Over: 1.769, Under: 1.952 }, { ligaId: 'sau.1' });
+    assert.ok(bMega.lambdaBaseL >= 2.70 && bMega.lambdaBaseV <= 0.78, `Mega-favorito debe conservar fuerza real (${bMega.lambdaBaseL} vs ${bMega.lambdaBaseV})`);
 });

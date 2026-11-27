@@ -23,6 +23,7 @@ const {
 } = require('./espn_cliente');
 const {
     estimarFuerzaBase,
+    calibrarLambdasPreviaConTotales,
     calcularEstadoEnVivo,
     resolverCuotaDetalleParaMercado,
     resolverCuotaRealParaMercado,
@@ -1124,7 +1125,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
         puedeCruzarXI && idV ? PLANTILLA_XG.obtenerPlantillaXGESPN(info.ligaId, idV).catch(() => null) : Promise.resolve(null)
     ]);
 
-    const base = estimarFuerzaBase({
+    const baseCruda = estimarFuerzaBase({
         ligaId: info.ligaId,
         local: info.local.nombre,
         visita: info.visitante.nombre,
@@ -1134,6 +1135,10 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
         tabla: info.tabla || null,
         xgL: plantillaL || null,
         xgV: plantillaV || null
+    });
+    const base = calibrarLambdasPreviaConTotales(baseCruda, info.cuotas, {
+        ligaId: info.ligaId,
+        ligaNombre: info.ligaNombre
     });
     if (puedeCruzarXI && (plantillaL || plantillaV)) {
         const impactoXI = PLANTILLA_XG.detectarAusenciasClaveEnXI(info.alineaciones, plantillaL, plantillaV);
