@@ -348,6 +348,38 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
     return limpiarVacios(dossier);
 }
 
+/** Extrae el primer objeto/array JSON balanceado, ignorando texto alrededor. */
+function extraerPrimerJson(texto) {
+    const s = String(texto || '');
+    const iObj = s.indexOf('{');
+    const iArr = s.indexOf('[');
+    let inicio = -1;
+    if (iObj >= 0 && (iArr < 0 || iObj < iArr)) inicio = iObj;
+    else if (iArr >= 0) inicio = iArr;
+    if (inicio < 0) return null;
+    const abre = s[inicio];
+    const cierra = abre === '{' ? '}' : ']';
+    let profundidad = 0;
+    let enString = false;
+    let escape = false;
+    for (let i = inicio; i < s.length; i++) {
+        const ch = s[i];
+        if (enString) {
+            if (escape) escape = false;
+            else if (ch === '\\') escape = true;
+            else if (ch === '"') enString = false;
+            continue;
+        }
+        if (ch === '"') { enString = true; continue; }
+        if (ch === abre) profundidad++;
+        else if (ch === cierra) {
+            profundidad--;
+            if (profundidad === 0) return s.slice(inicio, i + 1);
+        }
+    }
+    return null;
+}
+
 function parsearJsonDecisiones(raw) {
     const txt = String(raw || '').trim()
         .replace(/^```(?:json)?\s*/i, '')
@@ -355,14 +387,28 @@ function parsearJsonDecisiones(raw) {
         .trim();
     if (!txt) return null;
     const candidatos = [txt];
-    const mObj = txt.match(/\{[\s\S]*\}/);
-    if (mObj && mObj[0] !== txt) candidatos.push(mObj[0]);
+    const extraido = extraerPrimerJson(txt);
+    if (extraido && extraido !== txt) candidatos.push(extraido);
     for (const c of candidatos) {
         try {
             const parsed = JSON.parse(c);
             if (Array.isArray(parsed?.decisiones)) return parsed.decisiones;
+            if (Array.isArray(parsed?.decision)) return parsed.decision;
+            if (Array.isArray(parsed)) return parsed;
             if (parsed && typeof parsed === 'object' && parsed.id) return [parsed];
         } catch (_) {}
+    }
+    return null;
+}
+
+/** Acepta booleanos y sus representaciones explícitas, nunca la ausencia. */
+function parsearOperarIA(v) {
+    if (v === true || v === 1 || v === '1') return true;
+    if (v === false || v === 0 || v === '0') return false;
+    if (typeof v === 'string') {
+        const s = v.trim().toLowerCase();
+        if (['true', 'si', 'sí', 'yes', 'y'].includes(s)) return true;
+        if (['false', 'no', 'n'].includes(s)) return false;
     }
     return null;
 }
@@ -425,13 +471,14 @@ function validarCandidatoIA(c, { esEnVivo = false } = {}) {
 function normalizarDecisionIA(item) {
     if (!item || typeof item !== 'object') return null;
     if (item.id === undefined || item.id === null || item.id === '') return null;
-    if (typeof item.operar !== 'boolean') return null;
+    const operar = parsearOperarIA(item.operar);
+    if (operar === null) return null;
     const claveRaw = item.claveElegida === null || item.claveElegida === undefined
         ? null
         : String(item.claveElegida).trim();
     return {
         id: String(item.id),
-        operar: item.operar,
+        operar,
         claveElegida: claveRaw ? claveRaw.toUpperCase() : null,
         razon: sanitizarRazonIA(item.razon),
         lectura: sanitizarRazonIA(item.lectura),
@@ -1034,6 +1081,8 @@ module.exports = {
     construirProbsModelo,
     limpiarVacios,
     parsearJsonDecisiones,
+    extraerPrimerJson,
+    parsearOperarIA,
     normalizarDecisionIA,
     normalizarCandidatoIA,
     validarCandidatoIA,

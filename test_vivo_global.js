@@ -4689,14 +4689,17 @@ test('81. Rescate IA funciona con la forma real de candidatosTodos (campo cuota)
     assert.equal(op.seleccion.jugada.probBruta, 0.56);
 });
 
-test('82. Parser IA rechaza decisiones sin operar booleano (nunca aprueba por omisión)', () => {
+test('82. Parser IA rechaza decisiones sin operar explícito (nunca aprueba por omisión)', () => {
     const IA_TR = require('./ia/vivo/ia_tiempo_real');
-    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X1', operar: 'true' }), null);
-    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X2' }), null);
-    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X3', operar: 1 }), null);
-    const ok = IA_TR.normalizarDecisionIA({ id: 'X4', operar: false, razon: 'x' });
-    assert.equal(ok.operar, false);
-    assert.equal(ok.claveElegida, null);
+    const sTrue = IA_TR.normalizarDecisionIA({ id: 'X1', operar: 'true' });
+    assert.equal(sTrue.operar, true, 'un "true" explícito es aceptable');
+    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X2' }), null, 'operar ausente es inválido');
+    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X3', operar: 'quizás' }), null, 'valor ambiguo es inválido');
+    const sFalse = IA_TR.normalizarDecisionIA({ id: 'X4', operar: 'false', razon: 'x' });
+    assert.equal(sFalse.operar, false);
+    assert.equal(sFalse.claveElegida, null);
+    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X5', operar: 1 }).operar, true);
+    assert.equal(IA_TR.normalizarDecisionIA({ id: 'X6', operar: 0 }).operar, false);
 });
 
 test('83. Timeout duro de IA corta una promesa colgada', async () => {
@@ -4819,6 +4822,21 @@ test('90. Circuito 401/402 no queda pegado: permite sonda tras el cooldown', () 
     const c = LLM.estadoCircuito([{ ...base, status: 402, fecha: reciente }]);
     assert.equal(c.abierto, true);
     assert.equal(c.tipo, 'CREDITO_AUTH');
+});
+
+test('91. Parser IA tolera fences/texto alrededor y arrays directos sin aflojar operar', () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const a = IA_TR.parsearJsonDecisiones('texto previo ```json\n{"decisiones":[{"id":"A","operar":true}]}\n``` cola');
+    assert.equal(a.length, 1);
+    assert.equal(a[0].id, 'A');
+    const b = IA_TR.parsearJsonDecisiones('[{"id":"B","operar":false}]');
+    assert.equal(b.length, 1);
+    assert.equal(b[0].id, 'B');
+    const c = IA_TR.parsearJsonDecisiones('{"decisiones":[{"id":"C","operar":"false"}]}');
+    assert.equal(IA_TR.normalizarDecisionIA(c[0]).operar, false);
+    assert.equal(IA_TR.extraerPrimerJson('xx {"a":1} yy'), '{"a":1}');
+    const d = IA_TR.parsearJsonDecisiones('{"decisiones":[{"id":"D"}]}');
+    assert.equal(IA_TR.normalizarDecisionIA(d[0]), null, 'sin operar sigue siendo inválido');
 });
 
 
