@@ -881,4 +881,27 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
         }
     });
     assert.ok(promptConMemoria.includes('"memoriaIA"'), 'Debe inyectar memoriaIA en el payload de MiMo');
+
+    // Reintento automático ante fallo transitorio + auditarTicketManual sin cap de 9000ms
+    let intentosRetry = 0;
+    const opRetry = mkCandOp('MR1', 'esp.1', 'OVER_2.5', 1.90, 0.08);
+    let ticketTimeoutVisto = 0;
+    const retryOk = await IA_TR.auditarTicketManual([{ analisis: opRetry, esVivoPata: false }], {
+        dbOverride: dbMem,
+        registrarOficial: true,
+        memoriaOverride: null,
+        responderOverride: async (_p, opts) => {
+            intentosRetry++;
+            ticketTimeoutVisto = opts.timeoutMs;
+            if (intentosRetry === 1) return { ok: false, texto: null, motivo: 'timeout temporal' };
+            return {
+                ok: true,
+                texto: JSON.stringify({ decisiones: [{ id: 'MR1', operar: false, claveElegida: null, razon: 'Veto tras reintento en ticket manual.' }] })
+            };
+        }
+    });
+    assert.equal(retryOk, true, 'Debe recuperarse al segundo intento ante fallo transitorio');
+    assert.equal(intentosRetry, 2);
+    assert.ok(ticketTimeoutVisto >= 70000, '/ticket manual no debe estar capado a 9000ms');
+    assert.equal(opRetry.seleccion.operar, false);
 });

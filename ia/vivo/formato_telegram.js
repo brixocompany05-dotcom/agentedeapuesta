@@ -182,16 +182,7 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, resp
 
         const validosManual = entradas.filter(e => e && e.analisis);
         if (validosManual.length) {
-            const resBatch = await IA_TR.consultarVeredictoBatchIA(
-                validosManual.map(e => e.analisis),
-                { esEnVivo: validosManual.some(e => e.esVivoPata), responderOverride, timeoutMs: 9000 }
-            ).catch(() => null);
-            if (resBatch?.usado) {
-                for (const e of validosManual) {
-                    const dec = resBatch.decisiones.get(String(e.analisis.info?.partidoId || ''));
-                    if (dec) IA_TR.aplicarDecisionIA(e.analisis, dec, e.esVivoPata);
-                }
-            }
+            await IA_TR.auditarTicketManual(validosManual, { responderOverride }).catch(() => false);
         }
 
         const patasEvaluadas = [];

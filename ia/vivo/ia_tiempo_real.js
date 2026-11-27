@@ -237,34 +237,46 @@ async function consultarVeredictoBatchIA(analisisLista, {
     const toMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 75000;
     const tok = Number(maxTokens) > 0 ? Number(maxTokens) : 8192;
 
-    try {
-        const resp = await llamarFn(prompt, {
-            forzarTema: true,
-            soloContextoDado: true,
-            sinThinking: Boolean(sinThinking),
-            maxTokens: tok,
-            temperatura: 0.2,
-            timeoutMs: toMs,
-            systemPrompt
-        });
-        if (!resp || !resp.ok || !resp.texto) return { usado: false, decisiones: new Map(), thinkingActivo: !sinThinking, motivo: resp?.motivo || 'sin respuesta IA' };
-        const arr = parsearJsonDecisiones(resp.texto);
-        if (!arr || !arr.length) return { usado: false, decisiones: new Map(), thinkingActivo: !sinThinking, motivo: 'JSON IA inválido' };
-
-        const mapa = new Map();
-        for (const item of arr) {
-            if (!item?.id) continue;
-            mapa.set(String(item.id), {
-                id: String(item.id),
-                operar: item.operar !== false,
-                claveElegida: item.claveElegida ? String(item.claveElegida).toUpperCase() : null,
-                razon: sanitizarRazonIA(item.razon)
+    let ultimoMotivo = 'sin respuesta IA';
+    for (let intento = 1; intento <= 2; intento++) {
+        try {
+            const resp = await llamarFn(prompt, {
+                forzarTema: true,
+                soloContextoDado: true,
+                sinThinking: Boolean(sinThinking),
+                maxTokens: tok,
+                temperatura: 0.2,
+                timeoutMs: toMs,
+                systemPrompt
             });
+            if (!resp || !resp.ok || !resp.texto) {
+                ultimoMotivo = resp?.motivo || 'sin respuesta IA';
+                if (/401|402|circuito/i.test(ultimoMotivo)) break;
+            } else {
+                const arr = parsearJsonDecisiones(resp.texto);
+                if (arr && arr.length) {
+                    const mapa = new Map();
+                    for (const item of arr) {
+                        if (!item?.id) continue;
+                        mapa.set(String(item.id), {
+                            id: String(item.id),
+                            operar: item.operar !== false,
+                            claveElegida: item.claveElegida ? String(item.claveElegida).toUpperCase() : null,
+                            razon: sanitizarRazonIA(item.razon)
+                        });
+                    }
+                    if (mapa.size > 0) return { usado: true, decisiones: mapa, thinkingActivo: !sinThinking };
+                }
+                ultimoMotivo = 'JSON IA inválido';
+            }
+        } catch (e) {
+            ultimoMotivo = e?.message || 'error IA';
         }
-        return { usado: mapa.size > 0, decisiones: mapa, thinkingActivo: !sinThinking };
-    } catch (e) {
-        return { usado: false, decisiones: new Map(), thinkingActivo: !sinThinking, motivo: e?.message || 'error IA' };
+        if (intento === 1 && !process.env.NODE_TEST_CONTEXT) {
+            await new Promise(r => setTimeout(r, 600));
+        }
     }
+    return { usado: false, decisiones: new Map(), thinkingActivo: !sinThinking, motivo: ultimoMotivo };
 }
 
 /**
@@ -440,6 +452,48 @@ async function evaluarPartidoIndividualIA(analisis, {
     return analisis;
 }
 
+async function auditarTicketManual(entradas = [], opts = {}) {
+    if (!Array.isArray(entradas) || !entradas.length) return false;
+    const lista = entradas.map(e => e.analisis).filter(Boolean);
+    if (!lista.length) return false;
+
+    const origMap = new Map();
+    for (const e of entradas) {
+        const pid = String(e.analisis?.info?.partidoId || '');
+        if (pid && e.analisis?.seleccion?.jugada) {
+            origMap.set(pid, { ...e.analisis.seleccion.jugada });
+        }
+    }
+
+    const resBatch = await consultarVeredictoBatchIA(lista, {
+        esEnVivo: entradas.some(e => e.esVivoPata),
+        sinThinking: false,
+        maxTokens: opts.maxTokens || 8192,
+        timeoutMs: opts.timeoutMs || 75000,
+        responderOverride: opts.responderOverride,
+        memoriaOverride: opts.memoriaOverride
+    });
+    if (!resBatch?.usado) return false;
+
+    for (const e of entradas) {
+        const pid = String(e.analisis?.info?.partidoId || '');
+        const dec = resBatch.decisiones.get(pid);
+        if (!dec) continue;
+        const jOrig = origMap.get(pid);
+        aplicarDecisionIA(e.analisis, dec, Boolean(e.esVivoPata));
+        if (e.analisis.seleccion) e.analisis.seleccion.thinkingActivo = true;
+        if (jOrig) {
+            AUD_IA.registrarDecisionIA(e.analisis, jOrig, dec, {
+                esEnVivo: Boolean(e.esVivoPata),
+                thinkingActivo: true,
+                registrarOficial: opts.registrarOficial,
+                dbOverride: opts.dbOverride
+            });
+        }
+    }
+    return true;
+}
+
 module.exports = {
     construirDossierTiempoReal,
     parsearJsonDecisiones,
@@ -447,5 +501,6 @@ module.exports = {
     aplicarDecisionIA,
     auditarBatchPrevia,
     auditarBatchVivo,
-    evaluarPartidoIndividualIA
+    evaluarPartidoIndividualIA,
+    auditarTicketManual
 };
