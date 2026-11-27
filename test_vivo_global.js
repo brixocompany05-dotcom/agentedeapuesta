@@ -3006,7 +3006,7 @@ test('52. Motor xG/insidebox en vivo: peso real en Dixon-Coles y veto por contra
             esEnVivo: true, esFinal: false, telemetriaDisponible: true,
             cuotas: {
                 live: {
-                    proveedor: 'API-Football Live',
+                    proveedor: 'Cuotas live',
                     lineaTotales: 1.5, Over: 2.85, Under: 1.38,
                     totalesPorLinea: { '1.5': { Over: 2.85, Under: 1.38 } },
                     completosTotales: true
@@ -3429,7 +3429,7 @@ test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto
     assert.equal(VIVO.esPartidoAptoParaTicketPrevia({ ligaId: 'eng.1', ligaNombre: 'Premier League' }), true);
     assert.equal(VIVO.esPartidoAptoParaTicketPrevia({ ligaId: 'bra.1', ligaNombre: 'Brasileirão' }), true);
 
-    // 4. En vivo: falso peligro verificado por API-Football (xG real bajo o tiros solo fuera del área) veta OVER
+    // 4. En vivo: falso peligro verificado con xG real bajo o tiros solo fuera del área veta OVER
     const estBaseVivo = {
         minuto: 55, golesActuales: 1, sotL: 4, sotV: 3, shotsL: 8, shotsV: 6, corL: 4, corV: 3,
         posL: 54, posV: 46, clrL: 4, clrV: 5, blkL: 1, blkV: 1, ycL: 1, ycV: 1, acrL: 2, crsL: 5, acrV: 1, crsV: 4,
@@ -3862,7 +3862,7 @@ test('61. Blindaje /radar y ML: null!=0 en xG, veto estricto cuota live <1.15, b
     assert.match(resRadar.texto, /Metrica \| Local \| Visita/);
 });
 
-test('62. Explotacion total ESPN HTTP ($0): xG tiro-a-tiro, tiros en area sin API-Football, veto falso peligro, saves/offsides/intercepciones y Nivel Oro $0', () => {
+test('62. Explotacion total ESPN HTTP ($0): xG tiro-a-tiro, tiros en area, veto falso peligro, saves/offsides/intercepciones y Nivel Oro $0', () => {
     // 1. extraerContextoVivoESPN calcula xG tiro-a-tiro realista (zona + cabeza + bloqueo + contraataque + penal + palo)
     const dataCom = {
         commentary: [
@@ -3881,7 +3881,7 @@ test('62. Explotacion total ESPN HTTP ($0): xG tiro-a-tiro, tiros en area sin AP
     assert.ok(cv.xgShotV < 0.15, `3 tiros lejanos fuera del área (1 bloqueado) deben sumar xG muy bajo (<0.15), dio ${cv.xgShotV}`);
     assert.ok(cv.xgShotL > cv.xgShotV * 5, 'El xG tiro-a-tiro debe distinguir radicalmente peligro real en área vs tiros lejanos');
 
-    // 2. calcularEstadoEnVivo promueve shotsInsideBox/OutsideBox y usaXGComentario ($0 sin API-Football)
+    // 2. calcularEstadoEnVivo promueve shotsInsideBox/OutsideBox y usaXGComentario ($0)
     const estEspnPro = VIVO.calcularEstadoEnVivo({
         minuto: 40, golesLocal: 0, golesVisita: 0,
         statsL: { shotsOnTarget: 4, totalShots: 8, wonCorners: 4, possessionPct: 60, offsides: 4, saves: 1 },

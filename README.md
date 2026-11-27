@@ -5,6 +5,7 @@ Motor cuantitativo de análisis futbolístico en **pre-partido** (`/hoy`, `/tick
 > **Filosofía del proyecto:** cero cuotas inventadas en tickets; si no hay precio real, no se arma ticket. Los precios derivados de 1X2 se usan solo como referencia y se etiquetan como derivados. Medición empírica de cada decisión contra el resultado real y contra la cuota de cierre (**CLV**).
 
 > **Estado en lenguaje simple:** [ESTADO.md](ESTADO.md).
+> **Inventario de APIs:** [APIS.md](APIS.md).
 
 ---
 
