@@ -70,7 +70,13 @@ const ALIAS_MLE_EQUIPOS = new Map([
     ['atlanta united', 'Atlanta Utd'],
     ['seattle sounders fc', 'Seattle Sounders'],
     ['st johnstone', 'St Johnstone'],
-    ['st mirren', 'St Mirren']
+    ['st mirren', 'St Mirren'],
+    ['borussia monchengladbach', "M'gladbach"],
+    ['borussia m gladbach', "M'gladbach"],
+    ['monchengladbach', "M'gladbach"],
+    ['caykur rizespor', 'Rizespor'],
+    ['st pauli', 'St Pauli'],
+    ['fc st pauli', 'St Pauli']
 ]);
 
 const STOPWORDS_MLE = new Set(['fc', 'cf', 'sc', 'ac', 'cd', 'sd', 'ud', 'ca', 'rc', 'club', 'de', 'del', 'la', 'el', 'los', 'las']);
@@ -115,12 +121,17 @@ function emparejarMLE(nombre, att, def) {
         let inter = 0;
         for (const t of tokO) if (tokN.has(t)) inter++;
         const dice = (2 * inter) / (tokO.size + tokN.size);
-        if (dice > mejorScore) {
+        // Subconjunto limpio de 1 solo token distintivo (ej. Rizespor dentro de Caykur Rizespor, Twente dentro de FC Twente)
+        const subconjuntoUnico = (inter === 1 && Math.min(tokO.size, tokN.size) === 1 && Math.max(tokO.size, tokN.size) === 2)
+            ? 0.72
+            : 0;
+        const score = Math.max(dice, subconjuntoUnico);
+        if (score > mejorScore) {
             segundoScore = mejorScore;
-            mejorScore = dice;
+            mejorScore = score;
             mejor = n;
-        } else if (dice > segundoScore) {
-            segundoScore = dice;
+        } else if (score > segundoScore) {
+            segundoScore = score;
         }
     }
     if (mejorScore >= 0.70 && (mejorScore - segundoScore) >= 0.05) return mejor;

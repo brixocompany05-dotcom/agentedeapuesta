@@ -458,4 +458,6 @@ test('8. Expansión MLE 15 ligas ($0) y detección temprana de bajas en noticias
     const { emparejarMLE } = require('./ia/vivo/modelo_estado');
     assert.equal(emparejarMLE('New York Red Bulls', { 'New York City': 1.2 }, { 'New York City': 0.1 }), null, 'New York Red Bulls no debe colisionar con New York City');
     assert.equal(emparejarMLE('Atlético Mineiro', { 'Atletico-MG': 1.1 }, { 'Atletico-MG': 0.2 }), 'Atletico-MG');
+    assert.equal(emparejarMLE('Borussia Mönchengladbach', { "M'gladbach": 0.2 }, { "M'gladbach": 0.1 }), "M'gladbach");
+    assert.equal(emparejarMLE('Caykur Rizespor', { Rizespor: -0.1 }, { Rizespor: -0.2 }), 'Rizespor');
 });
