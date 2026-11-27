@@ -262,7 +262,7 @@ async function procesarUpdateTelegram(item, conf) {
             try {
                 respuesta = await Promise.race([
                     responderEnVivo(textoOriginal),
-                    new Promise((_, rej) => setTimeout(() => rej(new Error('Tiempo de espera agotado consultando datos en vivo')), 120000))
+                    new Promise((_, rej) => setTimeout(() => rej(new Error('Tiempo de espera agotado consultando datos en vivo')), 150000))
                 ]);
                 registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
             } catch (e) {
@@ -283,8 +283,8 @@ async function procesarUpdateTelegram(item, conf) {
 
 async function escucharMensajesTelegram() {
     if (procesandoTelegram) {
-        if (ultimoInicioTelegramMs && (Date.now() - ultimoInicioTelegramMs) > 135000) {
-            registrarLog('⚠️ Watchdog Telegram: liberando lock tras >135s sin respuesta.');
+        if (ultimoInicioTelegramMs && (Date.now() - ultimoInicioTelegramMs) > 165000) {
+            registrarLog('⚠️ Watchdog Telegram: liberando lock tras >165s sin respuesta.');
             procesandoTelegram = false;
         } else {
             return;

@@ -199,7 +199,7 @@ function iaDisponible(opts = {}) {
  */
 async function consultarVeredictoBatchIA(analisisLista, {
     esEnVivo = false,
-    sinThinking = true,
+    sinThinking = false,
     responderOverride = null,
     memoriaOverride = undefined,
     timeoutMs = null,
@@ -217,7 +217,7 @@ async function consultarVeredictoBatchIA(analisisLista, {
         ? memoriaOverride
         : AUD_IA.generarMemoriaParaPrompt();
 
-    const maxPalabras = sinThinking ? 18 : 28;
+    const maxPalabras = 28;
     const systemPrompt =
         `Eres el motor analítico en tiempo real de apuestas cuantitativas de fútbol. ` +
         `Recibes dossieres completos con estadísticas por sede (casa/visita), goles reales, xG, bajas, fatiga, clima, flujo en vivo y movimiento de cuotas. ` +
@@ -234,8 +234,8 @@ async function consultarVeredictoBatchIA(analisisLista, {
     const prompt = `Analiza en tiempo real estos partidos y devuelve solo el JSON de decisiones:\n${JSON.stringify(payloadDatos)}`;
     const llamarFn = typeof responderOverride === 'function' ? responderOverride : LLM.responder;
 
-    const toMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : (sinThinking ? 20000 : 50000);
-    const tok = Number(maxTokens) > 0 ? Number(maxTokens) : (sinThinking ? 1200 : 4096);
+    const toMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 75000;
+    const tok = Number(maxTokens) > 0 ? Number(maxTokens) : 8192;
 
     try {
         const resp = await llamarFn(prompt, {
@@ -322,9 +322,10 @@ async function auditarBatchPrevia(oportunidades, opts = {}) {
     const ordenadasIA = oportunidades.slice().sort((a, b) => {
         const cA = Number(a?.seleccion?.jugada?.cuotaMercado) >= 1.45 ? 1 : 0;
         const cB = Number(b?.seleccion?.jugada?.cuotaMercado) >= 1.45 ? 1 : 0;
-        return cB - cA;
+        if (cA !== cB) return cB - cA;
+        return (Number(b?.seleccion?.jugada?.ev) || 0) - (Number(a?.seleccion?.jugada?.ev) || 0);
     });
-    const maxBatch = Math.min(ordenadasIA.length, 10);
+    const maxBatch = Math.min(ordenadasIA.length, 8);
     const sub = ordenadasIA.slice(0, maxBatch);
     const origMap = new Map();
     for (const op of sub) {
@@ -332,13 +333,14 @@ async function auditarBatchPrevia(oportunidades, opts = {}) {
         if (pid && op?.seleccion?.jugada) origMap.set(pid, { ...op.seleccion.jugada });
     }
 
-    // Pasada 1: Filtro rápido sin thinking (<= 10 partidos, ~2-4s)
+    // Análisis completo SIN recorte de tokens ni thinking desactivado
     const res = await consultarVeredictoBatchIA(sub, {
         esEnVivo: false,
-        sinThinking: true,
+        sinThinking: false,
+        maxTokens: opts.maxTokens || 8192,
         responderOverride: opts.responderOverride,
         memoriaOverride: opts.memoriaOverride,
-        timeoutMs: opts.timeoutMs || 15000
+        timeoutMs: opts.timeoutMs || 75000
     });
     if (!res.usado) return oportunidades;
 
@@ -349,53 +351,16 @@ async function auditarBatchPrevia(oportunidades, opts = {}) {
         if (dec) {
             const jOrig = origMap.get(pid);
             aplicarDecisionIA(op, dec, false);
+            if (op.seleccion) op.seleccion.thinkingActivo = true;
             AUD_IA.registrarDecisionIA(op, jOrig, dec, {
                 esEnVivo: false,
-                thinkingActivo: false,
+                thinkingActivo: true,
                 registrarOficial: opts.registrarOficial,
                 dbOverride: opts.dbOverride
             });
             if (!op.seleccion?.operar || !op.seleccion?.jugada) continue;
         }
         filtradas.push(op);
-    }
-
-    // Pasada 2 (Propuesta 2): Razonamiento profundo (thinking activo) sobre los <= 3 finalistas con cuota >= 1.45 antes de emitir ticket
-    if (opts.profundoFinal !== false && filtradas.length > 0) {
-        const candidatosFin = filtradas
-            .filter(op => Number(op?.seleccion?.jugada?.cuotaMercado) >= 1.45)
-            .sort((a, b) => (Number(b.seleccion?.jugada?.ev) || 0) - (Number(a.seleccion?.jugada?.ev) || 0))
-            .slice(0, 3);
-        const subFin = candidatosFin.length ? candidatosFin : filtradas.slice(0, 3);
-        const resProf = await consultarVeredictoBatchIA(subFin, {
-            esEnVivo: false,
-            sinThinking: false,
-            maxTokens: 4096,
-            timeoutMs: opts.timeoutProfundoMs || 50000,
-            responderOverride: opts.responderProfundoOverride || opts.responderOverride,
-            memoriaOverride: opts.memoriaOverride
-        });
-        if (resProf.usado) {
-            const salidaFinal = [];
-            for (const op of filtradas) {
-                const pid = String(op?.info?.partidoId || '');
-                const decP = resProf.decisiones.get(pid);
-                if (decP) {
-                    const jOrig = origMap.get(pid) || (op?.seleccion?.jugada ? { ...op.seleccion.jugada } : null);
-                    aplicarDecisionIA(op, decP, false);
-                    op.seleccion.thinkingActivo = true;
-                    AUD_IA.registrarDecisionIA(op, jOrig, decP, {
-                        esEnVivo: false,
-                        thinkingActivo: true,
-                        registrarOficial: opts.registrarOficial,
-                        dbOverride: opts.dbOverride
-                    });
-                    if (!op.seleccion?.operar || !op.seleccion?.jugada) continue;
-                }
-                salidaFinal.push(op);
-            }
-            return salidaFinal;
-        }
     }
 
     return filtradas;
@@ -412,10 +377,11 @@ async function auditarBatchVivo(oportunidades, opts = {}) {
     }
     const res = await consultarVeredictoBatchIA(sub, {
         esEnVivo: true,
-        sinThinking: true,
+        sinThinking: false,
+        maxTokens: opts.maxTokens || 8192,
         responderOverride: opts.responderOverride,
         memoriaOverride: opts.memoriaOverride,
-        timeoutMs: opts.timeoutMs || 13000
+        timeoutMs: opts.timeoutMs || 70000
     });
     if (!res.usado) return oportunidades;
 
@@ -426,9 +392,10 @@ async function auditarBatchVivo(oportunidades, opts = {}) {
         if (dec) {
             const jOrig = origMap.get(pid);
             aplicarDecisionIA(op, dec, true);
+            if (op.seleccion) op.seleccion.thinkingActivo = true;
             AUD_IA.registrarDecisionIA(op, jOrig, dec, {
                 esEnVivo: true,
-                thinkingActivo: false,
+                thinkingActivo: true,
                 registrarOficial: opts.registrarOficial,
                 dbOverride: opts.dbOverride
             });
@@ -441,32 +408,31 @@ async function auditarBatchVivo(oportunidades, opts = {}) {
 
 async function evaluarPartidoIndividualIA(analisis, {
     esEnVivo = false,
-    profundoFinal = true,
     responderOverride = null,
     memoriaOverride = undefined,
     timeoutMs = null,
+    maxTokens = null,
     registrarOficial = true,
     dbOverride = null
 } = {}) {
     if (!analisis?.seleccion?.operar || !analisis?.seleccion?.jugada) return analisis;
     const jOrig = { ...analisis.seleccion.jugada };
-    const usarThinking = !esEnVivo && profundoFinal !== false;
     const res = await consultarVeredictoBatchIA([analisis], {
         esEnVivo,
-        sinThinking: !usarThinking,
-        maxTokens: usarThinking ? 4096 : 1200,
+        sinThinking: false,
+        maxTokens: maxTokens || 8192,
         responderOverride,
         memoriaOverride,
-        timeoutMs: timeoutMs || (usarThinking ? 50000 : 12000)
+        timeoutMs: timeoutMs || 75000
     });
     if (!res.usado) return analisis;
     const dec = res.decisiones.get(String(analisis.info?.partidoId || ''));
     if (dec) {
         aplicarDecisionIA(analisis, dec, esEnVivo);
-        if (usarThinking && analisis.seleccion) analisis.seleccion.thinkingActivo = true;
+        if (analisis.seleccion) analisis.seleccion.thinkingActivo = true;
         AUD_IA.registrarDecisionIA(analisis, jOrig, dec, {
             esEnVivo,
-            thinkingActivo: usarThinking,
+            thinkingActivo: true,
             registrarOficial,
             dbOverride
         });

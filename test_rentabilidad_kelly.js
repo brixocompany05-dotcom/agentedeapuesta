@@ -794,11 +794,11 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
         }
     });
 
-    // Propuesta 2: Pasada 1 rápida (sinThinking: true) + Pasada 2 profunda (sinThinking: false) sobre finalistas
+    // Propuesta 2: Auditoría completa SIN recorte de tokens (sinThinking: false, maxTokens: 8192) tanto en previa como en vivo
     const llamadas = [];
-    const opA = mkCandOp('M1', 'esp.1', 'OVER_2.5', 1.90, 0.09); // Pasada 1 cambia a DNB_L; Pasada 2 confirma DNB_L con thinking=1
-    const opB = mkCandOp('M2', 'ita.1', 'BTTS_SI', 1.85, 0.07);  // Pasada 1 aprueba; Pasada 2 veta tras pensar profundo!
-    const opC = mkCandOp('M3', 'ger.1', 'OVER_2.5', 1.80, 0.05); // Pasada 1 veta directo (sinThinking=true)
+    const opA = mkCandOp('M1', 'esp.1', 'OVER_2.5', 1.90, 0.09); // Cambia a DNB_L con thinking completo
+    const opB = mkCandOp('M2', 'ita.1', 'BTTS_SI', 1.85, 0.07);  // Veta tras thinking completo
+    const opC = mkCandOp('M3', 'ger.1', 'OVER_2.5', 1.80, 0.05); // Veta tras thinking completo
 
     const finales = await IA_TR.auditarBatchPrevia([opA, opB, opC], {
         dbOverride: dbMem,
@@ -806,38 +806,40 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
         memoriaOverride: null,
         responderOverride: async (prompt, opts) => {
             llamadas.push({ sinThinking: opts.sinThinking, maxTokens: opts.maxTokens, prompt });
-            if (opts.sinThinking) {
-                return {
-                    ok: true,
-                    texto: JSON.stringify({
-                        decisiones: [
-                            { id: 'M1', operar: true, claveElegida: 'DNB_L', razon: 'Pasada rápida cambia a DNB local.' },
-                            { id: 'M2', operar: true, claveElegida: 'BTTS_SI', razon: 'Pasada rápida aprueba BTTS.' },
-                            { id: 'M3', operar: false, claveElegida: null, razon: 'Sin producción ofensiva para Over.' }
-                        ]
-                    })
-                };
-            }
             return {
                 ok: true,
                 texto: JSON.stringify({
                     decisiones: [
-                        { id: 'M1', operar: true, claveElegida: 'DNB_L', razon: 'Thinking profundo confirma DNB local.' },
-                        { id: 'M2', operar: false, claveElegida: null, razon: 'Thinking profundo detecta trampa BTTS por bajas clave.' }
+                        { id: 'M1', operar: true, claveElegida: 'DNB_L', razon: 'Thinking completo confirma DNB local por solidez en casa.' },
+                        { id: 'M2', operar: false, claveElegida: null, razon: 'Thinking completo detecta trampa BTTS por bajas clave.' },
+                        { id: 'M3', operar: false, claveElegida: null, razon: 'Sin producción ofensiva suficiente para Over.' }
                     ]
                 })
             };
         }
     });
 
-    assert.equal(llamadas.length, 2, 'Debe hacer pasada rápida + pasada thinking profundo');
-    assert.equal(llamadas[0].sinThinking, true);
-    assert.equal(llamadas[1].sinThinking, false);
-    assert.equal(llamadas[1].maxTokens, 4096);
+    assert.equal(llamadas.length, 1);
+    assert.equal(llamadas[0].sinThinking, false, 'Nunca desactivar thinking al analizar/predecir');
+    assert.equal(llamadas[0].maxTokens, 8192, 'No recortar maxTokens al analizar/predecir');
     assert.equal(finales.length, 1);
     assert.equal(finales[0].info.partidoId, 'M1');
-    assert.equal(finales[0].seleccion.jugada.clave, 'DNB_L', 'M1 conservó cambio a DNB_L tras thinking profundo');
+    assert.equal(finales[0].seleccion.jugada.clave, 'DNB_L');
     assert.equal(finales[0].seleccion.thinkingActivo, true);
+
+    // También en vivo (auditarBatchVivo): thinking completo y maxTokens 8192
+    let vivoOpts = null;
+    await IA_TR.auditarBatchVivo([mkCandOp('MV1', 'esp.1', 'OVER_2.5', 1.95, 0.08)], {
+        dbOverride: dbMem,
+        registrarOficial: false,
+        memoriaOverride: null,
+        responderOverride: async (_p, opts) => {
+            vivoOpts = opts;
+            return { ok: true, texto: JSON.stringify({ decisiones: [{ id: 'MV1', operar: true, claveElegida: 'OVER_2.5', razon: 'Ritmo real en vivo.' }] }) };
+        }
+    });
+    assert.equal(vivoOpts.sinThinking, false);
+    assert.equal(vivoOpts.maxTokens, 8192);
 
     // Propuesta 1: Cierre real -> M1 (2-0: DNB_L ganó +0.62u vs OVER_2.5 perdió -1.0u => CAMBIO acertado +1.62u),
     // M2 (1-0: BTTS_SI vetado perdió => VETO acertado +1.0u), M3 (2-2: OVER_2.5 vetado ganó => VETO fallado -0.80u)

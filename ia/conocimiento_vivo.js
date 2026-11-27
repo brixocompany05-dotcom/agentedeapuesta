@@ -920,10 +920,11 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
                 LLM.responder(prompt, {
                     forzarTema: true,
                     soloContextoDado: true,
-                    esfuerzo: 'medium',
+                    esfuerzo: 'alto',
+                    maxTokens: 8192,
                     systemPrompt: systemAuditor
                 }),
-                new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 25000))
+                new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 55000))
             ]);
 
             if (!resp || !resp.ok || !resp.texto) return textoBaseLocal;
@@ -959,10 +960,11 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
             LLM.responder(prompt, {
                 forzarTema: true,
                 soloContextoDado: true,
-                esfuerzo: 'medium',
+                esfuerzo: 'alto',
+                maxTokens: 8192,
                 systemPrompt: systemHumano
             }),
-            new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 25000))
+            new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 55000))
         ]);
 
         if (!resp || !resp.ok || !resp.texto) return textoBaseLocal;
@@ -1069,10 +1071,11 @@ async function responderConversacionHumana(textoUsuario, { vivos = [], analisisA
             LLM.responder(prompt, {
                 forzarTema: true,
                 soloContextoDado: true,
-                esfuerzo: 'medium',
+                esfuerzo: 'alto',
+                maxTokens: 8192,
                 systemPrompt: systemHumano
             }),
-            new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 25000))
+            new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 55000))
         ]);
 
         if (resp && resp.ok && resp.texto && !/%/.test(resp.texto)) {

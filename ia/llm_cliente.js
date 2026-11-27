@@ -43,8 +43,8 @@ function cargarConfig() {
         model: MIMO_MODEL_DEF,
         esfuerzo: 'alto',
         formato: 'openai-compatible',
-        timeoutMs: 60000,
-        maxTokens: 4096,
+        timeoutMs: 75000,
+        maxTokens: 8192,
         temperatura: 0.4
     };
     const cfg = leer(CONFIG) || {};
