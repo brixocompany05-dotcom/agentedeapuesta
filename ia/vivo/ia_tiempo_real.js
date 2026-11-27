@@ -114,15 +114,21 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
         };
     }
     if (info.arbitro) dossier.arbitro = info.arbitro;
+    if (info.arbitroStats) dossier.arbitroStats = info.arbitroStats;
     if (info.h2h?.resumen) dossier.h2h = info.h2h.resumen;
     if (info.xgHistorico) dossier.xgPlantilla = info.xgHistorico;
     if (info.clima?.resumen) dossier.clima = info.clima.resumen;
-    if (info.impactoLesiones) {
+    if (Array.isArray(info.fotmobInsights) && info.fotmobInsights.length) {
+        dossier.insights = info.fotmobInsights.slice(0, 4);
+    }
+    if (info.impactoLesiones || info.bajasFotMob) {
         dossier.bajas = {
-            estrellasFueraL: info.impactoLesiones.L?.estrellasFuera || [],
-            estrellasFueraV: info.impactoLesiones.V?.estrellasFuera || [],
-            arqFueraL: info.impactoLesiones.L?.arqueroTitularFuera || null,
-            arqFueraV: info.impactoLesiones.V?.arqueroTitularFuera || null
+            estrellasFueraL: info.impactoLesiones?.L?.estrellasFuera || [],
+            estrellasFueraV: info.impactoLesiones?.V?.estrellasFuera || [],
+            arqFueraL: info.impactoLesiones?.L?.arqueroTitularFuera || null,
+            arqFueraV: info.impactoLesiones?.V?.arqueroTitularFuera || null,
+            totalBajasL: Array.isArray(info.bajasFotMob?.L) ? info.bajasFotMob.L.length : undefined,
+            totalBajasV: Array.isArray(info.bajasFotMob?.V) ? info.bajasFotMob.V.length : undefined
         };
     }
     if (c) {

@@ -10,6 +10,7 @@
 const U = require('../util');
 const ODDS = require('../odds_feed');
 const FIVE_DOLLAR = require('./five_dollar_cliente');
+const FOTMOB = require('./fotmob_cliente');
 const { fetchConTimeout } = require('../../utilidades_red');
 
 const ESPN_ALL_SCOREBOARD = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard';
@@ -24,6 +25,8 @@ const PREFIJOS_GENERICOS = new Set([
 
 const cacheForma = new Map();
 const TTL_FORMA_MS = 10 * 60 * 1000;
+const cacheTablaLiga = new Map();
+const TTL_TABLA_MS = 6 * 3600 * 1000;
 
 function norm(t) {
     return String(t || '')
@@ -648,6 +651,78 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
     res.fatigado = Boolean((res.diasDescanso !== null && res.diasDescanso <= 3.3) || res.partidos14d >= 4);
     cacheForma.set(teamId, { ts: Date.now(), data: res });
     return res;
+}
+
+function describirMotivacionTabla(tL, tV, nombreLocal = 'Local', nombreVisita = 'Visitante') {
+    const tot = tL?.totalEquipos || tV?.totalEquipos || 0;
+    if (!tL?.rank || !tV?.rank || tot < 8) return null;
+    const zona = (rk) => {
+        if (rk <= Math.max(4, Math.round(tot * 0.22))) return 'zona alta';
+        if (rk >= Math.max(tot - 3, Math.round(tot * 0.80))) return 'zona baja/descenso';
+        return 'mitad de tabla';
+    };
+    const zL = zona(tL.rank), zV = zona(tV.rank);
+    if (zL === 'zona alta' && zV === 'zona alta') return 'Duelo directo de zona alta';
+    if (zL === 'zona baja/descenso' && zV === 'zona baja/descenso') return 'Duelo directo por permanencia';
+    if (zL !== zV) return `${nombreLocal} (${zL}) vs ${nombreVisita} (${zV})`;
+    return 'Ambos en mitad de tabla';
+}
+
+async function obtenerTablaLigaESPN(ligaId, idLocal = null, nombreLocal = '', idVisita = null, nombreVisita = '', opts = {}) {
+    const slug = String(ligaId || '').trim();
+    if (!/^[a-z]{2,6}\.[a-z0-9._-]+$/i.test(slug)) return null;
+
+    let entries = null;
+    const hit = cacheTablaLiga.get(slug);
+    if (hit && (Date.now() - hit.ts) < TTL_TABLA_MS) {
+        entries = hit.entries;
+    } else if (!process.env.NODE_TEST_CONTEXT || opts.fetchOverride) {
+        try {
+            const url = `https://site.web.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(slug)}/standings`;
+            let data = null;
+            if (opts.fetchOverride) {
+                data = await opts.fetchOverride(url);
+            } else {
+                const resp = await fetchConTimeout(url, {}, 4500, 1);
+                if (resp?.ok) data = await resp.json().catch(() => null);
+            }
+            const grp = Array.isArray(data?.children) && data.children[0]?.standings?.entries?.length
+                ? data.children[0].standings.entries
+                : (Array.isArray(data?.standings?.entries) ? data.standings.entries : []);
+            if (grp.length) {
+                entries = grp;
+                cacheTablaLiga.set(slug, { ts: Date.now(), entries });
+            }
+        } catch (_) {}
+    }
+    if (!Array.isArray(entries) || !entries.length) return null;
+
+    const buscar = (teamId, teamName) => {
+        const e = entries.find(x =>
+            (teamId && String(x.team?.id) === String(teamId)) ||
+            (teamName && coincideNombre(x.team?.displayName || x.team?.shortDisplayName || '', teamName))
+        );
+        if (!e || !Array.isArray(e.stats)) return null;
+        const statVal = k => e.stats.find(s => s.name === k || s.abbreviation === k)?.displayValue ?? null;
+        return {
+            rank: U.num(statVal('rank')),
+            points: U.num(statVal('points')),
+            gamesPlayed: U.num(statVal('gamesPlayed')),
+            wins: U.num(statVal('wins')),
+            ties: U.num(statVal('ties')),
+            losses: U.num(statVal('losses')),
+            diff: statVal('pointDifferential') || null,
+            totalEquipos: entries.length || null
+        };
+    };
+
+    const local = buscar(idLocal, nombreLocal);
+    const visita = buscar(idVisita, nombreVisita);
+    return {
+        local,
+        visita,
+        motivacion: describirMotivacionTabla(local, visita, nombreLocal, nombreVisita)
+    };
 }
 
 function calcularH2HDesdeFormas(formaL, formaV, idL = null, idV = null, nombreL = '', nombreV = '') {
@@ -1398,23 +1473,17 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         return null;
     };
 
-    const tablaL = buscarEnTabla(idLocal, nombreLocal);
-    const tablaV = buscarEnTabla(idVisita, nombreVisita);
-    const describirMotivacionTabla = (tL, tV) => {
-        const tot = tL?.totalEquipos || tV?.totalEquipos || 0;
-        if (!tL?.rank || !tV?.rank || tot < 8) return null;
-        const zona = (rk) => {
-            if (rk <= Math.max(4, Math.round(tot * 0.22))) return 'zona alta';
-            if (rk >= Math.max(tot - 3, Math.round(tot * 0.80))) return 'zona baja/descenso';
-            return 'mitad de tabla';
-        };
-        const zL = zona(tL.rank), zV = zona(tV.rank);
-        if (zL === 'zona alta' && zV === 'zona alta') return 'Duelo directo de zona alta';
-        if (zL === 'zona baja/descenso' && zV === 'zona baja/descenso') return 'Duelo directo por permanencia';
-        if (zL !== zV) return `${nombreLocal} (${zL}) vs ${nombreVisita} (${zV})`;
-        return 'Ambos en mitad de tabla';
-    };
-    const motivacionTabla = describirMotivacionTabla(tablaL, tablaV);
+    let tablaL = buscarEnTabla(idLocal, nombreLocal);
+    let tablaV = buscarEnTabla(idVisita, nombreVisita);
+    const slugLigaRes = data.header?.league?.slug || '';
+    if ((!tablaL || !tablaV) && slugLigaRes && !opts?.omitirExtrasLentos && !process.env.NODE_TEST_CONTEXT) {
+        const tablaExt = await obtenerTablaLigaESPN(slugLigaRes, idLocal, nombreLocal, idVisita, nombreVisita).catch(() => null);
+        if (tablaExt) {
+            if (!tablaL && tablaExt.local) tablaL = tablaExt.local;
+            if (!tablaV && tablaExt.visita) tablaV = tablaExt.visita;
+        }
+    }
+    const motivacionTabla = describirMotivacionTabla(tablaL, tablaV, nombreLocal, nombreVisita);
 
     const extraerUltimos5 = (teamId, teamName) => {
         const arr = Array.isArray(data.lastFiveGames) ? data.lastFiveGames : [];
@@ -1514,6 +1583,36 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         } catch (_) {}
     }
 
+    // 4) Rescate/enriquecimiento desde FotMob ($0): xG Opta real en vivo, toques en área, estadísticas de árbitro y bajas
+    let fotmobData = null;
+    const usarFotMobNow = esEnVivo ? (opts?.usarFotMob !== false) : Boolean(opts?.usarFotMob);
+    if (usarFotMobNow && !opts?.omitirExtrasLentos && !process.env.NODE_TEST_CONTEXT) {
+        try {
+            fotmobData = await FOTMOB.obtenerDatosPartidoFotMob(nombreLocal, nombreVisita, {
+                esEnVivo,
+                fecha: data.header?.competitions?.[0]?.date || null
+            });
+            const ls = fotmobData?.liveStats;
+            if (ls && esEnVivo) {
+                if (!(statsL.expectedGoals > 0 || statsV.expectedGoals > 0) && (ls.xgL !== null || ls.xgV !== null)) {
+                    statsL.expectedGoals = ls.xgL ?? 0;
+                    statsV.expectedGoals = ls.xgV ?? 0;
+                }
+                if ((statsL.shotsOnTarget + statsV.shotsOnTarget) === 0 && ((ls.sotL || 0) + (ls.sotV || 0)) > 0) {
+                    statsL.shotsOnTarget = Math.max(statsL.shotsOnTarget || 0, ls.sotL || 0);
+                    statsV.shotsOnTarget = Math.max(statsV.shotsOnTarget || 0, ls.sotV || 0);
+                    statsL.totalShots = Math.max(statsL.totalShots || 0, ls.shotsL || 0);
+                    statsV.totalShots = Math.max(statsV.totalShots || 0, ls.shotsV || 0);
+                    telemetriaDisponible = true;
+                }
+                if (ls.touchesBoxL !== null) statsL.touchesOppBox = ls.touchesBoxL;
+                if (ls.touchesBoxV !== null) statsV.touchesOppBox = ls.touchesBoxV;
+                if (ls.bigChancesL !== null) statsL.bigChances = ls.bigChancesL;
+                if (ls.bigChancesV !== null) statsV.bigChances = ls.bigChancesV;
+            }
+        } catch (_) {}
+    }
+
     let calidadDatos = !telemetriaDisponible
         ? 'BAJA'
         : ((contextoVivo?.tieneComentario || alineaciones?.disponible) ? 'ALTA' : 'MEDIA');
@@ -1537,9 +1636,10 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         ciudad: venueObj.address?.city || null,
         pais: venueObj.address?.country || null
     } : null;
-    const arbitro = Array.isArray(data.gameInfo?.officials) && data.gameInfo.officials[0]?.displayName
+    const arbitroEspn = Array.isArray(data.gameInfo?.officials) && data.gameInfo.officials[0]?.displayName
         ? String(data.gameInfo.officials[0].displayName).trim()
         : null;
+    const arbitro = arbitroEspn || fotmobData?.arbitro?.nombre || null;
 
     return {
         partidoId: String(eventId),
@@ -1552,6 +1652,11 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         esTiempoAnadido,
         sede,
         arbitro,
+        arbitroStats: fotmobData?.arbitro || null,
+        bajasFotMob: (fotmobData && (fotmobData.unavailableL?.length || fotmobData.unavailableV?.length))
+            ? { L: fotmobData.unavailableL || [], V: fotmobData.unavailableV || [] }
+            : null,
+        fotmobInsights: (Array.isArray(fotmobData?.insights) && fotmobData.insights.length) ? fotmobData.insights : null,
         local: {
             id: idLocal,
             nombre: nombreLocal,
@@ -1680,6 +1785,8 @@ module.exports = {
     extraerContextoVivoESPN,
     extraerContextoEliminatoriaESPN,
     obtenerResumenEnVivoESPN,
+    obtenerTablaLigaESPN,
+    describirMotivacionTabla,
     combinarCuotasConFiveDollar,
     etiquetaLigaVisible,
     esLigaUniversitaria,

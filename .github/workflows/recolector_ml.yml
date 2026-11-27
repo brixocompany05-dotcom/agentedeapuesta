@@ -1,0 +1,18 @@
+name: Recolector ML y Cierre Automático ($0 IA)
+
+on:
+  schedule:
+    # Cada 20 minutos recoge telemetría real en vivo (ESPN + FotMob xG) y cierra partidos en Turso ($0 IA)
+    - cron: '*/20 * * * *'
+  workflow_dispatch:
+
+jobs:
+  collect-ml:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render /collect endpoint
+        run: |
+          echo "Ejecutando recolección ML en Render..."
+          curl -fsS --max-time 45 "https://agente-deportivo-vivo.onrender.com/collect" || true
+          echo ""
+          curl -fsS --max-time 15 "https://agente-deportivo-vivo.onrender.com/status" || true

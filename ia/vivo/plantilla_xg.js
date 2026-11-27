@@ -451,6 +451,30 @@ function extraerBajasDesdeNoticiasESPN(summaryData, plantillaL = null, plantilla
 }
 
 /**
+ * Cruza la lista de lesionados/suspendidos pre-partido de FotMob contra el perfil xG
+ * del plantel ESPN ($0) para detectar bajas de estrellas y arquero titular horas/días antes del XI.
+ */
+function extraerBajasDesdeFotMob(bajasL = [], bajasV = [], plantillaL = null, plantillaV = null) {
+    const clean = (arr) => Array.isArray(arr)
+        ? arr.filter(p => p?.nombre).map(p => ({ nombre: String(p.nombre).trim(), razon: String(p.razon || 'baja').trim() }))
+        : [];
+    const l = clean(bajasL);
+    const v = clean(bajasV);
+    if (!l.length && !v.length) return null;
+    const impacto = evaluarImpactoLesiones({ bajasL: l, bajasV: v }, plantillaL, plantillaV);
+    return {
+        ...(impacto || {}),
+        bajasL: l,
+        bajasV: v,
+        dudasL: [],
+        dudasV: [],
+        bajasMasivasL: l.length >= 3,
+        bajasMasivasV: v.length >= 3,
+        origen: 'FOTMOB'
+    };
+}
+
+/**
  * Descarga y cachea (12h) la plantilla y xG histórico de un equipo desde ESPN ($0).
  */
 async function obtenerPlantillaXGESPN(ligaId, teamId, opts = {}) {
@@ -486,5 +510,6 @@ module.exports = {
     evaluarImpactoLesiones,
     detectarAusenciasClaveEnXI,
     extraerBajasDesdeNoticiasESPN,
+    extraerBajasDesdeFotMob,
     obtenerPlantillaXGESPN
 };

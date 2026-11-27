@@ -659,3 +659,111 @@ test('14. Emparejamiento 5Dollar (Gladbach/Sønderjyske/Heidenheim), Ticket 2 si
     assert.equal(dossier.arbitro, 'Mateu Lahoz');
     assert.equal(dossier.tabla.motivacion, 'Duelo directo de zona alta');
 });
+
+test('15. FotMob parser (árbitro/tarjetas, bajas previas y xG en vivo), extraerBajasDesdeFotMob y dossier enriquecido', () => {
+    const FM = VIVO.fotmob;
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+
+    const mockRaw = {
+        general: { matchId: 4999999 },
+        content: {
+            matchFacts: {
+                infoBox: {
+                    Referee: {
+                        text: 'Felix Zwayer',
+                        stats: [
+                            { type: 'matches', value: 18 },
+                            { type: 'yellowCards', value: 4.83, average: 4.10, averageType: 'higher' },
+                            { type: 'redCards', value: 4 },
+                            { type: 'penalties', value: 6 },
+                            { type: 'fouls', value: 23.4 }
+                        ]
+                    }
+                },
+                insights: [
+                    { text: 'Bremen ha marcado en 6 de sus últimos 7 partidos.' },
+                    { text: 'Gladbach encajó gol en sus últimas 5 salidas.' }
+                ]
+            },
+            lineup: {
+                lineupType: 'expected',
+                homeTeam: {
+                    unavailable: [
+                        { name: 'Marvin Ducksch', unavailability: { type: 'injury' } },
+                        { name: 'Mitchell Weiser', unavailability: { type: 'suspended' } }
+                    ]
+                },
+                awayTeam: {
+                    unavailable: [{ name: 'Tim Kleindienst', unavailability: { type: 'injury' } }]
+                }
+            },
+            stats: {
+                Periods: {
+                    All: {
+                        stats: [
+                            {
+                                title: 'Top stats',
+                                stats: [
+                                    { key: 'expected_goals', stats: ['1.74', '0.92'] },
+                                    { key: 'touches_opp_box', stats: [24, 14] },
+                                    { key: 'ShotsOnTarget', stats: [6, 3] },
+                                    { key: 'total_shots', stats: [15, 9] },
+                                    { key: 'big_chance', stats: [3, 1] }
+                                ]
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    };
+
+    const fm = FM.parsearEstadisticasFotMob(mockRaw);
+    assert.equal(fm.matchId, '4999999');
+    assert.equal(fm.arbitro.nombre, 'Felix Zwayer');
+    assert.equal(fm.arbitro.amarillasPorPartido, 4.83);
+    assert.equal(fm.arbitro.penalesTotales, 6);
+    assert.equal(fm.unavailableL.length, 2);
+    assert.equal(fm.unavailableV.length, 1);
+    assert.equal(fm.liveStats.xgL, 1.74);
+    assert.equal(fm.liveStats.touchesBoxL, 24);
+    assert.equal(fm.insights.length, 2);
+
+    const pL = {
+        equipo: 'Werder Bremen', pj: 20, xGF: 1.5, xGA: 1.1,
+        jugadores: [
+            { nombre: 'Marvin Ducksch', pos: 'F', rol: 'ESTRELLA', peso: 1.0, contribGol: 0.38, esEstrella: true, esArqueroTitular: false },
+            { nombre: 'Mitchell Weiser', pos: 'D', rol: 'TITULAR', peso: 0.55, contribGol: 0.14, esEstrella: false, esArqueroTitular: false },
+            { nombre: 'Michael Zetterer', pos: 'G', rol: 'ARQUERO_TITULAR', peso: 0.90, contribGol: 0, esEstrella: false, esArqueroTitular: true }
+        ]
+    };
+    const pV = {
+        equipo: 'Mönchengladbach', pj: 20, xGF: 1.3, xGA: 1.4,
+        jugadores: [
+            { nombre: 'Tim Kleindienst', pos: 'F', rol: 'ESTRELLA', peso: 1.0, contribGol: 0.42, esEstrella: true, esArqueroTitular: false },
+            { nombre: 'Jonas Omlin', pos: 'G', rol: 'ARQUERO_TITULAR', peso: 0.90, contribGol: 0, esEstrella: false, esArqueroTitular: true }
+        ]
+    };
+    const imp = VIVO.plantillaXG.extraerBajasDesdeFotMob(fm.unavailableL, fm.unavailableV, pL, pV);
+    assert.equal(imp.origen, 'FOTMOB');
+    assert.ok(imp.bajasL.some(b => /ducksch/i.test(b.nombre)));
+    assert.ok(imp.L.estrellasFuera.some(n => /ducksch/i.test(n)));
+    assert.ok(imp.L.factorAtaque < 1.0, 'Baja de Ducksch debe reducir factorAtaque local');
+
+    const dossier = IA_TR.construirDossierTiempoReal({
+        info: {
+            partidoId: 'FM_DOSS', ligaId: 'ger.1', ligaNombre: 'Bundesliga',
+            arbitro: fm.arbitro.nombre,
+            arbitroStats: fm.arbitro,
+            bajasFotMob: { L: fm.unavailableL, V: fm.unavailableV },
+            fotmobInsights: fm.insights,
+            impactoLesiones: imp,
+            local: { nombre: 'Werder Bremen' }, visitante: { nombre: 'Mönchengladbach' }
+        },
+        estado: { lambdaBaseL: 1.5, lambdaBaseV: 1.1 },
+        seleccion: { operar: true, jugada: { clave: 'OVER_2.5', jugadaLimpia: 'Más de 2.5', prob: 0.58, cuotaMercado: 1.85, ev: 0.07 } }
+    }, false);
+    assert.equal(dossier.arbitroStats.amarillasPorPartido, 4.83);
+    assert.equal(dossier.insights.length, 2);
+    assert.equal(dossier.bajas.totalBajasL, 2);
+});
