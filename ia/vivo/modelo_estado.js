@@ -25,20 +25,106 @@ const DIV_POR_LIGA = {
     'ned.1': 'N1', 'por.1': 'P1', 'eng.2': 'E1', 'bel.1': 'B1', 'tur.1': 'T1', 'sco.1': 'SC0'
 };
 
+const ALIAS_MLE_EQUIPOS = new Map([
+    ['sporting cp', 'Sp Lisbon'],
+    ['sporting lisbon', 'Sp Lisbon'],
+    ['sporting braga', 'Sp Braga'],
+    ['braga', 'Sp Braga'],
+    ['vitoria sc', 'Guimaraes'],
+    ['vitoria guimaraes', 'Guimaraes'],
+    ['atletico mineiro', 'Atletico-MG'],
+    ['atletico mg', 'Atletico-MG'],
+    ['athletico paranaense', 'Athletico-PR'],
+    ['athletico pr', 'Athletico-PR'],
+    ['botafogo', 'Botafogo RJ'],
+    ['flamengo', 'Flamengo RJ'],
+    ['vasco da gama', 'Vasco'],
+    ['psv', 'PSV Eindhoven'],
+    ['psv eindhoven', 'PSV Eindhoven'],
+    ['az', 'AZ Alkmaar'],
+    ['az alkmaar', 'AZ Alkmaar'],
+    ['fortuna sittard', 'For Sittard'],
+    ['union saint gilloise', 'St. Gilloise'],
+    ['saint gilloise', 'St. Gilloise'],
+    ['union sg', 'St. Gilloise'],
+    ['sint truiden', 'St Truiden'],
+    ['saint truiden', 'St Truiden'],
+    ['oh leuven', 'Oud-Heverlee Leuven'],
+    ['adana demirspor', 'Ad. Demirspor'],
+    ['istanbul basaksehir', 'Buyuksehir'],
+    ['fatih karagumruk', 'Karagumruk'],
+    ['america', 'Club America'],
+    ['club america', 'Club America'],
+    ['guadalajara', 'Guadalajara Chivas'],
+    ['chivas guadalajara', 'Guadalajara Chivas'],
+    ['pumas unam', 'UNAM Pumas'],
+    ['unam pumas', 'UNAM Pumas'],
+    ['leon', 'Club Leon'],
+    ['club leon', 'Club Leon'],
+    ['tijuana', 'Club Tijuana'],
+    ['atletico de san luis', 'Atl. San Luis'],
+    ['atletico san luis', 'Atl. San Luis'],
+    ['inter miami cf', 'Inter Miami'],
+    ['new york city fc', 'New York City'],
+    ['los angeles fc', 'Los Angeles FC'],
+    ['atlanta united', 'Atlanta Utd'],
+    ['seattle sounders fc', 'Seattle Sounders'],
+    ['st johnstone', 'St Johnstone'],
+    ['st mirren', 'St Mirren']
+]);
+
+const STOPWORDS_MLE = new Set(['fc', 'cf', 'sc', 'ac', 'cd', 'sd', 'ud', 'ca', 'rc', 'club', 'de', 'del', 'la', 'el', 'los', 'las']);
+const TOKENS_IDENTIDAD_ESTRICTA = new Set(['city', 'united', 'utd', 'rovers', 'wanderers', 'athletic', 'albion', 'palace', 'red', 'bulls', 'mineiro', 'paranaense', 'goianiense']);
+
+function tokensMLE(nombre) {
+    return norm(nombre).split(' ').filter(w => w.length >= 2 && !STOPWORDS_MLE.has(w));
+}
+
 function emparejarMLE(nombre, att, def) {
     const objetivo = norm(nombre);
+    if (!objetivo) return null;
     const nombres = new Set([...Object.keys(att || {}), ...Object.keys(def || {})]);
     for (const n of nombres) if (norm(n) === objetivo) return n;
-    const tokO = new Set(tokensEquipo(nombre));
-    let mejor = null, mejorScore = 0;
+
+    const aliasObjetivo = ALIAS_MLE_EQUIPOS.get(objetivo);
+    if (aliasObjetivo) {
+        const aliasNorm = norm(aliasObjetivo);
+        for (const n of nombres) if (norm(n) === aliasNorm) return n;
+    }
+
+    const tokO = new Set(tokensMLE(nombre));
+    if (!tokO.size) return null;
+
+    let mejor = null;
+    let mejorScore = 0;
+    let segundoScore = 0;
     for (const n of nombres) {
-        const tokN = new Set(tokensEquipo(n));
+        const tokN = new Set(tokensMLE(n));
+        if (!tokN.size) continue;
+
+        // Bloquear colisión de identidades opuestas (ej. New York City vs New York Red Bulls, Dundee vs Dundee United)
+        let conflictoIdentidad = false;
+        for (const idTok of TOKENS_IDENTIDAD_ESTRICTA) {
+            if (tokO.has(idTok) !== tokN.has(idTok)) {
+                conflictoIdentidad = true;
+                break;
+            }
+        }
+        if (conflictoIdentidad) continue;
+
         let inter = 0;
         for (const t of tokO) if (tokN.has(t)) inter++;
-        const s = inter / Math.max(1, Math.min(tokO.size, tokN.size));
-        if (s > mejorScore) { mejorScore = s; mejor = n; }
+        const dice = (2 * inter) / (tokO.size + tokN.size);
+        if (dice > mejorScore) {
+            segundoScore = mejorScore;
+            mejorScore = dice;
+            mejor = n;
+        } else if (dice > segundoScore) {
+            segundoScore = dice;
+        }
     }
-    return mejorScore >= 0.5 ? mejor : null;
+    if (mejorScore >= 0.70 && (mejorScore - segundoScore) >= 0.05) return mejor;
+    return null;
 }
 
 /**

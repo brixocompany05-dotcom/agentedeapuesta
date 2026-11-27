@@ -678,10 +678,12 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
     });
     const base = calibrarLambdasPreviaConTotales(baseCruda, info.cuotas, { ligaId: info.ligaId, ligaNombre: info.ligaNombre });
 
-    const aplicarImpactoLesiones = (imp) => {
+    const aplicarImpactoLesiones = (imp, amortiguacion = 1.0) => {
         if (!imp) return;
-        const multL = (imp.L?.factorAtaque || 1) * (imp.V?.factorDefensaRival || 1);
-        const multV = (imp.V?.factorAtaque || 1) * (imp.L?.factorDefensaRival || 1);
+        const rawMultL = (imp.L?.factorAtaque || 1) * (imp.V?.factorDefensaRival || 1);
+        const rawMultV = (imp.V?.factorAtaque || 1) * (imp.L?.factorDefensaRival || 1);
+        const multL = 1 + amortiguacion * (rawMultL - 1);
+        const multV = 1 + amortiguacion * (rawMultV - 1);
         base.lambdaBaseL = +U.clamp(base.lambdaBaseL * multL, 0.35, 3.6).toFixed(3);
         base.lambdaBaseV = +U.clamp(base.lambdaBaseV * multV, 0.35, 3.6).toFixed(3);
     };
@@ -698,7 +700,7 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         const impactoXI = PLANTILLA_XG.detectarAusenciasClaveEnXI(info.alineaciones, plantillaL, plantillaV);
         if (impactoXI) {
             info.impactoLesiones = impactoXI;
-            aplicarImpactoLesiones(impactoXI);
+            aplicarImpactoLesiones(impactoXI, 1.0);
         }
     } else if ((info.news?.length || info.injuriesRaw?.length) && typeof PLANTILLA_XG.extraerBajasDesdeNoticiasESPN === 'function') {
         const impactoNews = PLANTILLA_XG.extraerBajasDesdeNoticiasESPN(
@@ -718,7 +720,8 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
             };
             if ((impactoNews.bajasL?.length || 0) > 0 || (impactoNews.bajasV?.length || 0) > 0) {
                 info.impactoLesiones = impactoNews;
-                aplicarImpactoLesiones(impactoNews);
+                // Si el mercado 1X2 ya está cotizado, amortiguar 50% el recorte de lambda para no duplicar noticias ya descontadas en cuota
+                aplicarImpactoLesiones(impactoNews, info.cuotas?.completo1X2 ? 0.50 : 1.0);
             }
         }
     }

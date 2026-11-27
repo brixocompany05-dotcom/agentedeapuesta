@@ -334,17 +334,18 @@ function detectarAusenciasClaveEnXI(alineaciones, plantillaL = null, plantillaV 
     return impacto ? { ...impacto, origen: 'XI_ESPN' } : null;
 }
 
-const RE_BAJA_CONFIRMADA = /\b(out|ruled out|sidelined|miss(?:es|ing)?|set to miss|will miss|suspended|suspension|banned?|injur(?:ed|y)|surgery|hamstring|knee|ankle|thigh|calf|groin|illness|unavailable|lesionad[oa]|baja|descartad[oa]|suspendid[oa]|sancionad[oa]|ausente)\b/i;
-const RE_BAJA_NEGADA = /\b(returns?|back in|back from|available|fit again|recovered|cleared|ready to play|not injured|extend(?:ed|sion)|new contract|signs?|vuelve|disponible|recuperad[oa])\b/i;
+const RE_BAJA_CONFIRMADA = /\b(ruled out(?:\s+of|\s+with|\s+for)?|sidelined(?:\s+with|\s+by)?|will miss|set to miss|misses?\s+(?:the\s+)?(?:match|game|clash|trip|derby|visit|tie|opener|remainder)|suspended|serves?\s+(?:a\s+)?ban|red[- ]card\s+ban|undergo(?:ing)?\s+surgery|out injured|out for (?:the|several|weeks|months|match|game)|out with (?:a|an)?\s+\w+\s+injury|remains sidelined|(?:knee|ankle|hamstring|muscle|thigh|calf|groin)\s+injury|lesionad[oa]|descartad[oa]\s+para|suspendid[oa]|sancionad[oa]|baja\s+confirmada|se\s+pierde\s+el\s+partido)\b/i;
+const RE_BAJA_NEGADA = /\b(returns?|back in|back from|available|fit again|recovered|cleared|ready to play|not injured|vuelve|disponible|recuperad[oa])\b/i;
+const RE_RUIDO_NOTICIA = /\b(transfer|move to|contract|extension|loan|linked with|rumour|rumor|bid|signing|manager|boss|coach|appointed|sacked|fine[ds]?|award|top four|standings|retired|retire|fichaje|traspaso|renovacion|dt|entrenador)\b/i;
 const RE_DUDA_SUAVE = /\b(doubt|doubtful|questionable|late fitness|monitor|en duda|duda)\b/i;
 
-function matchJugadorEnClausula(clausulaNorm, jugador, permitirApellidoSolo = false) {
+function matchJugadorEnClausula(clausulaNorm, jugador, permitirApellidoSolo = false, apellidosUnicos = null) {
     const nom = normNombreJugador(jugador?.nombre || '');
     if (!nom) return false;
     if (clausulaNorm.includes(nom)) return true;
     const toks = nom.split(' ').filter(Boolean);
     const ap = toks[toks.length - 1] || '';
-    if (permitirApellidoSolo && ap.length >= 5 && new RegExp(`\\b${ap}\\b`).test(clausulaNorm)) {
+    if (permitirApellidoSolo && ap.length >= 5 && (!apellidosUnicos || apellidosUnicos.get(ap) === 1) && new RegExp(`\\b${ap}\\b`).test(clausulaNorm)) {
         return true;
     }
     return false;
@@ -392,9 +393,22 @@ function extraerBajasDesdeNoticiasESPN(summaryData, plantillaL = null, plantilla
     const articles = Array.isArray(summaryData?.news?.articles) ? summaryData.news.articles : [];
     const jugL = Array.isArray(plantillaL?.jugadores) ? plantillaL.jugadores : [];
     const jugV = Array.isArray(plantillaV?.jugadores) ? plantillaV.jugadores : [];
+    const apellidosCount = new Map();
+    for (const j of [...jugL, ...jugV]) {
+        const toks = normNombreJugador(j?.nombre || '').split(' ').filter(Boolean);
+        const ap = toks[toks.length - 1] || '';
+        if (ap.length >= 5) apellidosCount.set(ap, (apellidosCount.get(ap) || 0) + 1);
+    }
 
     for (const art of articles) {
-        const textoFull = `${art?.headline || ''}. ${art?.description || ''}`;
+        const headRaw = String(art?.headline || '');
+        const headNorm = normNombreJugador(headRaw);
+        const esTitularOtroPartido = /\bvs\.?\b|\bv\.?\b/i.test(headRaw) &&
+            !(nomLocNorm && headNorm.includes(nomLocNorm)) &&
+            !(nomVisNorm && headNorm.includes(nomVisNorm));
+        if (esTitularOtroPartido) continue;
+
+        const textoFull = `${headRaw}. ${art?.description || ''}`;
         const textoNorm = normNombreJugador(textoFull);
         const nombraL = Boolean(nomLocNorm && textoNorm.includes(nomLocNorm));
         const nombraV = Boolean(nomVisNorm && textoNorm.includes(nomVisNorm));
@@ -402,19 +416,19 @@ function extraerBajasDesdeNoticiasESPN(summaryData, plantillaL = null, plantilla
         const clausulas = textoFull.split(/[.!?;]+/).map(s => s.trim()).filter(Boolean);
         for (const cl of clausulas) {
             const clNorm = normNombreJugador(cl);
-            if (!clNorm || RE_BAJA_NEGADA.test(cl)) continue;
+            if (!clNorm || RE_BAJA_NEGADA.test(cl) || RE_RUIDO_NOTICIA.test(cl)) continue;
             const esConfirmada = RE_BAJA_CONFIRMADA.test(cl);
             const esDuda = !esConfirmada && RE_DUDA_SUAVE.test(cl);
             if (!esConfirmada && !esDuda) continue;
 
             for (const j of jugL) {
-                if (matchJugadorEnClausula(clNorm, j, nombraL)) {
+                if (matchJugadorEnClausula(clNorm, j, nombraL && !nombraV, apellidosCount)) {
                     if (esConfirmada) pushUnico(bajasL, vistosL, j.nombre, cl.slice(0, 90));
                     else pushUnico(dudasL, new Set(), j.nombre, cl.slice(0, 90));
                 }
             }
             for (const j of jugV) {
-                if (matchJugadorEnClausula(clNorm, j, nombraV)) {
+                if (matchJugadorEnClausula(clNorm, j, nombraV && !nombraL, apellidosCount)) {
                     if (esConfirmada) pushUnico(bajasV, vistosV, j.nombre, cl.slice(0, 90));
                     else pushUnico(dudasV, new Set(), j.nombre, cl.slice(0, 90));
                 }

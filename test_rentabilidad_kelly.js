@@ -437,7 +437,9 @@ test('8. Expansión MLE 15 ligas ($0) y detección temprana de bajas en noticias
     const imp = PXG.extraerBajasDesdeNoticiasESPN({
         news: {
             articles: [
-                { headline: 'Liverpool vs Everton: Cody Gakpo ruled out with knee injury', description: 'Dominic Calvert-Lewin is available and fit again for Everton.' }
+                { headline: 'Liverpool vs. Everton: Cody Gakpo ruled out with knee injury', description: 'Dominic Calvert-Lewin is available and fit again for Everton.' },
+                { headline: 'Chelsea vs. Arsenal: Cody Gakpo ruled out a transfer move this summer', description: 'Contract extension talks.' },
+                { headline: 'Man United vs. Brentford: Alisson Becker sidelined', description: 'Unrelated vs. match.' }
             ]
         }
     }, plL, plV, { localNombre: 'Liverpool', visitaNombre: 'Everton' });
@@ -445,4 +447,15 @@ test('8. Expansión MLE 15 ligas ($0) y detección temprana de bajas en noticias
     assert.equal(imp.bajasV.length, 0, 'No debe marcar como baja a jugador disponible/recuperado');
     assert.equal(imp.bajaCriticaL, true);
     assert.ok(imp.L.factorAtaque < 1.0);
+
+    // 3) Emparejamiento MLE seguro: Sporting CP <-> Sp Lisbon y bloqueo de colisión New York Red Bulls vs New York City
+    const basePor = VIVO.estimarFuerzaBase({
+        ligaId: 'por.1', local: 'Sporting CP', visita: 'Benfica',
+        formaL: { pj: 10, gfMedio: 2.2, gcMedio: 0.7 }, formaV: { pj: 10, gfMedio: 2.0, gcMedio: 0.8 }
+    });
+    assert.match(basePor.origenFuerza, /MLE histórico/, 'Sporting CP debe emparejar con Sp Lisbon en P1');
+
+    const { emparejarMLE } = require('./ia/vivo/modelo_estado');
+    assert.equal(emparejarMLE('New York Red Bulls', { 'New York City': 1.2 }, { 'New York City': 0.1 }), null, 'New York Red Bulls no debe colisionar con New York City');
+    assert.equal(emparejarMLE('Atlético Mineiro', { 'Atletico-MG': 1.1 }, { 'Atletico-MG': 0.2 }), 'Atletico-MG');
 });
