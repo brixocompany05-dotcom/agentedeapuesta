@@ -262,4 +262,26 @@ test('5. 5DollarFootballAPI fixes reales: possession 0-0 -> 50-50, lineaTotales 
     });
     assert.equal(selVivoAs.operar, true);
     assert.ok(selVivoAs.jugada.cuotaMercado >= 1.45);
+
+    // 4. Descanso 0-1 cerrado con muro defensivo (caso real Pachuca 0-1 Chivas 45'): habilita Menos de 2.25/2.5 +EV con cuota live real
+    const estHtUnder = VIVO.calcularEstadoEnVivo({
+        minuto: 45, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 0, totalShots: 8, wonCorners: 4, possessionPct: 58, clearances: 5, blockedShots: 2 },
+        statsV: { shotsOnTarget: 0, totalShots: 1, wonCorners: 0, possessionPct: 42, clearances: 18, blockedShots: 1 },
+        telemetriaDisponible: true, lambdaBaseL: 1.31, lambdaBaseV: 1.41, rho: -0.04,
+        cuotasLive: { H: 6.0, D: 3.4, A: 1.615, lineaTotales: 2.25, Over: 1.80, Under: 2.00, totalesPorLinea: { '2.5': { Over: 2.10, Under: 1.667 }, '2.25': { Over: 1.80, Under: 2.00 } } }
+    });
+    const selHtUnder = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'PAC_CHI_45', ligaId: 'mex.1', ligaNombre: 'Liga MX', minuto: 45, estado: "45'+1'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 6.0, D: 3.4, A: 1.615, lineaTotales: 2.25, Over: 1.80, Under: 2.00, totalesPorLinea: { '2.5': { Over: 2.10, Under: 1.667 }, '2.25': { Over: 1.80, Under: 2.00 } } } },
+            local: { nombre: 'Pachuca', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Guadalajara', goles: 1, rojas: 0 }
+        },
+        estado: estHtUnder
+    });
+    assert.equal(selHtUnder.operar, true, 'En 0-1 al descanso cerrado con muro defensivo y +EV real en Under 2.25/2.5 debe operar');
+    assert.match(selHtUnder.jugada.clave, /^UNDER_2\.(25|5)$/);
+    assert.ok(selHtUnder.jugada.ev >= 0.04);
 });

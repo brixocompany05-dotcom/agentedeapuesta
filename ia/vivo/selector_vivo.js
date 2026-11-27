@@ -486,6 +486,40 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
     }
 
+    // 4B. Under con colchón (>= +1.25 goles sobre marcador) en partido cerrado / muro defensivo desde min 38 con cuota live real +EV
+    const sotRotoAltoVolumen = sotIncompleto && shotsTotal >= 12;
+    const entornoUnderCerrado = !hayExpulsado && !sotRotoAltoVolumen && min >= 38 &&
+        shotsTotal <= 10 && (estado.corL + estado.corV) <= 6 && (estado.hawkesTotal || 0) < 0.40 &&
+        (estado.muroDefensivoContraL || estado.muroDefensivoContraV || (ritmoBajo && sotTotal <= 3));
+    if (entornoUnderCerrado && cLive) {
+        const lineasU = new Map();
+        if (Number.isFinite(Number(cLive.lineaTotales)) && Number(cLive.Under) >= 1.45) {
+            lineasU.set(Number(cLive.lineaTotales), Number(cLive.Under));
+        }
+        if (cLive.totalesPorLinea && typeof cLive.totalesPorLinea === 'object') {
+            for (const [kLin, par] of Object.entries(cLive.totalesPorLinea)) {
+                const lNum = Number(kLin);
+                if (Number.isFinite(lNum) && Number(par?.Under) >= 1.45) {
+                    lineasU.set(lNum, Number(par.Under));
+                }
+            }
+        }
+        for (const [linU, cU] of lineasU.entries()) {
+            if (linU < estado.golesActuales + 1.20 || linU > estado.golesActuales + 2.0) continue;
+            const evU = evaluarTotalAsiatico(estado, 'UNDER', linU, cU);
+            if (evU && evU.probEfectiva >= 0.62 && evU.ev >= 0.04) {
+                candidatos.push({
+                    clave: `UNDER_${linU}`,
+                    tipo: 'TOTALES',
+                    mercado: `Menos de ${linU} Goles`,
+                    jugadaLimpia: `Menos de ${linU} Goles`,
+                    score: +evU.probEfectiva.toFixed(4),
+                    explicacion: `Partido cerrado (${gL}-${gV} al ${min}', ${shotsTotal} tiros y muro defensivo): aciertas si el marcador total queda debajo de ${linU} goles.`
+                });
+            }
+        }
+    }
+
     // 5. DOBLE OPORTUNIDAD / APUESTA SIN EMPATE (con protección Weibull tardía: nunca 1X/X2 inflado solo por p.E cuando el rival tiene >= prob de ganar)
     const freezeL = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotL === 0 && delta.deltaSotV >= 2 && (estado.sotV >= estado.sotL);
     const freezeV = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotV === 0 && delta.deltaSotL >= 2 && (estado.sotL >= estado.sotV);
