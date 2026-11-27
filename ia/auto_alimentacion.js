@@ -184,6 +184,20 @@ function obtenerPartidosMostradosAlUsuario(dbOverride = null, horas = 36) {
     return out;
 }
 
+/**
+ * Parsea un JSON de cuotas guardado en SQLite.
+ * Devuelve SIEMPRE un objeto plano: `"null"`, `"[]"` o JSON corrupto se
+ * normalizan a `{}` para que nadie haga `a[k]` sobre null y reviente.
+ */
+function parsearCuotasJson(raw) {
+    try {
+        const obj = JSON.parse(raw);
+        return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+    } catch (_) {
+        return {};
+    }
+}
+
 /** Guarda la predicción ANTES de conocer el resultado (combustible del aprendizaje). */
 function guardarPrediccion(reg) {
     asegurarTablas();
@@ -238,7 +252,8 @@ function guardarPrediccion(reg) {
         id, String(reg.partidoId || ''), String(reg.ligaId || ''), divDe(reg.ligaId),
         new Date().toISOString().slice(0, 10), reg.local || '', reg.visita || '',
         p[0], p[1], p[2], pdc[0], pdc[1], pdc[2], pml[0], pml[1], pml[2], pq[0], pq[1], pq[2],
-        JSON.stringify(reg.joint6 || null), JSON.stringify(reg.cuotas || null),
+        reg.joint6 ? JSON.stringify(reg.joint6) : null,
+        reg.cuotas ? JSON.stringify(reg.cuotas) : null,
         reg.mercado || null, U.num(reg.cuota), reg.aprobado ? 1 : 0, reg.motivo || null,
         U.num(reg.minuto), JSON.stringify(reg.metadata || {}), new Date().toISOString()
     );
@@ -256,7 +271,7 @@ function guardarPrediccion(reg) {
         `).get(String(reg.partidoId || ''), id);
         let cambio = 0;
         if (anterior?.cuotas_json) {
-            const a = JSON.parse(anterior.cuotas_json);
+            const a = parsearCuotasJson(anterior.cuotas_json);
             cambio = ['H', 'D', 'A', 'Over25', 'Under25'].some(k =>
                 Number.isFinite(Number(a[k])) && Number.isFinite(Number(cuotas[k])) &&
                 Math.abs(Number(a[k]) - Number(cuotas[k])) > 1e-6) ? 1 : 0;
@@ -571,6 +586,7 @@ function resumen() {
 
 module.exports = {
     MAPA, divDe, ligaDe, asegurarTablas, bootstrapRatings,
+    parsearCuotasJson,
     obtenerJugadaOficialPartido,
     marcarJugadaMostradaAlUsuario,
     obtenerPartidosMostradosAlUsuario,

@@ -821,7 +821,7 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
 
     assert.equal(llamadas.length, 1);
     assert.equal(llamadas[0].sinThinking, false, 'Nunca desactivar thinking al analizar/predecir');
-    assert.equal(llamadas[0].maxTokens, 8192, 'No recortar maxTokens al analizar/predecir');
+    assert.equal(llamadas[0].maxTokens, 16384, ' maxTokens completo (16384) al analizar/predecir');
     assert.equal(finales.length, 1);
     assert.equal(finales[0].info.partidoId, 'M1');
     assert.equal(finales[0].seleccion.jugada.clave, 'DNB_L');
@@ -839,7 +839,7 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
         }
     });
     assert.equal(vivoOpts.sinThinking, false);
-    assert.equal(vivoOpts.maxTokens, 8192);
+    assert.equal(vivoOpts.maxTokens, 16384);
 
     // Propuesta 1: Cierre real -> M1 (2-0: DNB_L ganó +0.62u vs OVER_2.5 perdió -1.0u => CAMBIO acertado +1.62u),
     // M2 (1-0: BTTS_SI vetado perdió => VETO acertado +1.0u), M3 (2-2: OVER_2.5 vetado ganó => VETO fallado -0.80u)
@@ -892,7 +892,7 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
         memoriaOverride: null,
         responderOverride: async (_p, opts) => {
             intentosRetry++;
-            ticketTimeoutVisto = opts.timeoutMs;
+            ticketTimeoutVisto = opts;
             if (intentosRetry === 1) return { ok: false, texto: null, motivo: 'HTTP 502 error temporal de gateway' };
             return {
                 ok: true,
@@ -902,7 +902,8 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
     });
     assert.equal(retryOk, true, 'Debe recuperarse al segundo intento ante fallo transitorio');
     assert.equal(intentosRetry, 2);
-    assert.ok(ticketTimeoutVisto >= 70000, '/ticket manual no debe estar capado a 9000ms');
+    assert.equal(ticketTimeoutVisto.sinTimeout, true, '/ticket manual debe esperar a MiMo sin límite');
+    assert.equal(ticketTimeoutVisto.sinThinking, false, '/ticket manual siempre con thinking');
     assert.equal(opRetry.seleccion.operar, false);
 });
 
@@ -1075,19 +1076,41 @@ test('18. Correcciones auditoría: CLV solo PREVIA (nunca VIVO), aviso con circu
     });
     assert.equal(critVeinteVetos.estado, 'QUITAR_O_AFLOJAR_IA');
 
-    // 4) No reintentar ante timeout/abort (evita 75s+75s = 150s) y sublotes paralelos (6 partidos -> 4+2)
+    // 4) Siempre con thinking y SIN límite de tiempo (espera a MiMo); ante error de red no se reintenta en bucle; sublotes paralelos (6 partidos -> 4+2)
     let intentosTimeout = 0;
+    const llamadasTO = [];
     const opTO = mkOp('TO1');
     await IA_TR.auditarBatchPrevia([opTO], {
         registrarOficial: false,
         memoriaOverride: null,
-        responderOverride: async () => {
+        responderOverride: async (_p, o) => {
             intentosTimeout++;
+            llamadasTO.push(o);
             return { ok: false, texto: null, motivo: 'No se pudo conectar con MiMo: The operation was aborted due to timeout' };
         }
     });
-    assert.equal(intentosTimeout, 1, 'No debe reintentar cuando el fallo fue un timeout');
+    assert.equal(intentosTimeout, 1, 'No debe reintentar en bucle');
+    assert.equal(llamadasTO[0].sinThinking, false, 'Siempre con thinking');
+    assert.equal(llamadasTO[0].sinTimeout, true, 'Debe esperar a MiMo sin límite');
     assert.equal(opTO.seleccion.iaFallo, true);
+
+    // 4b) Cobertura TOTAL: MiMo analiza los 8 partidos (se eliminó el tope de 6), en sublotes de <=3
+    const lote8 = [1, 2, 3, 4, 5, 6, 7, 8].map(i => mkOp(`L8_${i}`));
+    const tamanosVivo = [];
+    const salida8 = await IA_TR.auditarBatchVivo(lote8, {
+        registrarOficial: false,
+        memoriaOverride: null,
+        responderOverride: async (p) => {
+            const parsed = JSON.parse(p.slice(p.indexOf('{')));
+            tamanosVivo.push(parsed.partidos.length);
+            return { ok: true, texto: JSON.stringify({ decisiones: parsed.partidos.map(x => ({ id: x.id, operar: true, claveElegida: null, razon: 'Coherente con cancha.' })) }) };
+        }
+    });
+    const porId = id => salida8.find(o => o.info.partidoId === id);
+    assert.ok(!porId('L8_1').seleccion.iaFallo, 'Las revisadas no llevan aviso');
+    assert.ok(salida8.length >= 6, 'MiMo debe cubrir TODOS los partidos (sin tope de 6)');
+    assert.ok(!porId('L8_7').seleccion.iaFallo, 'El partido 7 también debe ser analizado');
+    assert.ok(tamanosVivo.every(n => n <= 3), `Sublotes de 3 como máximo: ${tamanosVivo.join(',')}`);
 
     const lote6 = [1, 2, 3, 4, 5, 6].map(i => mkOp(`SUB_${i}`));
     const tamanosSublotes = [];
@@ -1105,7 +1128,7 @@ test('18. Correcciones auditoría: CLV solo PREVIA (nunca VIVO), aviso con circu
             };
         }
     });
-    assert.deepEqual(tamanosSublotes.sort((a, b) => b - a), [4, 2], 'Lote de 6 previa debe dividirse en sublotes paralelos de max 4');
+    assert.deepEqual(tamanosSublotes.sort((a, b) => b - a), [3, 3], 'Lote de 6 previa debe dividirse en sublotes de max 3 (plan Fase 3)');
     assert.equal(resSub.length, 6);
 
     // 5) Guardas null != 0 en auditoria_ia, previa_aprendizaje y armador_tickets

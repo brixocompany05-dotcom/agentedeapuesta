@@ -111,8 +111,15 @@ function formatearAnalisisEnVivo(analisis) {
         : 'PRONÓSTICO';
     const notaAlerta = seleccion.cambioTesisNota ? `\n${seleccion.cambioTesisNota}` : '';
     const notaSinIA = seleccion.iaFallo ? `\n⚠️ Respondido sin auditoría IA (${seleccion.iaFalloMotivo || 'no disponible'}).` : '';
+    const analisisIA = [
+        seleccion.lecturaIA ? `\n🤖 <b>MiMo:</b> ${seleccion.lecturaIA}` : '',
+        seleccion.razonIA ? `\n<b>Por qué:</b> ${seleccion.razonIA}` : '',
+        seleccion.riesgosIA ? `\n<b>Riesgo:</b> ${seleccion.riesgosIA}${seleccion.confianzaIA ? ` · Confianza ${seleccion.confianzaIA}` : ''}` : '',
+        seleccion.origen === 'RESCATE_IA' ? `\n🤖 <b>Propuesta por MiMo (el modelo no la aprobaba)</b>` : '',
+        seleccion.datosRevalidacion ? `\n🕐 <i>${seleccion.datosRevalidacion}</i>` : ''
+    ].filter(Boolean).join('');
 
-    return `${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${stakeLinea}${alt}${lineaPorQue}${notaAlerta}${notaSinIA}${lineaIncidencias}${datosCancha}`
+    return `${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${stakeLinea}${alt}${lineaPorQue}${notaAlerta}${notaSinIA}${analisisIA}${lineaIncidencias}${datosCancha}`
         .replace(/1\.er/gi, '1er')
         .replace(/%/g, ' pct')
         .replace(/@(\d)/g, '$1');
@@ -230,7 +237,16 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, resp
         }
         const cuotaTotal = aprobadas.reduce((acc, p) => acc * p.cuota, 1);
         const stakeManual = BANCA.calcularStakeCombo(aprobadas.map(p => ({ seleccion: { jugada: { cuotaMercado: p.cuota, prob: (1 + p.ev) / p.cuota, ev: p.ev } } })));
-        const lineas = aprobadas.map((p, i) => `${i + 1}. <b>${p.partido}</b>\n   ${p.jugada} | Cuota ${p.cuota.toFixed(2)} | Riesgo ${p.riesgo}`);
+        const analisisPata = (an) => {
+            if (!an?.seleccion) return '';
+            return [
+                an.seleccion.lecturaIA ? `\n   🤖 <b>MiMo:</b> ${an.seleccion.lecturaIA}` : '',
+                an.seleccion.razonIA ? `\n   <b>Por qué:</b> ${an.seleccion.razonIA}` : '',
+                an.seleccion.riesgosIA ? `\n   <b>Riesgo:</b> ${an.seleccion.riesgosIA}${an.seleccion.confianzaIA ? ` · Confianza ${an.seleccion.confianzaIA}` : ''}` : '',
+                an.seleccion.origen === 'RESCATE_IA' ? `\n   🤖 <b>Propuesta por MiMo (el modelo no la aprobaba)</b>` : ''
+            ].filter(Boolean).join('');
+        };
+        const lineas = aprobadas.map((p, i) => `${i + 1}. <b>${p.partido}</b>\n   ${p.jugada} | Cuota ${p.cuota.toFixed(2)} | Riesgo ${p.riesgo}${analisisPata(p)}`);
         const desc = patasEvaluadas.filter(p => !p.ok).map(p => `- ${p.partido || p.texto} (${p.motivo})`).join('\n');
         return {
             tipo: 'ticket',
@@ -324,7 +340,7 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, resp
         const riesgo = info.esPrevia ? 'MEDIO' : evaluarRiesgoYSugerencia(op).nivel;
         const tagMomento = info.esPrevia ? (info.estado || 'Previa') : (info.estado || `${info.minuto}'`);
         const marc = info.esPrevia ? `${info.local.nombre} vs ${info.visitante.nombre}` : `${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}`;
-        return `${i + 1}. <b>${marc}</b> (${tagMomento})\n   ${j.jugadaLimpia} | Cuota ${c.toFixed(2)} | Riesgo ${riesgo}`;
+        return `${i + 1}. <b>${marc}</b> (${tagMomento})\n   ${j.jugadaLimpia} | Cuota ${c.toFixed(2)} | Riesgo ${riesgo}${seleccion?.lecturaIA ? `\n   🤖 <b>MiMo:</b> ${seleccion.lecturaIA}` : ''}${seleccion?.razonIA ? `\n   <b>Por qué:</b> ${seleccion.razonIA}` : ''}${seleccion?.riesgosIA ? `\n   <b>Riesgo:</b> ${seleccion.riesgosIA}${seleccion.confianzaIA ? ` · Confianza ${seleccion.confianzaIA}` : ''}` : ''}${seleccion?.origen === 'RESCATE_IA' ? `\n   🤖 <b>Propuesta por MiMo (el modelo no la aprobaba)</b>` : ''}`;
     });
 
     const resumenPago = tkVivo.cuotaTotal

@@ -4331,6 +4331,233 @@ test('68. Motor de combos acertables: prioriza patas prob>=0.56 en Ticket 1 (3-4
     assert.ok(estConDA.lambdaVivoL > estBaseDA.lambdaVivoL, 'Ventaja clara en dangerousAttacks debe subir lambdaVivoL');
 });
 
+test('69. Null-safety: cuotas_json "null" no rompe snapshots y dossier vivo nunca imprime undefined', () => {
+    const AA = require('./ia/auto_alimentacion');
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+
+    // Versiones anteriores persistían el string "null"; al parsearlo devolvía null
+    // y `a[k]` lanzaba TypeError en la detección de cambios de precio.
+    assert.deepEqual(AA.parsearCuotasJson('null'), {});
+    assert.deepEqual(AA.parsearCuotasJson('[]'), {});
+    assert.deepEqual(AA.parsearCuotasJson('{corrupto'), {});
+    assert.deepEqual(AA.parsearCuotasJson(null), {});
+    const cuotas = AA.parsearCuotasJson(JSON.stringify({ H: 1.9, D: 3.4, A: 4.1 }));
+    assert.equal(cuotas.H, 1.9);
+    assert.doesNotThrow(() => ['H', 'D', 'A', 'Over25', 'Under25'].forEach(k => Number(cuotas[k])));
+
+    // Dossier en vivo con telemetría parcial: los pares ausentes deben ser null,
+    // nunca el texto "undefined-undefined" enviado al LLM.
+    const dossier = IA_TR.construirDossierTiempoReal({
+        info: {
+            partidoId: 'NULL_1', ligaId: 'esp.1',
+            local: { nombre: 'Local', goles: 1 }, visitante: { nombre: 'Visita', goles: 0 },
+            telemetriaDisponible: true, cuotas: {}
+        },
+        estado: {
+            minuto: 30, lambdaVivoL: 1.2, lambdaVivoV: 0.9,
+            sotL: 3, sotV: 1, shotsL: 7, shotsV: 4,
+            corL: 2, corV: 1, clrL: 5, clrV: 6, rojasL: 0, rojasV: 0
+        },
+        seleccion: { operar: false }
+    }, true);
+    assert.equal(dossier.enCancha.area, undefined, 'Sin tiros de área el campo se elimina (sin nulls en el dossier)');
+    assert.equal(dossier.enCancha.sot, '3-1');
+    assert.equal(JSON.stringify(dossier).includes('undefined'), false);
+    assert.equal(JSON.stringify(dossier).includes('null'), false);
+
+    const dossierSinStats = IA_TR.construirDossierTiempoReal({
+        info: {
+            partidoId: 'NULL_2', ligaId: 'esp.1',
+            local: { nombre: 'Local', goles: 0 }, visitante: { nombre: 'Visita', goles: 0 },
+            telemetriaDisponible: true, cuotas: {}
+        },
+        estado: { minuto: 12, lambdaVivoL: 1.0, lambdaVivoV: 1.0 },
+        seleccion: { operar: false }
+    }, true);
+    assert.equal(dossierSinStats.enCancha, undefined); // sin telemetría real no se envía bloque vacío
+    assert.equal(JSON.stringify(dossierSinStats).includes('undefined'), false);
+});
+
+test('70. MiMo analiza TODOS los partidos (10, 3 aprobados + 7 descartados) en sublotes de 3', async () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const mkOp = (i, opera) => ({
+        info: {
+            partidoId: `ALL_${i}`, ligaId: 'esp.1', ligaNombre: 'LaLiga', minuto: 60,
+            local: { nombre: `L${i}`, goles: 0 }, visitante: { nombre: `V${i}`, goles: 0 },
+            cuotas: { H: 2.0, D: 3.4, A: 3.6 }
+        },
+        base: { lambdaBaseL: 1.4, lambdaBaseV: 1.0 }, formaL: { pj: 8 }, formaV: { pj: 8 },
+        estado: {
+            lambdaBaseL: 1.4, lambdaBaseV: 1.0, minuto: 60, probs: { L: 0.6, over25: 0.55 },
+            xgVivoL: 1.2, xgVivoV: 0.6, posL: 62, posV: 38, peligroRec10XGL: 0.4, peligroRec10XGV: 0.1,
+            sotL: 5, sotV: 2, ycL: 1, ycV: 2, rojasL: 0, rojasV: 0, clrL: 4, clrV: 9,
+            shotsInsideBoxL: 4, shotsInsideBoxV: 1, guionMarkov: 'NEUTRO',
+            posesionEsterilL: false, posesionEsterilV: false, muroDefensivoContraL: false, muroDefensivoContraV: false
+        },
+        seleccion: opera
+            ? { operar: true, decision: 'JUGADA DETECTADA', jugada: { clave: 'L', jugadaLimpia: 'Gana local', prob: 0.6, cuotaMercado: 2.0, ev: 0.2, cuotaEsLive: true }, candidatosTop: [] }
+            : { operar: false, decision: 'PARTIDO CERRADO', jugada: null, motivos: ['Sin ventaja clara'], candidatosTodos: [] }
+    });
+    const lista = Array.from({ length: 10 }, (_, i) => mkOp(i + 1, i < 3));
+
+    const prompts = [];
+    const salida = await IA_TR.auditarBatchVivo(lista, {
+        registrarOficial: false,
+        memoriaOverride: null,
+        responderOverride: async (p) => {
+            const parsed = JSON.parse(p.slice(p.indexOf('{')));
+            prompts.push(parsed.partidos.map(x => x.id));
+            return {
+                ok: true,
+                texto: JSON.stringify({
+                    decisiones: parsed.partidos.map(x => ({ id: x.id, operar: false, claveElegida: null, razon: 'Partido trabado.', lectura: 'Dominio estéril, sin gol.', riesgos: 'Cierre.', confianza: 'MEDIA' }))
+                })
+            };
+        }
+    });
+    const cubiertos = new Set(prompts.flat());
+    for (let i = 1; i <= 10; i++) assert.ok(cubiertos.has(`ALL_${i}`), `MiMo debe ver ALL_${i}`);
+    assert.ok(prompts.every(l => l.length <= 3), `Sublotes de 3 como máximo: ${prompts.map(l => l.length).join(',')}`);
+    assert.equal(salida.length, 0, 'MiMo vetó todo: sin jugadas finales');
+});
+
+test('71. Dossier vivo completo: xG, posesión real, minuto, probsModelo, veredictoModelo y sin campos vacíos', () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const dossier = IA_TR.construirDossierTiempoReal({
+        info: {
+            partidoId: 'DOS_1', ligaId: 'esp.1', local: { nombre: 'Local', goles: 1 }, visitante: { nombre: 'Visita', goles: 0 },
+            estado: "63'", telemetriaDisponible: true,
+            cuotas: { H: 1.8, D: 3.5, A: 4.2, live: { H: 1.62, D: 3.8, A: 6.0, lineaTotales: 1.5, Over: 1.55, Under: 2.35 }, apertura: { H: 2.1 } }
+        },
+        estado: {
+            minuto: 63, lambdaVivoL: 1.8, lambdaVivoV: 0.7, golesActuales: 1,
+            xgVivoL: 1.65, xgVivoV: 0.72, posL: 63, posV: 37, peligroRec10XGL: 0.45, peligroRec10XGV: 0.12,
+            sotL: 6, sotV: 2, shotsL: 13, shotsV: 5, corL: 5, corV: 2, clrL: 3, clrV: 11,
+            ycL: 2, ycV: 1, rojasL: 0, rojasV: 0, shotsInsideBoxL: 5, shotsInsideBoxV: 1,
+            posesionEsterilL: false, posesionEsterilV: false, muroDefensivoContraL: false, muroDefensivoContraV: true,
+            guionMarkov: 'VENTAJA_CONGELADA',
+            probs: { L: 0.71, E: 0.19, V: 0.10, '1X': 0.90, X2: 0.29, over25: 0.42, btts: 0.31, alMenosUnGolMas: 0.66, sinMasGoles: 0.34 }
+        },
+        seleccion: { operar: false, decision: 'CERRADO', motivos: ['Muro defensivo rival'], candidatosTodos: [] }
+    }, true);
+    assert.equal(dossier.enVivo.minuto, 63);
+    assert.equal(dossier.enVivo.marcador, '1-0');
+    assert.equal(dossier.enVivo.xgVivo, '1.65-0.72');
+    assert.equal(dossier.enVivo.posesion, '63-37');
+    assert.equal(dossier.enVivo.xgUltimos10, '0.45-0.12');
+    assert.equal(dossier.enVivo.muroDefensivoContraV, true);
+    assert.equal(dossier.enCancha.area, '5-1');
+    assert.ok(dossier.probsModelo.length >= 8, 'probsModelo incluye todos los mercados');
+    assert.ok(dossier.probsModelo.some(p => p.mercado === 'L' && p.cuota >= 1.45 && Number.isFinite(p.ev)));
+    assert.equal(dossier.veredictoModelo.operar, false);
+    assert.ok(dossier.veredictoModelo.bloqueos.length >= 1);
+    assert.equal(JSON.stringify(dossier).includes('null'), false);
+    assert.equal(JSON.stringify(dossier).includes('undefined'), false);
+
+    // Posesión 50-50 por defecto de 5Dollar NO es dato real: no se envía.
+    const d50 = IA_TR.construirDossierTiempoReal({
+        info: { partidoId: 'D50', local: { nombre: 'A', goles: 0 }, visitante: { nombre: 'B', goles: 0 }, telemetriaDisponible: true, cuotas: {} },
+        estado: { minuto: 30, lambdaVivoL: 1, lambdaVivoV: 1, posL: 50, posV: 50, sotL: 2, sotV: 1 },
+        seleccion: { operar: false }
+    }, true);
+    assert.equal(d50.enVivo.posesion, undefined, 'posesión 50-50 por defecto no se envía');
+});
+
+test('72. Rescate IA: se acepta con cuota real >=1.45 y EV del modelo >=0; se rechaza si no', () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const mk = () => ({
+        info: { partidoId: 'RES_1', local: { nombre: 'A' }, visitante: { nombre: 'B' } },
+        seleccion: {
+            operar: false, decision: 'PARTIDO CERRADO', jugada: null, motivos: [],
+            candidatosTodos: [
+                { clave: 'DNB_L', cuotaMercado: 2.10, ev: 0.18, prob: 0.56, jugadaLimpia: 'A (DNB)' },
+                { clave: 'L', cuotaMercado: 1.30, ev: 0.25, prob: 0.85, jugadaLimpia: 'Gana A' },
+                { clave: 'V', cuotaMercado: 3.10, ev: -0.05, prob: 0.30, jugadaLimpia: 'Gana B' }
+            ]
+        }
+    });
+    const ok = mk();
+    IA_TR.aplicarDecisionIA(ok, { id: 'RES_1', operar: true, claveElegida: 'DNB_L', razon: 'Dominio real.', lectura: 'A asedia.', riesgos: 'Cierre.', confianza: 'ALTA' }, true);
+    assert.equal(ok.seleccion.operar, true);
+    assert.equal(ok.seleccion.origen, 'RESCATE_IA');
+    assert.equal(ok.seleccion.jugada.clave, 'DNB_L');
+    assert.equal(ok.seleccion.jugada.cuotaMercado, 2.10);
+    assert.equal(ok.seleccion.jugada.probBruta, 0.56, 'probabilidad del modelo, no inventada');
+
+    const cuotaBaja = mk();
+    IA_TR.aplicarDecisionIA(cuotaBaja, { id: 'RES_1', operar: true, claveElegida: 'L', razon: 'x' }, true);
+    assert.equal(cuotaBaja.seleccion.operar, false, 'cuota < 1.45 no se rescata');
+
+    const evNeg = mk();
+    IA_TR.aplicarDecisionIA(evNeg, { id: 'RES_1', operar: true, claveElegida: 'V', razon: 'x' }, true);
+    assert.equal(evNeg.seleccion.operar, false, 'EV negativo no se rescata');
+});
+
+test('73. 429 se espera y se reintenta sin degradar (responderOverride)', async () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    let intentos = 0;
+    const op = {
+        info: { partidoId: 'R429', local: { nombre: 'A' }, visitante: { nombre: 'B' }, cuotas: { H: 2.0 } },
+        base: {}, estado: { minuto: 40, probs: {} },
+        seleccion: { operar: true, jugada: { clave: 'L', cuotaMercado: 2.0, ev: 0.2 } }
+    };
+    const res = await IA_TR.auditarBatchVivo([op], {
+        registrarOficial: false,
+        memoriaOverride: null,
+        responderOverride: async () => {
+            intentos++;
+            if (intentos < 3) return { ok: false, status: 429, retryAfterMs: 5000, motivo: 'HTTP 429 rate-limit de mimo' };
+            return { ok: true, texto: JSON.stringify({ decisiones: [{ id: 'R429', operar: true, claveElegida: null, razon: 'Coherente.' }] }) };
+        }
+    });
+    assert.equal(intentos, 3, '429 se reintenta sin degradar');
+    assert.equal(res.length, 1);
+    assert.equal(res[0].seleccion.iaFallo, undefined, 'No degradó tras recuperarse');
+});
+
+test('74. Revalidación anula la jugada si cambió el marcador y lo indica en el texto', async () => {
+    const SEL_VIVO = require('./ia/vivo/selector_vivo');
+    const op = {
+        info: { partidoId: 'RV_1', local: { nombre: 'A', goles: 0 }, visitante: { nombre: 'B', goles: 0 } },
+        estado: { minuto: 60 },
+        seleccion: { operar: true, decision: 'JUGADA', motivos: [], jugada: { clave: 'OVER_1.5', cuotaMercado: 1.90, cuotaEsLive: true, ev: 0.2 } }
+    };
+    const anuladas = [];
+    const filtradas = await SEL_VIVO.revalidarCuotasPostThinkingVivo([op], {
+        anuladasRevalidacion: anuladas,
+        resumenRevalidacionFn: async () => ({ esEnVivo: true, esFinal: false, minuto: 62, local: { goles: 1 }, visitante: { goles: 0 }, cuotas: { live: { lineaTotales: 2.5, Over: 1.9, Under: 1.9 } } })
+    });
+    assert.equal(filtradas.length, 0);
+    assert.equal(op.seleccion.operar, false);
+    assert.match(op.seleccion.decision, /marcador cambió mientras MiMo analizaba/);
+    assert.equal(anuladas.length, 1);
+});
+
+test('75. Texto del radar muestra lectura/razón/riesgo de MiMo y el resumen de cobertura', async () => {
+    const VIVO = require('./ia/vivo_global');
+    VIVO.limpiarRadarEntregados();
+    VIVO.limpiarTesisActivas();
+    const partido = (id) => ({
+        id: String(id), partidoId: String(id), ligaId: 'eng.1', ligaNombre: 'Premier League', estado: "35'", minuto: 35,
+        local: { nombre: `L${id}`, goles: 0 }, visitante: { nombre: `V${id}`, goles: 0 },
+        _mock: {
+            info: { partidoId: String(id), ligaId: 'eng.1', ligaNombre: 'Premier League', estado: "35'", minuto: 35, esEnVivo: true, telemetriaDisponible: false, local: { nombre: `L${id}`, goles: 0, rojas: 0 }, visitante: { nombre: `V${id}`, goles: 0, rojas: 0 } },
+            estado: { minuto: 35, golesActuales: 0, probs: { L: 0.7 } },
+            seleccion: { operar: true, decision: 'JUGADA', scoreInterno: 0.8, jugada: { clave: 'L', jugadaLimpia: 'Gana local', cuotaMercado: 2.0, cuotaEsLive: false, ev: 0.2 }, lecturaIA: 'El local presiona y merece más.', razonIA: 'Dominio real con xG a favor.', riesgosIA: 'Contracorre del visitante.', confianzaIA: 'MEDIA' }
+        }
+    });
+    const r = await VIVO.escanearRadarEnVivo(10, {
+        tanda: 2, omitirYaMostrados: false,
+        vivosOverride: [partido(1), partido(2)], analizarOverride: p => p._mock
+    });
+    assert.match(r.texto, /🤖 <b>MiMo:<\/b> El local presiona/);
+    assert.match(r.texto, /<b>Por qué:<\/b> Dominio real/);
+    assert.match(r.texto, /<b>Riesgo:<\/b> Contracorre.*Confianza MEDIA/);
+    assert.match(r.texto, /MiMo analizó \d+ de \d+ partidos/);
+    assert.equal(r.texto.includes('%'), false);
+    assert.equal(/@\d/.test(r.texto), false);
+});
+
 
 
 

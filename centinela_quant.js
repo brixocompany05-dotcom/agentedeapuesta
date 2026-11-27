@@ -225,6 +225,7 @@ async function procesarUpdateTelegram(item, conf) {
     } catch (e) {}
 
     let respuesta = "";
+    let yaEditadoMensaje = false;
     const esCortesia = /^(gracias|muchas gracias|ok|okay|vale|listo|perfecto|genial|chevere|excelente|dale)[!.]*$/i.test(textoOriginal);
     const esComandoEstado = COMANDOS_DE_ESTADO.test(texto) || COMANDOS_DE_ESTADO.test(textoOriginal);
 
@@ -259,23 +260,67 @@ async function procesarUpdateTelegram(item, conf) {
         } else if (/^\//.test(textoOriginal) && !/^\/(radar|ticket|hoy|previa|alertas|historial|historialdoc|historialcsv|encurso|pendientes|activas)\b/i.test(textoOriginal)) {
             respuesta = `<b>Comandos:</b>\n/radar — Jugadas en vivo\n/hoy — Tickets pre-partido\n/ticket — Ticket combinado (3-7)\n/encurso — Jugadas activas\n/historial — Mis aciertos y fallos\n/historialdoc — Descargar historial (hoy, mes, YYYY-MM-DD, YYYY-MM)`;
         } else {
+            // Sin límite de tiempo: /radar, /ticket y combinadas esperan SIEMPRE a MiMo (thinking).
+            // Fase 9: avisar al usuario que MiMo está analizando; mantener "escribiendo..." cada 4 s y
+            // editar el mensaje inicial con el resultado al terminar.
+            const esAnalisis = /\/(radar|ticket|hoy|previa)\b/i.test(textoOriginal);
+            let idMensajeEspera = null;
+            if (esAnalisis && !process.env.NODE_TEST_CONTEXT) {
+                try {
+                    const resEspera = await fetch(`https://api.telegram.org/bot${conf.botToken}/sendMessage`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            chat_id: msg.chat.id,
+                            text: '🤖 MiMo está analizando los partidos con thinking… puede tardar unos minutos.'
+                        }),
+                        signal: AbortSignal.timeout(10000)
+                    });
+                    const jEspera = await resEspera.json().catch(() => null);
+                    idMensajeEspera = jEspera?.result?.message_id || null;
+                } catch (e) {}
+            }
+            const latido = setInterval(() => {
+                fetch(`https://api.telegram.org/bot${conf.botToken}/sendChatAction`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ chat_id: msg.chat.id, action: 'typing' })
+                }).catch(() => {});
+            }, 4000);
             try {
-                respuesta = await Promise.race([
-                    responderEnVivo(textoOriginal),
-                    new Promise((_, rej) => setTimeout(() => rej(new Error('Tiempo de espera agotado consultando datos en vivo')), 150000))
-                ]);
+                respuesta = await responderEnVivo(textoOriginal);
                 registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
             } catch (e) {
                 respuesta = `Error consultando partido: ${e.message}`;
+            } finally {
+                clearInterval(latido);
+            }
+            if (idMensajeEspera && respuesta && String(respuesta).length <= 4096) {
+                try {
+                    const rEdit = await fetch(`https://api.telegram.org/bot${conf.botToken}/editMessageText`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            chat_id: msg.chat.id,
+                            message_id: idMensajeEspera,
+                            text: String(respuesta).replace(/={10,}/g, '').trim(),
+                            parse_mode: 'HTML'
+                        }),
+                        signal: AbortSignal.timeout(10000)
+                    });
+                    if (rEdit && rEdit.ok) { idMensajeEspera = null; yaEditadoMensaje = true; } // editado: no enviar duplicado
+                } catch (e) {}
             }
         }
     }
 
-    const respLimpia = String(respuesta || '').replace(/={10,}/g, '').trim() || 'Sin datos para esa consulta. Usa /radar o /hoy.';
-    try {
-        await enviarMensajeTelegram(conf, msg.chat.id, respLimpia);
-    } catch (errEnv) {
-        registrarLog(`⚠️ Error al enviar respuesta Telegram: ${errEnv.message}`);
+    if (!yaEditadoMensaje) {
+        const respLimpia = String(respuesta || '').replace(/={10,}/g, '').trim() || 'Sin datos para esa consulta. Usa /radar o /hoy.';
+        try {
+            await enviarMensajeTelegram(conf, msg.chat.id, respLimpia);
+        } catch (errEnv) {
+            registrarLog(`⚠️ Error al enviar respuesta Telegram: ${errEnv.message}`);
+        }
     }
 
     registrarLog(`📤 Respuesta enviada a Telegram para: "${textoOriginal}"`);

@@ -18,11 +18,41 @@
 
 const LLM = require('../llm_cliente');
 const AUD_IA = require('../auditoria_ia');
+const { resolverCuotaDetalleParaMercado } = require('./modelo_estado');
 
 function pctTxt(v) {
     return Number.isFinite(Number(v)) ? `${Math.round(Number(v) * 100)}pct` : null;
 }
 
+/** Empareja dos métricas solo si AMBAS existen; evita "undefined-undefined". */
+function parTexto(a, b) {
+    return (a !== null && a !== undefined && b !== null && b !== undefined) ? `${a}-${b}` : null;
+}
+
+/**
+ * Elimina recursivamente cualquier campo null, undefined, cadena vacía o "-"
+ * para que MiMo reciba un dossier limpio (sin ruido ni ceros sin significado).
+ * Un 0 numérico SÍ se conserva (p. ej. 0 goles, 0 córners es un dato real).
+ */
+function limpiarVacios(obj) {
+    if (Array.isArray(obj)) {
+        const arr = obj.map(limpiarVacios).filter(v => v !== undefined && v !== null && v !== '' && v !== '-');
+        return arr;
+    }
+    if (obj && typeof obj === 'object') {
+        const out = {};
+        for (const [k, v] of Object.entries(obj)) {
+            const lv = limpiarVacios(v);
+            if (lv === undefined || lv === null || lv === '' || lv === '-') continue;
+            if (lv && typeof lv === 'object' && !Array.isArray(lv) && Object.keys(lv).length === 0) continue;
+            out[k] = lv;
+        }
+        return out;
+    }
+    return obj;
+}
+
+/** Normaliza el texto libre de la IA: quita HTML/asteriscos, prohibe % y @, sube el límite a ~600. */
 function sanitizarRazonIA(txt) {
     return String(txt || '')
         .replace(/<[^>]+>/g, '')
@@ -31,7 +61,68 @@ function sanitizarRazonIA(txt) {
         .replace(/\*\*([^*\n]+)\*\*/g, '$1')
         .replace(/\s+/g, ' ')
         .trim()
-        .slice(0, 220);
+        .slice(0, 600);
+}
+
+/** Deriva el periodo de juego (1T / HT / 2T) a partir del minuto y flags de tiempo añadido. */
+function periodoDeJuego(estado) {
+    const min = Number(estado?.minuto);
+    if (!Number.isFinite(min)) return null;
+    if (estado?.esTiempoAnadido || min === 45) return 'HT (descanso)';
+    if (min < 45) return '1T';
+    return '2T';
+}
+
+/**
+ * Traduce las claves de `estado.probs` a claves de mercado reconocidas por
+ * `resolverCuotaDetalleParaMercado` para poder adjuntar cuota real y EV.
+ */
+function claveMercadoDesdeProb(clave, golesActuales) {
+    const mapa = {
+        L: 'L', E: 'E', V: 'V', '1X': '1X', X2: 'X2',
+        dnbL: 'DNB_L', dnbV: 'DNB_V',
+        over15: 'OVER_1.5', under15: 'UNDER_1.5',
+        over25: 'OVER_2.5', under25: 'UNDER_2.5',
+        over35: 'OVER_3.5', under35: 'UNDER_3.5',
+        btts: 'BTTS_SI'
+    };
+    if (mapa[clave]) return mapa[clave];
+    const lineaInm = (Number(golesActuales) || 0) + 0.5;
+    if (clave === 'alMenosUnGolMas') return `OVER_${lineaInm}`;
+    if (clave === 'sinMasGoles') return `UNDER_${lineaInm}`;
+    return null; // proxGolL/proxGolV no tienen cuota directa resoluble
+}
+
+/** Construye probsModelo: todas las probabilidades del estado con su cuota real (si existe) y EV. */
+function construirProbsModelo(estado, cuotas) {
+    const probs = estado?.probs;
+    if (!probs || typeof probs !== 'object') return null;
+    const golesActuales = Number(estado?.golesActuales) || 0;
+    const minuto = Number(estado?.minuto) || 0;
+    const salida = [];
+    for (const [clave, probRaw] of Object.entries(probs)) {
+        const prob = Number(probRaw);
+        if (!Number.isFinite(prob)) continue;
+        const claveMkt = claveMercadoDesdeProb(clave, golesActuales);
+        let cuota = null;
+        let ev = null;
+        if (claveMkt && cuotas) {
+            const det = resolverCuotaDetalleParaMercado({ clave: claveMkt }, cuotas, {
+                minuto,
+                golesActuales,
+                marcadorEmpatado: (Number(estado?.golesL ?? 0) === Number(estado?.golesV ?? 0))
+            });
+            if (det && Number.isFinite(Number(det.cuota)) && Number(det.cuota) > 1.01) {
+                cuota = +Number(det.cuota).toFixed(3);
+                ev = +(prob * cuota - 1).toFixed(4);
+            }
+        }
+        const item = { mercado: clave, prob: +prob.toFixed(4) };
+        if (cuota !== null) item.cuota = cuota;
+        if (ev !== null) item.ev = ev;
+        salida.push(item);
+    }
+    return salida.length ? salida : null;
 }
 
 /**
@@ -44,31 +135,50 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
     const splitL = formaL?.splitCasa?.pj >= 4 ? formaL.splitCasa : null;
     const splitV = formaV?.splitFuera?.pj >= 4 ? formaV.splitFuera : null;
     const c = info.cuotas || null;
+    const gL = Number(info.local?.goles) || 0;
+    const gV = Number(info.visitante?.goles) || 0;
 
+    // Fase 2: todos los candidatos evaluados (con cuota real >= 1.45), incluidos los bloqueados.
     const cands = [];
     const vistos = new Set();
-    const agregarCand = (j) => {
+    const agregarCand = (j, aprobadoModelo, bloqueo) => {
         if (!j?.clave || vistos.has(j.clave)) return;
+        const cuota = Number.isFinite(Number(j.cuotaMercado)) ? Number(j.cuotaMercado) : null;
+        if (!(cuota !== null && cuota >= 1.45)) return; // invariante dura: solo cuota real >= 1.45
         vistos.add(j.clave);
-        cands.push({
+        const item = {
             clave: j.clave,
             jugada: j.jugadaLimpia || j.mercado,
-            prob: Number((j.prob ?? j.probBruta ?? j.probModelo ?? j.score)?.toFixed?.(3) ?? 0),
-            cuota: Number.isFinite(Number(j.cuotaMercado)) ? Number(j.cuotaMercado) : null,
-            ev: Number.isFinite(Number(j.ev)) ? Number(j.ev) : null,
-            nota: j.razonEstudio || null
-        });
+            prob: Number((j.prob ?? j.probBruta ?? j.probModelo ?? j.score ?? 0)) || 0,
+            cuota,
+            aprobadoModelo: Boolean(aprobadoModelo)
+        };
+        if (Number.isFinite(Number(j.ev))) item.ev = Number(j.ev);
+        if (j.cuotaEsLive) item.cuotaEsLive = true;
+        if (bloqueo) item.bloqueo = bloqueo;
+        cands.push(item);
     };
-    if (seleccion?.jugada) agregarCand(seleccion.jugada);
+
+    // candidatosTodos (Fase 2) tiene prioridad: incluye los descartados por el modelo con su bloqueo.
+    if (Array.isArray(seleccion?.candidatosTodos)) {
+        for (const ct of seleccion.candidatosTodos) {
+            const aprob = Boolean(seleccion.operar) && (
+                String(seleccion.jugada?.clave || '').toUpperCase() === String(ct.clave || '').toUpperCase() ||
+                (Array.isArray(seleccion.candidatosTop) && seleccion.candidatosTop.some(x => String(x.clave || '').toUpperCase() === String(ct.clave || '').toUpperCase()))
+            );
+            agregarCand(ct, aprob, ct.bloqueo || null);
+        }
+    }
+    if (seleccion?.jugada) agregarCand(seleccion.jugada, true, null);
     if (Array.isArray(seleccion?.candidatosTop)) {
-        for (const x of seleccion.candidatosTop) agregarCand(x);
+        for (const x of seleccion.candidatosTop) agregarCand(x, true, null);
     }
 
     const dossier = {
         id: String(info.partidoId || ''),
         partido: `${info.local?.nombre || 'Local'} vs ${info.visitante?.nombre || 'Visita'}`,
         liga: info.ligaNombre || info.ligaId || 'Fútbol',
-        fase: esEnVivo ? `EN VIVO ${info.estado || `${estado.minuto}'`} (${info.local?.goles ?? 0}-${info.visitante?.goles ?? 0})` : `PREVIA (${info.estado || 'Programado'})`,
+        fase: esEnVivo ? `EN VIVO ${info.estado || `${estado.minuto}'`} (${gL}-${gV})` : `PREVIA (${info.estado || 'Programado'})`,
         lambdas: {
             L: Number(esEnVivo ? estado.lambdaVivoL : (estado.lambdaBaseL ?? base?.lambdaBaseL)),
             V: Number(esEnVivo ? estado.lambdaVivoV : (estado.lambdaBaseV ?? base?.lambdaBaseV)),
@@ -104,8 +214,54 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
                 btts: pctTxt(splitV.tasaBtts), anota: pctTxt(splitV.tasaAnote)
             } : null
         },
-        candidatos: cands.slice(0, 4)
+        candidatos: cands
     };
+
+    // Fase 1 (vivo): minuto exacto, periodo, marcador, xG, posesión real, xG últimos 10', tiros en área, tarjetas, despejes.
+    if (esEnVivo) {
+        const enVivo = {
+            minuto: Number.isFinite(Number(estado.minuto)) ? Number(estado.minuto) : null,
+            periodo: periodoDeJuego(estado),
+            marcador: `${gL}-${gV}`,
+            golesActuales: (gL + gV) || null
+        };
+        if (estado.esTiempoAnadido) enVivo.tiempoAnadido = true;
+        if (Number.isFinite(Number(estado.xgVivoL)) && Number.isFinite(Number(estado.xgVivoV))) {
+            enVivo.xgVivo = parTexto(+Number(estado.xgVivoL).toFixed(2), +Number(estado.xgVivoV).toFixed(2));
+        }
+        // Posesión solo si es real: five_dollar_cliente pone 50 por defecto cuando no hay dato.
+        const posL = Number(estado.posL), posV = Number(estado.posV);
+        const posReal = Number.isFinite(posL) && Number.isFinite(posV) && (posL !== 50 || posV !== 50) && (posL + posV) > 0;
+        if (posReal) enVivo.posesion = parTexto(posL, posV);
+        if (Number.isFinite(Number(estado.peligroRec10XGL)) && Number.isFinite(Number(estado.peligroRec10XGV))) {
+            enVivo.xgUltimos10 = parTexto(+Number(estado.peligroRec10XGL).toFixed(2), +Number(estado.peligroRec10XGV).toFixed(2));
+        }
+        if (estado.posesionEsterilL) enVivo.posesionEsterilL = true;
+        if (estado.posesionEsterilV) enVivo.posesionEsterilV = true;
+        if (estado.muroDefensivoContraL) enVivo.muroDefensivoContraL = true;
+        if (estado.muroDefensivoContraV) enVivo.muroDefensivoContraV = true;
+        if (estado.guionMarkov && estado.guionMarkov !== 'NEUTRO') enVivo.guionMarkov = estado.guionMarkov;
+        dossier.enVivo = enVivo;
+    }
+
+    // Fase 1: veredicto del modelo matemático (por qué descartó o aprobó).
+    if (seleccion) {
+        const vm = {
+            operar: seleccion.operar !== false,
+            decision: seleccion.decision || null
+        };
+        const bloq = [];
+        if (Array.isArray(seleccion.bloqueosModelo)) bloq.push(...seleccion.bloqueosModelo);
+        if (vm.operar === false && Array.isArray(seleccion.motivos)) {
+            for (const m of seleccion.motivos) if (m) bloq.push(String(m));
+        }
+        if (bloq.length) vm.bloqueos = bloq.slice(0, 8);
+        dossier.veredictoModelo = vm;
+    }
+
+    // Fase 1: probsModelo con cuota real y EV.
+    const probsModelo = construirProbsModelo(estado, c);
+    if (probsModelo) dossier.probsModelo = probsModelo;
 
     if (info.tabla?.local?.rank || info.tabla?.visita?.rank) {
         dossier.tabla = {
@@ -122,15 +278,32 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
     if (Array.isArray(info.fotmobInsights) && info.fotmobInsights.length) {
         dossier.insights = info.fotmobInsights.slice(0, 4);
     }
+    // Fase 1 (previa): alineaciones probables y bajas con nombres completos.
+    if (!esEnVivo && info.alineaciones?.disponible) {
+        const al = {};
+        if (Array.isArray(info.alineaciones.nombresTitularesL) && info.alineaciones.nombresTitularesL.length) al.titularesL = info.alineaciones.nombresTitularesL.slice(0, 11);
+        if (Array.isArray(info.alineaciones.nombresTitularesV) && info.alineaciones.nombresTitularesV.length) al.titularesV = info.alineaciones.nombresTitularesV.slice(0, 11);
+        if (info.alineaciones.rotacionFuerteL) al.rotacionFuerteL = true;
+        if (info.alineaciones.rotacionFuerteV) al.rotacionFuerteV = true;
+        if (Object.keys(al).length) dossier.alineaciones = al;
+    }
     if (info.impactoLesiones || info.bajasFotMob) {
-        dossier.bajas = {
+        const nombres = (arr) => Array.isArray(arr)
+            ? arr.map(x => (typeof x === 'string' ? x : (x?.nombre || x?.name || null))).filter(Boolean)
+            : [];
+        const bajas = {
             estrellasFueraL: info.impactoLesiones?.L?.estrellasFuera || [],
             estrellasFueraV: info.impactoLesiones?.V?.estrellasFuera || [],
             arqFueraL: info.impactoLesiones?.L?.arqueroTitularFuera || null,
-            arqFueraV: info.impactoLesiones?.V?.arqueroTitularFuera || null,
-            totalBajasL: Array.isArray(info.bajasFotMob?.L) ? info.bajasFotMob.L.length : undefined,
-            totalBajasV: Array.isArray(info.bajasFotMob?.V) ? info.bajasFotMob.V.length : undefined
+            arqFueraV: info.impactoLesiones?.V?.arqueroTitularFuera || null
         };
+        if (Array.isArray(info.bajasFotMob?.L)) bajas.totalBajasL = info.bajasFotMob.L.length;
+        if (Array.isArray(info.bajasFotMob?.V)) bajas.totalBajasV = info.bajasFotMob.V.length;
+        const nombresL = nombres(info.bajasFotMob?.L);
+        const nombresV = nombres(info.bajasFotMob?.V);
+        if (nombresL.length) bajas.bajasL = nombresL;
+        if (nombresV.length) bajas.bajasV = nombresV;
+        dossier.bajas = bajas;
     }
     if (c) {
         dossier.cuotas = {
@@ -149,20 +322,23 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
         }
     }
     if (esEnVivo && info.telemetriaDisponible) {
-        dossier.enCancha = {
-            sot: `${estado.sotL}-${estado.sotV}`,
-            tiros: `${estado.shotsL}-${estado.shotsV}`,
-            area: (estado.shotsInsideBoxL !== null && estado.shotsInsideBoxV !== null) ? `${estado.shotsInsideBoxL}-${estado.shotsInsideBoxV}` : null,
-            corners: `${estado.corL}-${estado.corV}`,
-            despejes: `${estado.clrL}-${estado.clrV}`,
-            rojas: `${estado.rojasL}-${estado.rojasV}`,
+        const enCancha = {
+            sot: parTexto(estado.sotL, estado.sotV),
+            tiros: parTexto(estado.shotsL, estado.shotsV),
+            area: parTexto(estado.shotsInsideBoxL, estado.shotsInsideBoxV),
+            corners: parTexto(estado.corL, estado.corV),
+            despejes: parTexto(estado.clrL, estado.clrV),
+            amarillas: parTexto(estado.ycL, estado.ycV),
+            rojas: parTexto(estado.rojasL, estado.rojasV),
             ataquesPeligrosos: (estado.dAttL || estado.dAttV) ? `${estado.dAttL || 0}-${estado.dAttV || 0}` : null,
-            guion: estado.guionMarkov || null,
-            hawkes: estado.hawkesTotal ?? null,
-            deltaReciente: delta?.disponible ? `${delta.deltaMin}m sot ${delta.deltaSotL}-${delta.deltaSotV}` : null
+            guion: (estado.guionMarkov && estado.guionMarkov !== 'NEUTRO') ? estado.guionMarkov : null
         };
+        if (delta?.disponible) {
+            enCancha.deltaReciente = `ultimos ${delta.deltaMin}m: sot ${delta.deltaSotL}-${delta.deltaSotV}`;
+        }
+        dossier.enCancha = enCancha;
     }
-    return dossier;
+    return limpiarVacios(dossier);
 }
 
 function parsearJsonDecisiones(raw) {
@@ -184,7 +360,7 @@ function parsearJsonDecisiones(raw) {
     return null;
 }
 
-function diagnosticarDisponibilidadIA(opts = {}) {
+async function diagnosticarDisponibilidadIA(opts = {}) {
     if (typeof opts.responderOverride === 'function') return { disponible: true, reportarFallo: false, motivo: null };
     const forzarCheck = Boolean(opts.forzarDisponibilidadEnTest || opts.configOverride || opts.circuitoOverride);
     if (process.env.NODE_TEST_CONTEXT && !forzarCheck) {
@@ -205,6 +381,16 @@ function diagnosticarDisponibilidadIA(opts = {}) {
             ? LLM.estadoCircuito()
             : { abierto: Boolean(LLM.circuitoAbierto?.()), motivo: 'Circuito abierto en proveedor IA' });
     if (circ?.abierto) {
+        // Fase 5: si es cooldown de 429 (no crédito/clave), ESPERAR a que termine en vez de degradar.
+        // Solo se espera en flujo real: en tests se mantiene el aviso iaFallo inmediato (compatibilidad).
+        const es429 = circ.tipo === 'RATE_LIMIT_429' || /429|rate.?limit/i.test(circ.motivo || '');
+        const esFlujoReal = !process.env.NODE_TEST_CONTEXT && !opts.circuitoOverride && !opts.configOverride;
+        if (es429 && esFlujoReal) {
+            const esperaMs = Number(circ.retrySec) > 0 ? Number(circ.retrySec) * 1000 + 250 : 5000;
+            await new Promise(r => setTimeout(r, Math.min(esperaMs, 180000)));
+            const circ2 = typeof LLM.estadoCircuito === 'function' ? LLM.estadoCircuito() : { abierto: false };
+            if (!circ2?.abierto) return { disponible: true, reportarFallo: false, motivo: null };
+        }
         return {
             disponible: false,
             reportarFallo: true,
@@ -230,7 +416,7 @@ async function consultarVeredictoBatchIA(analisisLista, {
     circuitoOverride = undefined
 } = {}) {
     if (!Array.isArray(analisisLista) || !analisisLista.length) return { usado: false, iaIntentada: false, decisiones: new Map(), thinkingActivo: !sinThinking };
-    const disp = diagnosticarDisponibilidadIA({ responderOverride, forzarDisponibilidadEnTest, configOverride, circuitoOverride });
+    const disp = await diagnosticarDisponibilidadIA({ responderOverride, forzarDisponibilidadEnTest, configOverride, circuitoOverride });
     if (!disp.disponible) {
         return {
             usado: false,
@@ -243,42 +429,42 @@ async function consultarVeredictoBatchIA(analisisLista, {
 
     const dossiers = analisisLista
         .map(a => construirDossierTiempoReal(a, esEnVivo))
-        .filter(d => d && d.id && Array.isArray(d.candidatos) && d.candidatos.length > 0);
+        .filter(d => d && d.id);
     if (!dossiers.length) return { usado: false, iaIntentada: false, decisiones: new Map(), thinkingActivo: !sinThinking };
 
     const memoriaPropia = memoriaOverride !== undefined
         ? memoriaOverride
         : AUD_IA.generarMemoriaParaPrompt();
 
-    const maxPalabras = 28;
+    const maxPalabras = 60;
     const systemPrompt =
         `Eres el motor analítico en tiempo real de apuestas cuantitativas de fútbol. ` +
-        `Recibes dossieres completos con estadísticas por sede (casa/visita), goles reales, xG, bajas, fatiga, clima, flujo en vivo y movimiento de cuotas. ` +
+        `Recibes dossieres completos con estadísticas por sede (casa/visita), goles reales, xG (incluido xG de los últimos 10 minutos), posesión real, minuto exacto, periodo, tarjetas, despejes, bajas, fatiga, clima, flujo en vivo, TODAS las probabilidades del modelo (probsModelo) y movimiento de cuotas. ` +
         `Tu trabajo NO es copiar cuotas bajas ni buscar emoción: debes evaluar para CADA partido si alguna jugada candidata es REALMENTE alcanzable en cancha y si su cuota es coherente con la historia real del partido. ` +
         (memoriaPropia ? `También recibes "memoriaIA" con tu rendimiento real cerrado previo: úsala solo como calibración prudente cuando haya muestra suficiente. ` : '') +
+        `Para CADA partido razona explícitamente: (a) estado del partido: quién necesita el gol, quién domina y si ese dominio es real (xG, tiros dentro del área) o estéril (posesión sin remates); (b) minuto y tiempo restante; (c) coherencia entre cuota live, probabilidad del modelo (probsModelo) y lo que pasa en cancha; (d) riesgos: rojas, fatiga, bajas; (e) la mejor de todas las claves candidatas. ` +
         `Reglas estrictas: ` +
         `1) En "claveElegida" SOLO puedes elegir una "clave" exacta presente en "candidatos" de ese partido (o null si operar=false). ` +
         `2) Si ves inconsistencia seria (equipos sin gol en Over, visitante nulo fuera, cuota inflada/trampa, muro defensivo o baja clave), pon "operar": false o cambia a un candidato más sólido del mismo partido. ` +
-        `3) Responde EXCLUSIVAMENTE JSON válido con forma {"decisiones":[{"id":"...","operar":true,"claveElegida":"...","razon":"frase concreta en español"}]}. ` +
-        `4) En "razon": máximo ${maxPalabras} palabras, español claro, PROHIBIDO usar el símbolo % o @.`;
+        `3) Responde EXCLUSIVAMENTE JSON válido con forma {"decisiones":[{"id":"...","operar":true,"claveElegida":"...","confianza":"ALTA|MEDIA|BAJA","lectura":"2-3 frases de lo que pasa en cancha","razon":"por qué esta jugada","riesgos":"qué podría hacerla perder"}]}. ` +
+        `4) En "razon": máximo ${maxPalabras} palabras, español claro. En "lectura" y "riesgos": frases concretas. PROHIBIDO usar el símbolo % o @ en cualquier campo.`;
 
     const payloadDatos = { partidos: dossiers };
     if (memoriaPropia) payloadDatos.memoriaIA = memoriaPropia;
-    const prompt = `Analiza en tiempo real estos partidos y devuelve solo el JSON de decisiones:\n${JSON.stringify(payloadDatos)}`;
+    const prompt = `Analiza en tiempo real TODOS estos partidos y devuelve solo el JSON de decisiones:\n${JSON.stringify(payloadDatos)}`;
     const llamarFn = typeof responderOverride === 'function' ? responderOverride : LLM.responder;
 
-    const toMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : 75000;
-    const tok = Number(maxTokens) > 0 ? Number(maxTokens) : 8192;
+    // null/0 = SIN LÍMITE: se espera a MiMo (con thinking) todo lo que necesite.
+    const toMs = Number(timeoutMs) > 0 ? Number(timeoutMs) : null;
+    // Fase 4: 16384 tokens por defecto en batch (el modelo lo admite); si da HTTP 400 se cae a 8192.
+    let tok = Number(maxTokens) > 0 ? Number(maxTokens) : 16384;
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const esErrorRedTransitorio = (msg) => /fetch failed|econnreset|econnrefused|enotfound|network|socket hang up|http 5\d\d|502|503|504|service unavailable|gateway/i.test(String(msg || ''));
+    const es429 = (msg, resp) => resp?.status === 429 || /429|rate.?limit/i.test(String(msg || ''));
 
     let ultimoMotivo = 'sin respuesta IA';
-    const inicioBatch = Date.now();
-    const esErrorNoReintentable = (msg, err = null) => Boolean(
-        err?.name === 'AbortError' ||
-        err?.name === 'TimeoutError' ||
-        /401|402|429|rate.?limit|circuito|abort|timeout|timed.?out|tiempo de espera/i.test(String(msg || ''))
-    );
-
-    for (let intento = 1; intento <= 2; intento++) {
+    const MAX_INTENTOS = 6; // 429/red: hasta 5 reintentos con espera; errores de auth no reintentan.
+    for (let intento = 1; intento <= MAX_INTENTOS; intento++) {
         try {
             const resp = await llamarFn(prompt, {
                 forzarTema: true,
@@ -287,37 +473,72 @@ async function consultarVeredictoBatchIA(analisisLista, {
                 maxTokens: tok,
                 temperatura: 0.2,
                 timeoutMs: toMs,
+                sinTimeout: !toMs,
+                maxReintentos: 0, // los reintentos de 429/red los gestiona este bucle (con la espera debida)
                 systemPrompt
             });
             if (!resp || !resp.ok || !resp.texto) {
                 ultimoMotivo = resp?.motivo || 'sin respuesta IA';
-                if (esErrorNoReintentable(ultimoMotivo)) break;
-            } else {
-                const arr = parsearJsonDecisiones(resp.texto);
-                if (arr && arr.length) {
-                    const mapa = new Map();
-                    for (const item of arr) {
-                        if (!item?.id) continue;
-                        mapa.set(String(item.id), {
-                            id: String(item.id),
-                            operar: item.operar !== false,
-                            claveElegida: item.claveElegida ? String(item.claveElegida).toUpperCase() : null,
-                            razon: sanitizarRazonIA(item.razon)
-                        });
-                    }
-                    if (mapa.size > 0) return { usado: true, iaIntentada: true, decisiones: mapa, thinkingActivo: !sinThinking };
+                // HTTP 400 por maxTokens demasiado alto: bajar a 8192 y reintentar una vez.
+                if (/http 400/i.test(ultimoMotivo) && tok > 8192) {
+                    tok = 8192;
+                    continue;
                 }
-                ultimoMotivo = 'JSON IA inválido';
+                // 429: esperar retry-after (mín. 5s) y reintentar; NO abrir circuito aquí.
+                if (es429(ultimoMotivo, resp)) {
+                    if (intento < MAX_INTENTOS) {
+                        const espera = Math.max(5000, Number(resp?.retryAfterMs) || 5000);
+                        if (!process.env.NODE_TEST_CONTEXT) await sleep(espera);
+                        continue;
+                    }
+                    break;
+                }
+                // Error de red transitorio: reintentar con espera 2s/5s/10s.
+                if (esErrorRedTransitorio(ultimoMotivo)) {
+                    if (intento < 4) {
+                        const espera = [2000, 5000, 10000][intento - 1] || 10000;
+                        if (!process.env.NODE_TEST_CONTEXT) await sleep(espera);
+                        continue;
+                    }
+                    break;
+                }
+                // 401/402 u otros no reintentables.
+                break;
             }
+            const arr = parsearJsonDecisiones(resp.texto);
+            if (arr && arr.length) {
+                const mapa = new Map();
+                for (const item of arr) {
+                    if (!item?.id) continue;
+                    mapa.set(String(item.id), {
+                        id: String(item.id),
+                        operar: item.operar !== false,
+                        claveElegida: item.claveElegida ? String(item.claveElegida).toUpperCase() : null,
+                        razon: sanitizarRazonIA(item.razon),
+                        lectura: sanitizarRazonIA(item.lectura),
+                        riesgos: sanitizarRazonIA(item.riesgos),
+                        confianza: ['ALTA', 'MEDIA', 'BAJA'].includes(String(item.confianza || '').toUpperCase())
+                            ? String(item.confianza).toUpperCase()
+                            : null
+                    });
+                }
+                if (mapa.size > 0) return { usado: true, iaIntentada: true, decisiones: mapa, thinkingActivo: !sinThinking };
+            }
+            ultimoMotivo = 'JSON IA inválido';
+            if (intento < 2) { if (!process.env.NODE_TEST_CONTEXT) await sleep(600); continue; }
+            break;
         } catch (e) {
             ultimoMotivo = e?.message || 'error IA';
-            if (esErrorNoReintentable(ultimoMotivo, e)) break;
-        }
-        if (intento === 1) {
-            if ((Date.now() - inicioBatch) > toMs * 0.6) break;
-            if (!process.env.NODE_TEST_CONTEXT) {
-                await new Promise(r => setTimeout(r, 600));
+            if (esErrorRedTransitorio(ultimoMotivo)) {
+                if (intento < 4) {
+                    const espera = [2000, 5000, 10000][intento - 1] || 10000;
+                    if (!process.env.NODE_TEST_CONTEXT) await sleep(espera);
+                    continue;
+                }
+                break;
             }
+            // Cualquier otro error (abort/timeout/auth): no reintentar en bucle.
+            break;
         }
     }
     return { usado: false, iaIntentada: true, decisiones: new Map(), thinkingActivo: !sinThinking, motivo: ultimoMotivo };
@@ -325,20 +546,30 @@ async function consultarVeredictoBatchIA(analisisLista, {
 
 /**
  * Aplica el veredicto de Xiaomi MiMo sobre el objeto `analisis.seleccion` manteniendo invariantes duros.
+ * Si el modelo matemático DESCARTÓ el partido pero MiMo pide operar, se acepta como RESCATE_IA
+ * solo si la clave tiene cuota real >= 1.45 y EV del modelo >= 0 (nunca se inventa probabilidad).
  */
 function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
     if (!analisis?.seleccion || !dec) return false;
     const sel = analisis.seleccion;
+    const modeloDescarto = sel.operar === false || !sel.jugada;
+
     const pool = [];
-    if (sel.jugada) pool.push(sel.jugada);
-    if (Array.isArray(sel.candidatosTop)) {
-        for (const c of sel.candidatosTop) {
-            if (c?.clave && !pool.some(x => x.clave === c.clave)) pool.push(c);
-        }
-    }
-    if (sel.alternativa && !pool.some(x => x.clave === sel.alternativa.clave)) {
-        pool.push(sel.alternativa);
-    }
+    const agregarPool = (j) => { if (j?.clave && !pool.some(x => String(x.clave).toUpperCase() === String(j.clave).toUpperCase())) pool.push(j); };
+    if (sel.jugada) agregarPool(sel.jugada);
+    if (Array.isArray(sel.candidatosTop)) for (const c of sel.candidatosTop) agregarPool(c);
+    if (sel.alternativa) agregarPool(sel.alternativa);
+    // Para rescate necesitamos también los candidatos que el modelo descartó (candidatosTodos).
+    if (Array.isArray(sel.candidatosTodos)) for (const c of sel.candidatosTodos) agregarPool(c);
+
+    // Guardar siempre lectura/riesgos/confianza de MiMo en la selección (Fase 4).
+    const guardarLectura = () => {
+        sel.iaAplicada = true;
+        if (dec.lectura) sel.lecturaIA = dec.lectura;
+        if (dec.riesgos) sel.riesgosIA = dec.riesgos;
+        if (dec.confianza) sel.confianzaIA = dec.confianza;
+        if (dec.razon) sel.razonIA = dec.razon;
+    };
 
     if (dec.operar === false) {
         sel.operar = false;
@@ -346,17 +577,55 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
         sel.jugada = null;
         sel.alternativa = null;
         sel.iaAplicada = true;
+        guardarLectura();
         if (dec.razon) {
-            sel.razonIA = dec.razon;
             sel.motivos = [`IA en tiempo real: ${dec.razon}`, ...(sel.motivos || [])];
         }
         return true;
     }
 
+    // MiMo pide operar. Si el modelo había descartado -> RESCATE_IA (con invariantes duras).
+    if (modeloDescarto) {
+        const elegida = dec.claveElegida
+            ? pool.find(c => String(c.clave || '').toUpperCase() === dec.claveElegida)
+            : null;
+        const cuotaOk = elegida && Number.isFinite(Number(elegida.cuotaMercado)) && Number(elegida.cuotaMercado) >= 1.45;
+        const evModelo = elegida ? Number(elegida.ev) : NaN;
+        const evOk = Number.isFinite(evModelo) ? evModelo >= 0 : false;
+        if (!cuotaOk || !evOk) {
+            // No cumple invariantes: se mantiene el descarte del modelo, con aviso.
+            sel.operar = false;
+            sel.decision = esEnVivo ? 'MANTENIDO FUERA POR MODELO (RESCATE IA RECHAZADO)' : 'PREVIA MANTENIDA FUERA (RESCATE IA RECHAZADO)';
+            sel.jugada = null;
+            sel.alternativa = null;
+            sel.iaAplicada = true;
+            guardarLectura();
+            sel.motivos = [`MiMo propuso ${dec.claveElegida || '(sin clave)'} pero no cumple cuota real >= 1.45 o EV >= 0; se respeta el descarte del modelo.`, ...(sel.motivos || [])];
+            return true;
+        }
+        // Rescate aceptado: la probabilidad es la del MODELO (no se inventa).
+        const probModelo = Number(elegida.prob ?? elegida.probBruta ?? elegida.score);
+        const jugadaRescate = {
+            ...elegida,
+            probBruta: Number.isFinite(probModelo) ? probModelo : elegida.probBruta,
+            ev: Number.isFinite(evModelo) ? evModelo : elegida.ev
+        };
+        sel.operar = true;
+        sel.jugada = jugadaRescate;
+        sel.origen = 'RESCATE_IA';
+        sel.decision = esEnVivo ? 'RESCATE IA EN TIEMPO REAL' : 'RESCATE IA PREVIA';
+        if (Number.isFinite(Number(elegida.score))) sel.scoreInterno = +Number(elegida.score).toFixed(3);
+        guardarLectura();
+        sel.motivos = [`🤖 Propuesta por MiMo (el modelo no la aprobaba): ${dec.razon || elegida.jugadaLimpia || elegida.clave}`, ...(sel.motivos || [])];
+        return true;
+    }
+
+    // Caso normal: el modelo aprobó y MiMo puede cambiar a otra clave del pool (>= 1.45).
     if (dec.claveElegida && sel.jugada && String(sel.jugada.clave || '').toUpperCase() !== dec.claveElegida) {
         const elegida = pool.find(c => String(c.clave || '').toUpperCase() === dec.claveElegida);
         if (elegida && (!Number.isFinite(Number(elegida.cuotaMercado)) || Number(elegida.cuotaMercado) >= 1.45)) {
             const previaA = sel.jugada;
+            if (!sel.jugadaOriginal) sel.jugadaOriginal = { ...previaA };
             sel.jugada = elegida;
             if (!sel.alternativa || sel.alternativa.clave === elegida.clave) {
                 if (previaA.tipo !== elegida.tipo) sel.alternativa = previaA;
@@ -366,8 +635,8 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
     }
 
     sel.iaAplicada = true;
+    guardarLectura();
     if (dec.razon) {
-        sel.razonIA = dec.razon;
         sel.motivos = [`IA en tiempo real: ${dec.razon}`, ...(sel.motivos || [])];
     }
     return true;
@@ -376,8 +645,8 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
 async function ejecutarAuditoriaBatch(oportunidades, {
     esEnVivo = false,
     subLista = null,
-    maxPorSublote = 4,
-    timeoutDefecto = 75000
+    maxPorSublote = 3,
+    timeoutDefecto = null
 } = {}, opts = {}) {
     if (!Array.isArray(oportunidades) || !oportunidades.length) return oportunidades || [];
     const sub = Array.isArray(subLista) ? subLista : oportunidades;
@@ -392,17 +661,32 @@ async function ejecutarAuditoriaBatch(oportunidades, {
         chunks.push(sub.slice(i, i + maxPorSublote));
     }
 
-    const resultadosChunks = await Promise.all(chunks.map(c => consultarVeredictoBatchIA(c, {
-        esEnVivo,
-        sinThinking: false,
-        maxTokens: opts.maxTokens || 8192,
-        responderOverride: opts.responderOverride,
-        memoriaOverride: opts.memoriaOverride,
-        timeoutMs: opts.timeoutMs || timeoutDefecto,
-        forzarDisponibilidadEnTest: opts.forzarDisponibilidadEnTest,
-        configOverride: opts.configOverride,
-        circuitoOverride: opts.circuitoOverride
-    })));
+    // Fase 3: pool de concurrencia máxima 3 para no provocar 429. Sin timeout.
+    const MAX_CONCUR = 3;
+    const resultadosChunks = new Array(chunks.length);
+    let nextIdx = 0;
+    const worker = async () => {
+        while (true) {
+            const i = nextIdx++;
+            if (i >= chunks.length) return;
+            const c = chunks[i];
+            resultadosChunks[i] = await consultarVeredictoBatchIA(c, {
+                esEnVivo,
+                sinThinking: false,
+                maxTokens: opts.maxTokens || 16384,
+                responderOverride: opts.responderOverride,
+                memoriaOverride: opts.memoriaOverride,
+                timeoutMs: opts.timeoutMs || timeoutDefecto,
+                forzarDisponibilidadEnTest: opts.forzarDisponibilidadEnTest,
+                configOverride: opts.configOverride,
+                circuitoOverride: opts.circuitoOverride
+            }).catch(e => ({
+                usado: false, iaIntentada: true, decisiones: new Map(),
+                motivo: `error interno consultando MiMo: ${e?.message || e}`
+            }));
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(MAX_CONCUR, chunks.length) }, () => worker()));
 
     const decisionesTotales = new Map();
     let huboUsado = false;
@@ -430,55 +714,71 @@ async function ejecutarAuditoriaBatch(oportunidades, {
         return oportunidades;
     }
 
-    const filtradas = [];
+    // Fase 3: se procesan TODOS los partidos (aprobados y descartados por el modelo).
+    const procesadas = [];
     for (const op of oportunidades) {
         const pid = String(op?.info?.partidoId || '');
         const dec = decisionesTotales.get(pid);
         if (dec) {
             const jOrig = origMap.get(pid);
+            const modeloAprobaba = !(op.seleccion?.operar === false || !op.seleccion?.jugada);
             aplicarDecisionIA(op, dec, esEnVivo);
-            if (op.seleccion) op.seleccion.thinkingActivo = true;
+            if (op.seleccion) {
+                op.seleccion.thinkingActivo = true;
+                op.seleccion.modeloAprobaba = modeloAprobaba;
+            }
             AUD_IA.registrarDecisionIA(op, jOrig, dec, {
                 esEnVivo,
                 thinkingActivo: true,
                 registrarOficial: opts.registrarOficial,
                 dbOverride: opts.dbOverride
             });
-            if (!op.seleccion?.operar || !op.seleccion?.jugada) continue;
-        } else if (huboIntentada && motivoFallo && origMap.has(pid) && op?.seleccion) {
+            if (op.seleccion?.operar && op.seleccion?.jugada) procesadas.push(op);
+        } else if (op?.seleccion?.jugada) {
+            // Jugada que MiMo NO revisó: siempre se avisa al usuario.
             op.seleccion.iaFallo = true;
-            op.seleccion.iaFalloMotivo = motivoFallo;
+            op.seleccion.iaFalloMotivo = origMap.has(pid)
+                ? (motivoFallo || 'MiMo no devolvió veredicto para este partido')
+                : 'MiMo no revisó esta jugada (fuera del lote auditado)';
+            procesadas.push(op);
         }
-        filtradas.push(op);
     }
-    return filtradas;
+
+    // Fase 3: primero las jugadas con aprobación del modelo Y de MiMo; luego el resto (rescates incluidos).
+    procesadas.sort((a, b) => {
+        const prioA = (a.seleccion?.modeloAprobaba && a.seleccion?.origen !== 'RESCATE_IA') ? 1 : 0;
+        const prioB = (b.seleccion?.modeloAprobaba && b.seleccion?.origen !== 'RESCATE_IA') ? 1 : 0;
+        if (prioA !== prioB) return prioB - prioA;
+        return (Number(b.seleccion?.scoreInterno) || 0) - (Number(a.seleccion?.scoreInterno) || 0);
+    });
+    return procesadas;
 }
 
 async function auditarBatchPrevia(oportunidades, opts = {}) {
     if (!Array.isArray(oportunidades) || !oportunidades.length) return oportunidades || [];
+    // Fase 3: sin tope de 8; se envían TODOS los partidos a MiMo, en sublotes de 3.
     const ordenadasIA = oportunidades.slice().sort((a, b) => {
         const cA = Number(a?.seleccion?.jugada?.cuotaMercado) >= 1.45 ? 1 : 0;
         const cB = Number(b?.seleccion?.jugada?.cuotaMercado) >= 1.45 ? 1 : 0;
         if (cA !== cB) return cB - cA;
         return (Number(b?.seleccion?.jugada?.ev) || 0) - (Number(a?.seleccion?.jugada?.ev) || 0);
     });
-    const sub = ordenadasIA.slice(0, Math.min(ordenadasIA.length, 8));
     return ejecutarAuditoriaBatch(oportunidades, {
         esEnVivo: false,
-        subLista: sub,
-        maxPorSublote: 4,
-        timeoutDefecto: 75000
+        subLista: ordenadasIA,
+        maxPorSublote: 3,
+        timeoutDefecto: null
     }, opts);
 }
 
 async function auditarBatchVivo(oportunidades, opts = {}) {
     if (!Array.isArray(oportunidades) || !oportunidades.length) return oportunidades || [];
-    const sub = oportunidades.slice(0, Math.min(oportunidades.length, 6));
+    // Fase 3: sin tope de 6; se envían TODOS los partidos en vivo a MiMo, en sublotes de 3.
     return ejecutarAuditoriaBatch(oportunidades, {
         esEnVivo: true,
-        subLista: sub,
+        subLista: oportunidades,
         maxPorSublote: 3,
-        timeoutDefecto: 70000
+        timeoutDefecto: null
     }, opts);
 }
 
@@ -494,19 +794,23 @@ async function evaluarPartidoIndividualIA(analisis, {
     configOverride = undefined,
     circuitoOverride = undefined
 } = {}) {
-    if (!analisis?.seleccion?.operar || !analisis?.seleccion?.jugada) return analisis;
-    const jOrig = { ...analisis.seleccion.jugada };
+    // Fase 8: la consulta individual también permite rescate IA (no se salta partidos descartados por el modelo).
+    const jOrig = analisis?.seleccion?.jugada ? { ...analisis.seleccion.jugada } : null;
+    if (!analisis?.info || !analisis?.seleccion) return analisis;
     const res = await consultarVeredictoBatchIA([analisis], {
         esEnVivo,
         sinThinking: false,
-        maxTokens: maxTokens || 8192,
+        maxTokens: maxTokens || 16384,
         responderOverride,
         memoriaOverride,
-        timeoutMs: timeoutMs || 75000,
+        timeoutMs: timeoutMs || null,
         forzarDisponibilidadEnTest,
         configOverride,
         circuitoOverride
-    });
+    }).catch(e => ({
+        usado: false, iaIntentada: true, decisiones: new Map(),
+        motivo: `error interno consultando MiMo: ${e?.message || e}`
+    }));
     if (!res.usado) {
         if (res.iaIntentada && analisis.seleccion) {
             analisis.seleccion.iaFallo = true;
@@ -544,14 +848,17 @@ async function auditarTicketManual(entradas = [], opts = {}) {
     const resBatch = await consultarVeredictoBatchIA(lista, {
         esEnVivo: entradas.some(e => e.esVivoPata),
         sinThinking: false,
-        maxTokens: opts.maxTokens || 8192,
-        timeoutMs: opts.timeoutMs || 75000,
+        maxTokens: opts.maxTokens || 16384,
+        timeoutMs: opts.timeoutMs || null,
         responderOverride: opts.responderOverride,
         memoriaOverride: opts.memoriaOverride,
         forzarDisponibilidadEnTest: opts.forzarDisponibilidadEnTest,
         configOverride: opts.configOverride,
         circuitoOverride: opts.circuitoOverride
-    });
+    }).catch(e => ({
+        usado: false, iaIntentada: true, decisiones: new Map(),
+        motivo: `error interno consultando MiMo: ${e?.message || e}`
+    }));
     if (!resBatch?.usado) {
         if (resBatch?.iaIntentada) {
             for (const e of entradas) {
@@ -567,7 +874,13 @@ async function auditarTicketManual(entradas = [], opts = {}) {
     for (const e of entradas) {
         const pid = String(e.analisis?.info?.partidoId || '');
         const dec = resBatch.decisiones.get(pid);
-        if (!dec) continue;
+        if (!dec) {
+            if (e?.analisis?.seleccion) {
+                e.analisis.seleccion.iaFallo = true;
+                e.analisis.seleccion.iaFalloMotivo = 'MiMo no devolvió veredicto para esta pata';
+            }
+            continue;
+        }
         const jOrig = origMap.get(pid);
         aplicarDecisionIA(e.analisis, dec, Boolean(e.esVivoPata));
         if (e.analisis.seleccion) e.analisis.seleccion.thinkingActivo = true;
@@ -585,6 +898,8 @@ async function auditarTicketManual(entradas = [], opts = {}) {
 
 module.exports = {
     construirDossierTiempoReal,
+    construirProbsModelo,
+    limpiarVacios,
     parsearJsonDecisiones,
     consultarVeredictoBatchIA,
     aplicarDecisionIA,

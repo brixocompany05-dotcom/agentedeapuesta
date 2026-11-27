@@ -389,28 +389,37 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
         return { coherente: true, ajuste, resumen };
     };
 
+    const candidatosTodos = []; // Fase 2: todos los candidatos evaluados con su bloqueo
     const addCand = (cand, prob, cuotaDirecta = null, bonusUtilidad = 0, optsCand = {}) => {
+        const reg = (bloqueo) => candidatosTodos.push({
+            clave: cand.clave,
+            prob: Number(prob) || 0,
+            cuota: Number.isFinite(Number(cuotaDirecta)) && Number(cuotaDirecta) > 1.01 ? Number(cuotaDirecta) : null,
+            ev: Number.isFinite(Number(optsCand?.evOverride)) ? Number(optsCand.evOverride) : null,
+            cuotaEsLive: false,
+            bloqueo: bloqueo || null
+        });
         if (!Number.isFinite(prob) || prob <= 0) return;
         const cl = String(cand.clave || '').toUpperCase();
 
         // Filtro 1: Clima severo (tormenta/lluvia intensa/viento fuerte) veta mercados de goles
-        if (climaSevero && (cl.startsWith('OVER_') || cl === 'BTTS_SI' || cl.startsWith('GOL_'))) return;
+        if (climaSevero && (cl.startsWith('OVER_') || cl === 'BTTS_SI' || cl.startsWith('GOL_'))) { reg('Clima severo: mercados de goles vetados.'); return; }
 
         // Filtro 2: Bajas críticas (estrella / arquero titular / >=2 titulares o >=3 sin plantilla) veta ir a favor
-        if (bajaCriticaL && (['L', 'DNB_L', 'HT_L', 'GOL_L_0.5'].includes(cl) || cl.startsWith('AH_L_'))) return;
-        if (bajaCriticaV && (['V', 'DNB_V', 'HT_V', 'GOL_V_0.5'].includes(cl) || cl.startsWith('AH_V_'))) return;
-        if (bajaCriticaL && cl === '1X' && prob < 0.86) return;
-        if (bajaCriticaV && cl === 'X2' && prob < 0.86) return;
-        if ((faltaArqueroL || faltaArqueroV) && (cl.startsWith('UNDER_') || cl === 'BTTS_NO')) return;
+        if (bajaCriticaL && (['L', 'DNB_L', 'HT_L', 'GOL_L_0.5'].includes(cl) || cl.startsWith('AH_L_'))) { reg('Baja crítica local: vetado ir a favor del local.'); return; }
+        if (bajaCriticaV && (['V', 'DNB_V', 'HT_V', 'GOL_V_0.5'].includes(cl) || cl.startsWith('AH_V_'))) { reg('Baja crítica visitante: vetado ir a favor del visitante.'); return; }
+        if (bajaCriticaL && cl === '1X' && prob < 0.86) { reg('Baja crítica local y 1X por debajo de 0.86.'); return; }
+        if (bajaCriticaV && cl === 'X2' && prob < 0.86) { reg('Baja crítica visitante y X2 por debajo de 0.86.'); return; }
+        if ((faltaArqueroL || faltaArqueroV) && (cl.startsWith('UNDER_') || cl === 'BTTS_NO')) { reg('Arquero titular fuera: vetado Under/BTTS No.'); return; }
 
         // Filtro 3: Copa/Torneo internacional en <= 3.0 días veta ganador directo/1T del equipo que rota
         let penalRotacion = 0;
         if (copaCercaL && (['L', 'HT_L', 'DNB_L', '1X', 'GOL_L_0.5'].includes(cl) || cl.startsWith('AH_L_'))) {
-            if (copaCercaL.dias <= 3.0 && ['L', 'HT_L'].includes(cl)) return;
+            if (copaCercaL.dias <= 3.0 && ['L', 'HT_L'].includes(cl)) { reg(`Copa en ${copaCercaL.dias} días: rotation del local veta ganador/1T.`); return; }
             penalRotacion -= 0.05;
         }
         if (copaCercaV && (['V', 'HT_V', 'DNB_V', 'X2', 'GOL_V_0.5'].includes(cl) || cl.startsWith('AH_V_'))) {
-            if (copaCercaV.dias <= 3.0 && ['V', 'HT_V'].includes(cl)) return;
+            if (copaCercaV.dias <= 3.0 && ['V', 'HT_V'].includes(cl)) { reg(`Copa en ${copaCercaV.dias} días: rotation del visitante veta ganador/1T.`); return; }
             penalRotacion -= 0.05;
         }
 
@@ -418,6 +427,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
         const mov = detectarMovimientoCuotaContra(cl, c);
         if (mov.contra) {
             bloqueosPrevia.push(mov.detalle);
+            reg(mov.detalle);
             return;
         }
 
@@ -425,16 +435,16 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
         const tieneCuota = Number.isFinite(cNum) && cNum > 1.01;
         // Piso anti-cuota baja: exige cuota >= 1.45 tanto en análisis suelto como en tickets
         const pisoCuota = 1.45;
-        if (tieneCuota && cNum < pisoCuota) return;
+        if (tieneCuota && cNum < pisoCuota) { reg(`Cuota ${cNum.toFixed(2)} < 1.45.`); return; }
         const pCal = optsCand?.yaCalibrado ? +U.clamp(prob, 0.05, 0.94).toFixed(4) : calibrarProbPreviaHonesta(cand.clave, prob);
         // Si la API no entregó cuota directa para este mercado (ej. OVER_1.5 / GOL_0.5),
         // descartar apuestas ultra-probables (> 0.72) porque su cuota real suele ser 1.07-1.32.
-        if (!tieneCuota && pCal > 0.72) return;
+        if (!tieneCuota && pCal > 0.72) { reg('Sin cuota real y probabilidad > 0.72 (cuota implícita demasiado baja).'); return; }
 
         const pBase = pBaseMercadoPrevia(cand.clave);
         const lift = +(pCal - pBase).toFixed(4);
         // Sin cuota real de casa, exigir ventaja real positiva sobre la tasa base del mercado
-        if (!tieneCuota && lift < 0.01) return;
+        if (!tieneCuota && lift < 0.01) { reg('Sin cuota real y sin ventaja sobre la tasa base del mercado.'); return; }
         const cuotaRef = tieneCuota ? cNum : +U.clamp(0.95 / Math.max(pCal, 0.35), 1.45, 2.80).toFixed(2);
         let ajusteValor = (Number(bonusUtilidad) || 0) + penalRotacion;
         let ev = null;
@@ -443,9 +453,9 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
                 ? +Number(optsCand.evOverride).toFixed(4)
                 : +(pCal * cNum - 1).toFixed(4);
             // Exigir ventaja esperada positiva real (>= +2%): nunca operar con EV negativo
-            if (ev < 0.02) return;
+            if (ev < 0.02) { reg(`EV ${(ev * 100).toFixed(1)} pct < 2 pct.`); return; }
             // Anti-trampa cuota baja frágil: cuotas 1.45-1.60 necesitan margen >= +3.5% para resistir varianza
-            if (cNum <= 1.60 && ev < 0.035 && !String(cand.clave || '').startsWith('GOL_')) return;
+            if (cNum <= 1.60 && ev < 0.035 && !String(cand.clave || '').startsWith('GOL_')) { reg(`Cuota ${cNum.toFixed(2)} con margen EV ${(ev * 100).toFixed(1)} pct < 3.5 pct.`); return; }
             // Guardia ante divergencia extrema (> +24 pp sobre consenso sharp) típica de noticia oculta ya descontada
             let pMktNV = null;
             const clU = String(cand.clave || '').toUpperCase();
@@ -461,7 +471,9 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
                 pMktNV = BANCA.probsSinVigPar(c.bttsSi, c.bttsNo)?.pB ?? null;
             }
             if (pMktNV !== null && (pCal - pMktNV) > 0.24 && ev > 0.25) {
-                bloqueosPrevia.push(`Divergencia sospechosa vs sharp en ${cand.jugadaLimpia}.`);
+                const d = `Divergencia sospechosa vs sharp en ${cand.jugadaLimpia}.`;
+                bloqueosPrevia.push(d);
+                reg(d);
                 return;
             }
             ajusteValor += U.clamp(0.65 * ev, 0, 0.24);
@@ -480,6 +492,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
         const coh = evaluarEstudioCoherenciaPrevia(cand.clave, ev);
         if (!coh.coherente) {
             if (coh.razon) bloqueosPrevia.push(coh.razon);
+            reg(coh.razon || 'Incoherencia con el estudio previo.');
             return;
         }
         ajusteValor += coh.ajuste;
@@ -498,6 +511,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
             razonEstudio: coh.resumen || null,
             score: +scoreUtilidad.toFixed(4)
         });
+        reg(null); // aprobado por el modelo (sin bloqueo)
     };
 
     // 1. Ganador directo 1X2 (permite desde ~48% con cuota >= 1.45 y valor real)
@@ -760,6 +774,8 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
             inclinacion,
             alternativa: null,
             motivos: ['No hay mercado con cuota rentable (>= 1.45) y ventaja estadística clara.'],
+            candidatosTodos,
+            bloqueosModelo: bloqueosPrevia.slice(0, 10),
             scoreInterno: 0
         };
     }
@@ -804,6 +820,8 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
         jugada: principal,
         alternativa,
         candidatosTop: candidatos.slice(0, 4),
+        candidatosTodos,
+        bloqueosModelo: bloqueosPrevia.slice(0, 10),
         motivos,
         scoreInterno: +principal.score.toFixed(3)
     };
@@ -1230,7 +1248,14 @@ function formatearAnalisisPrevia(analisis) {
             const altC = seleccion.alternativa.cuotaMercado ? ` (Ref. ${Number(seleccion.alternativa.cuotaMercado).toFixed(2)})` : '';
             msg += `<b>Alternativa:</b> ${seleccion.alternativa.jugadaLimpia}${altC}\n`;
         }
-        if (seleccion.razonIA) {
+        if (seleccion.lecturaIA || seleccion.razonIA || seleccion.riesgosIA) {
+            msg += [
+                seleccion.lecturaIA ? `🤖 <b>MiMo:</b> ${seleccion.lecturaIA}\n` : '',
+                seleccion.razonIA ? `<b>Por qué:</b> ${seleccion.razonIA}\n` : '',
+                seleccion.riesgosIA ? `<b>Riesgo:</b> ${seleccion.riesgosIA}${seleccion.confianzaIA ? ` · Confianza ${seleccion.confianzaIA}` : ''}\n` : ''
+            ].filter(Boolean).join('');
+            if (seleccion.origen === 'RESCATE_IA') msg += `🤖 <b>Propuesta por MiMo (el modelo no la aprobaba)</b>\n`;
+        } else if (seleccion.razonIA) {
             msg += `<b>IA MiMo en tiempo real:</b> ${seleccion.razonIA}\n`;
         } else if (seleccion.iaFallo) {
             msg += `⚠️ <i>Respondido sin auditoría IA (${seleccion.iaFalloMotivo || 'no disponible'}).</i>\n`;
@@ -1284,7 +1309,7 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
         return 'ALTO';
     };
 
-    const formatearPata = (idx, info, jugadaObj) => {
+    const formatearPata = (idx, info, jugadaObj, seleccion = null) => {
         const partido = `${info.local?.nombre || 'Local'} vs ${info.visitante?.nombre || 'Visita'}`;
         const jugada = jugadaObj?.jugadaLimpia || '-';
         const p100 = Math.round((Number(jugadaObj?.prob) || 0) * 100);
@@ -1293,9 +1318,16 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
         const cuotaTxt = (Number.isFinite(cVal) && cVal > 1.01)
             ? ` · Cuota <b>${cVal.toFixed(2)}</b>`
             : (Number.isFinite(Number(jugadaObj?.cuotaEstimada)) ? ` · Cuota ref. ~${Number(jugadaObj.cuotaEstimada).toFixed(2)}` : '');
+        // Fase 7: análisis de MiMo por pata.
+        const analisisIA = seleccion ? [
+            seleccion.lecturaIA ? `\n   🤖 <b>MiMo:</b> ${seleccion.lecturaIA}` : '',
+            seleccion.razonIA ? `\n   <b>Por qué:</b> ${seleccion.razonIA}` : '',
+            seleccion.riesgosIA ? `\n   <b>Riesgo:</b> ${seleccion.riesgosIA}${seleccion.confianzaIA ? ` · Confianza ${seleccion.confianzaIA}` : ''}` : '',
+            seleccion.origen === 'RESCATE_IA' ? `\n   🤖 <b>Propuesta por MiMo (el modelo no la aprobaba)</b>` : ''
+        ].filter(Boolean).join('') : '';
         return `<b>${idx}. ${partido}</b>\n` +
             `   🎯 ${jugada}\n` +
-            `   📈 Probabilidad: <b>${p100}/100</b> · Riesgo: <b>${riesgo}</b>${cuotaTxt}`;
+            `   📈 Probabilidad: <b>${p100}/100</b> · Riesgo: <b>${riesgo}</b>${cuotaTxt}${analisisIA}`;
     };
 
     const totalJugadas = tickets.reduce((s, t) => s + t.patas.length, 0);
@@ -1308,7 +1340,7 @@ function formatearTicketsPrevia(tickets = [], totalProgramados = 0, totalEvaluad
 
         tk.patas.forEach((a, i) => {
             const j = a.seleccion.jugada;
-            patasA.push(formatearPata(i + 1, a.info, j));
+            patasA.push(formatearPata(i + 1, a.info, j, a.seleccion));
 
             const alt = a.seleccion.alternativa;
             const esDistintaA = Boolean(
@@ -1573,10 +1605,19 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
                     }
                 } catch (_) {}
             }
-            if (cand.seleccion?.operar && cand.seleccion?.jugada) {
-                oportunidades.push(cand);
-            }
+            // Fase 3: se envían TODOS los finalistas a MiMo, incluso los descartados por el modelo (para rescate).
+            oportunidades.push(cand);
         }));
+    }
+    // Fase 3: añadir el resto de partidos analizados que no fueron finalistas, para que MiMo reciba el 100 %.
+    const yaEnvia = new Set(oportunidades.map(o => String(o?.info?.partidoId || '')));
+    for (const a of analizadosPool) {
+        const pid = String(a?.info?.partidoId || '');
+        if (pid && yaEnvia.has(pid)) continue;
+        if (a?.info && a?.seleccion) {
+            oportunidades.push(a);
+            if (pid) yaEnvia.add(pid);
+        }
     }
     const oportunidadesIA = await IA_TR.auditarBatchPrevia(oportunidades, opts);
     const tickets = construirTicketsPrevia(oportunidadesIA);

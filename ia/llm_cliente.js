@@ -189,6 +189,39 @@ function circuitoAbierto() {
     return estadoCircuito().abierto;
 }
 
+/** Lee una respuesta SSE (stream:true) OpenAI-compatible y acumula el contenido final. */
+async function leerStreamSSE(res) {
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    let texto = '';
+    let usage = null;
+    const procesar = linea => {
+        const l = linea.trim();
+        if (!l.startsWith('data:')) return;
+        const d = l.slice(5).trim();
+        if (!d || d === '[DONE]') return;
+        try {
+            const j = JSON.parse(d);
+            const delta = j.choices?.[0]?.delta;
+            if (delta?.content) texto += delta.content;
+            if (j.usage) usage = j.usage;
+        } catch (e) {}
+    };
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+            procesar(buf.slice(0, idx));
+            buf = buf.slice(idx + 1);
+        }
+    }
+    if (buf) procesar(buf);
+    return { texto, usage };
+}
+
 /**
  * UNA llamada REAL a Xiaomi MiMo. Devuelve SIEMPRE { ok, texto, motivo, tokens }.
  */
@@ -216,61 +249,98 @@ async function responder(textoUsuario, opciones = {}) {
     if (!cfg.apiKey) return { ok: false, tokens: 0, texto: null, motivo: 'Falta MIMO_API_KEY / mimo_config.json.' };
 
     const body = construirPayload(textoUsuario, contextoExtra, cfg, opciones);
-    const timeoutMs = Number(opciones.timeoutMs) > 0 ? Number(opciones.timeoutMs) : cfg.timeoutMs;
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    const inicio = Date.now();
-    try {
-        const res = await fetch(cfg.endpoint, {
-            method: 'POST',
-            headers: {
-                'Authorization': `Bearer ${cfg.apiKey}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(body),
-            signal: ctrl.signal
-        });
-        const raw = await res.text();
-        clearTimeout(timer);
-        const comun = { proveedor: 'mimo', modelo: body.model, ms: Date.now() - inicio };
-        if (!res.ok) {
-            if (res.status === 429) {
-                const retryHeader = Number(res.headers?.get?.('retry-after'));
-                const retryMs = Number.isFinite(retryHeader) && retryHeader > 0
-                    ? Math.min(180000, Math.max(5000, retryHeader * 1000))
-                    : 60000;
-                const cooldownHastaMs = Date.now() + retryMs;
-                registrarConsumo({ ...comun, evento: 'ERROR_RATE_LIMIT', status: 429, retryAfterMs: retryMs, cooldownHastaMs, ok: false });
-                return {
-                    ok: false, status: 429, retryAfterMs: retryMs, tokens: 0, texto: null,
-                    motivo: `HTTP 429 rate-limit de mimo (cooldown ${Math.round(retryMs / 1000)}s)`
-                };
-            }
-            registrarConsumo({ ...comun, evento: 'ERROR_HTTP', status: res.status, ok: false });
-            return { ok: false, status: res.status, tokens: 0, texto: null, motivo: `HTTP ${res.status} de mimo: ${raw.slice(0, 300)}` };
-        }
-        let data;
-        try { data = JSON.parse(raw); } catch (e) {
-            return { ok: false, tokens: 0, texto: null, motivo: 'Respuesta de MiMo no es JSON válido.' };
-        }
-        const msg = data.choices?.[0]?.message;
-        const content = msg?.content;
-        if (!content || !String(content).trim()) {
-            return { ok: false, tokens: 0, texto: null, motivo: 'MiMo devolvió una respuesta vacía.' };
-        }
-        const usados = data.usage?.completion_tokens ?? data.usage?.total_tokens ?? null;
-        registrarConsumo({ ...comun, evento: 'LLAMADA_REAL_POR_MENSAJE', status: 200, tokens: usados, ok: true });
-        return {
-            ok: true, sinTokens: false, tokens: usados,
-            fuente: 'LLM_MIMO_V26_FLASH',
-            texto: String(content).trim(),
-            motivo: 'Respuesta real de Xiaomi MiMo (razonamiento sobre datos medidos)'
-        };
-    } catch (e) {
-        clearTimeout(timer);
-        registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_RED', modelo: body.model, ms: Date.now() - inicio, error: e.message, ok: false });
-        return { ok: false, tokens: 0, texto: null, motivo: `No se pudo conectar con MiMo: ${e.message}` };
+    // sinTimeout: se espera a MiMo SIEMPRE (sin AbortController). Se usa streaming SSE
+    // para que la conexión siga viva mientras MiMo razona (thinking) y Node no la corte.
+    const sinTimeout = Boolean(opciones.sinTimeout);
+    if (sinTimeout) {
+        body.stream = true;
+        body.stream_options = { include_usage: true };
     }
+    const timeoutMs = Number(opciones.timeoutMs) > 0 ? Number(opciones.timeoutMs) : cfg.timeoutMs;
+    // Fase 5: 429/errores de red se ESPERAN y se reintentan (con thinking, sin abrir circuito en estos flujos).
+    // Solo 401/402 degradan. El circuito 429 sigue disponible como último recurso tras agotar reintentos.
+    const MAX_REINTENTOS = Number.isFinite(Number(opciones.maxReintentos))
+        ? Math.max(0, Math.min(5, Number(opciones.maxReintentos)))
+        : (opciones.sinTimeout ? 5 : 1);
+    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const inicio = Date.now();
+
+    for (let intento = 0; intento <= MAX_REINTENTOS; intento++) {
+        const ctrl = new AbortController();
+        const timer = sinTimeout ? null : setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+            const res = await fetch(cfg.endpoint, {
+                method: 'POST',
+                headers: {
+                    'Authorization': `Bearer ${cfg.apiKey}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(body),
+                signal: ctrl.signal
+            });
+            const raw = (sinTimeout && res.ok) ? null : await res.text();
+            const stream = (sinTimeout && res.ok) ? await leerStreamSSE(res) : null;
+            clearTimeout(timer);
+            const comun = { proveedor: 'mimo', modelo: body.model, ms: Date.now() - inicio };
+            if (!res.ok) {
+                if (res.status === 429 && intento < MAX_REINTENTOS) {
+                    const retryHeader = Number(res.headers?.get?.('retry-after'));
+                    const retryMs = Number.isFinite(retryHeader) && retryHeader > 0
+                        ? Math.min(180000, Math.max(5000, retryHeader * 1000))
+                        : 5000;
+                    registrarConsumo({ ...comun, evento: 'REINTENTO_429', status: 429, retryAfterMs: retryMs, ok: false });
+                    if (!process.env.NODE_TEST_CONTEXT) await sleep(retryMs);
+                    continue;
+                }
+                if (res.status === 429) {
+                    const retryHeader = Number(res.headers?.get?.('retry-after'));
+                    const retryMs = Number.isFinite(retryHeader) && retryHeader > 0
+                        ? Math.min(180000, Math.max(5000, retryHeader * 1000))
+                        : 60000;
+                    const cooldownHastaMs = Date.now() + retryMs;
+                    registrarConsumo({ ...comun, evento: 'ERROR_RATE_LIMIT', status: 429, retryAfterMs: retryMs, cooldownHastaMs, ok: false });
+                    return {
+                        ok: false, status: 429, retryAfterMs: retryMs, tokens: 0, texto: null,
+                        motivo: `HTTP 429 rate-limit de mimo (cooldown ${Math.round(retryMs / 1000)}s)`
+                    };
+                }
+                registrarConsumo({ ...comun, evento: 'ERROR_HTTP', status: res.status, ok: false });
+                return { ok: false, status: res.status, tokens: 0, texto: null, motivo: `HTTP ${res.status} de mimo: ${String(raw || '').slice(0, 300)}` };
+            }
+            let data;
+            if (stream) {
+                data = { choices: [{ message: { content: stream.texto } }], usage: stream.usage };
+            } else {
+                try { data = JSON.parse(raw); } catch (e) {
+                    return { ok: false, tokens: 0, texto: null, motivo: 'Respuesta de MiMo no es JSON válido.' };
+                }
+            }
+            const msg = data.choices?.[0]?.message;
+            const content = msg?.content;
+            if (!content || !String(content).trim()) {
+                return { ok: false, tokens: 0, texto: null, motivo: 'MiMo devolvió una respuesta vacía.' };
+            }
+            const usados = data.usage?.completion_tokens ?? data.usage?.total_tokens ?? null;
+            registrarConsumo({ ...comun, evento: 'LLAMADA_REAL_POR_MENSAJE', status: 200, tokens: usados, ok: true });
+            return {
+                ok: true, sinTokens: false, tokens: usados,
+                fuente: 'LLM_MIMO_V26_FLASH',
+                texto: String(content).trim(),
+                motivo: 'Respuesta real de Xiaomi MiMo (razonamiento sobre datos medidos)'
+            };
+        } catch (e) {
+            clearTimeout(timer);
+            const esRed = /fetch failed|econnreset|econnrefused|enotfound|network|socket hang up/i.test(String(e?.message || ''));
+            if (esRed && intento < Math.min(3, MAX_REINTENTOS)) {
+                registrarConsumo({ proveedor: 'mimo', evento: 'REINTENTO_RED', modelo: body.model, ms: Date.now() - inicio, error: e.message, ok: false });
+                if (!process.env.NODE_TEST_CONTEXT) await sleep([2000, 5000, 10000][intento] || 10000);
+                continue;
+            }
+            registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_RED', modelo: body.model, ms: Date.now() - inicio, error: e.message, ok: false });
+            return { ok: false, tokens: 0, texto: null, motivo: `No se pudo conectar con MiMo: ${e.message}` };
+        }
+    }
+    return { ok: false, tokens: 0, texto: null, motivo: 'MiMo no respondió tras reintentos.' };
 }
 
 async function verificarConexion() {

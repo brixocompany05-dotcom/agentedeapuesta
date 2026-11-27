@@ -916,16 +916,16 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
                 (lecciones ? `\n${lecciones}\n` : '') +
                 `\nResponde SOLO con el JSON solicitado.`;
 
-            const resp = await Promise.race([
-                LLM.responder(prompt, {
-                    forzarTema: true,
-                    soloContextoDado: true,
-                    esfuerzo: 'alto',
-                    maxTokens: 8192,
-                    systemPrompt: systemAuditor
-                }),
-                new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 55000))
-            ]);
+            // Fase 5.4: sin Promise.race de 55 s; se espera a MiMo con thinking (sin timeout).
+            const resp = await LLM.responder(prompt, {
+                forzarTema: true,
+                soloContextoDado: true,
+                esfuerzo: 'alto',
+                maxTokens: 8192,
+                sinThinking: false,
+                sinTimeout: true,
+                systemPrompt: systemAuditor
+            });
 
             if (!resp || !resp.ok || !resp.texto) return textoBaseLocal;
             const parsed = parsearRespuestaCriticaLLM(resp.texto);
@@ -956,16 +956,16 @@ async function redactarConVocabularioInteligente(analisis, textoBaseLocal) {
             `${dossier}\n\n${veredicto}\n` +
             (lecciones ? `\n${lecciones}` : '');
 
-        const resp = await Promise.race([
-            LLM.responder(prompt, {
-                forzarTema: true,
-                soloContextoDado: true,
-                esfuerzo: 'alto',
-                maxTokens: 8192,
-                systemPrompt: systemHumano
-            }),
-            new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 55000))
-        ]);
+        // Fase 5.4: sin Promise.race de 55 s; se espera a MiMo con thinking (sin timeout).
+        const resp = await LLM.responder(prompt, {
+            forzarTema: true,
+            soloContextoDado: true,
+            esfuerzo: 'alto',
+            maxTokens: 8192,
+            sinThinking: false,
+            sinTimeout: true,
+            systemPrompt: systemHumano
+        });
 
         if (!resp || !resp.ok || !resp.texto) return textoBaseLocal;
         const parsedHumano = parsearRespuestaCriticaLLM(resp.texto);
@@ -1067,16 +1067,16 @@ async function responderConversacionHumana(textoUsuario, { vivos = [], analisisA
             (aprendizajeTxt ? `${aprendizajeTxt}\n\n` : '') +
             `Responde de forma humana, directa y útil en Telegram HTML (puedes usar <b>negritas</b> suaves si ayuda a leer).`;
 
-        const resp = await Promise.race([
-            LLM.responder(prompt, {
-                forzarTema: true,
-                soloContextoDado: true,
-                esfuerzo: 'alto',
-                maxTokens: 8192,
-                systemPrompt: systemHumano
-            }),
-            new Promise(resolve => setTimeout(() => resolve({ ok: false, motivo: 'timeout_rapido' }), 55000))
-        ]);
+        // Fase 5.4: sin Promise.race de 55 s; se espera a MiMo con thinking (sin timeout).
+        const resp = await LLM.responder(prompt, {
+            forzarTema: true,
+            soloContextoDado: true,
+            esfuerzo: 'alto',
+            maxTokens: 8192,
+            sinThinking: false,
+            sinTimeout: true,
+            systemPrompt: systemHumano
+        });
 
         if (resp && resp.ok && resp.texto && !/%/.test(resp.texto)) {
             return resp.texto.trim();

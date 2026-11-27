@@ -1,0 +1,17 @@
+{
+  "verificadoEn": "2026-11-27T19:19:27.456Z",
+  "duracionMs": 31947,
+  "totalEnVivo": 14,
+  "oportunidadesFinales": 0,
+  "textoRadar": "<b>RADAR EN VIVO (14 en juego)</b>\nNo hay partidos nuevos con pronóstico claro en este momento.\n\n<b>En juego revisados:</b>\n• <b>FC Groningen 0-0 Willem II</b> (15' · Dutch Eredivisie): IA en tiempo real: El modelo espera el minuto 24 para emitir en vivo; no hay claves candidatas y la lectura de cancha es insuficiente. · lectura: FC Groningen o Empate (1X)\n• <b>Northern Ireland 0-0 Greece</b> (17' · Femenino · Women's International Friendly): IA en tiempo real: Candidatos vacíos y el propio modelo bloquea por minuto temprano. Sin llegadas reales no hay jugada que validar en cancha. · lectura: Más de 1.5 Goles\n• <b>Grazer AK 0-2 SC Rheindorf Altach</b> (HT · Austrian Bundesliga): IA en tiempo real: Sin claves candidatas disponibles; el veredicto del modelo bloquea ganadores sobre quien ya va ganando y no existe jugada emitida.\n• <b>NAC Breda 0-0 FC Den Bosch</b> (17' · Dutch Keuken Kampioen Divisie): IA en tiempo real: Sin candidatos disponibles y el modelo espera el minuto 24. Todas las cuotas live del modelo muestran EV negativo salvo under35, que no es jugada de gol. · lectura: NAC Breda o Empate (1X)\n\n🤖 <b>MiMo analizó 10 de 10 partidos</b> · vetó 10 · cambió 0 · rescató 0.\n\n<i>Cuando otro partido cumpla el criterio aparecerá aquí o en la próxima tanda.</i>",
+  "cobertura": {
+    "mencionaMiMo": true,
+    "muestraLectura": false,
+    "muestraPorQue": false,
+    "muestraRiesgo": false,
+    "avisoSinIA": false,
+    "sinPorcentajes": true,
+    "sinArrobas": true
+  },
+  "muestra": []
+}
