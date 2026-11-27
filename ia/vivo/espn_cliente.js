@@ -1556,7 +1556,7 @@ function esCategoriaJuvenilOReserva(ligaId, ligaNombre, local = '', visita = '')
     const loc = typeof local === 'object' ? (local?.nombre || '') : String(local || '');
     const vis = typeof visita === 'object' ? (visita?.nombre || '') : String(visita || '');
     const texto = `${ligaId || ''} ${ligaNombre || ''} ${loc} ${vis}`.toLowerCase();
-    return /(?:^|[\s._\-\/(])(u1[5-9]|u2[0-3]|sub[-\s]?1[5-9]|sub[-\s]?2[0-3]|under[-\s]?1[5-9]|under[-\s]?2[0-3]|youth|juvenil(?:es)?|reserve[sd]?|reservas|premier league 2|pl2)(?=$|[\s._\-\/)])/.test(texto);
+    return /(?:^|[\s._\-\/(])(u1[5-9]|u2[0-3]|sub[-\s]?1[5-9]|sub[-\s]?2[0-3]|under[-\s]?1[5-9]|under[-\s]?2[0-3]|youth|juvenil(?:es)?|reserve[sd]?|reservas|premier league 2|pl2|jong)(?=$|[\s._\-\/)])/.test(texto);
 }
 
 

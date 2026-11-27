@@ -429,12 +429,17 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
         }, p.over15, cOver15, 0.02);
     }
 
-    // 4B. Totales Asiáticos de 5Dollar (2.0, 2.25, 2.75, 1.75, 3.0) cuando ofrecen mejor cuota/protección
-    if (c?.totalesPorLinea && typeof c.totalesPorLinea === 'object') {
-        for (const [linStr, par] of Object.entries(c.totalesPorLinea)) {
+    // 4B. Totales alternativos / Asiáticos de 5Dollar o DraftKings (1.75 .. 3.5) cuando ofrecen cuota real >= 1.45 y +EV
+    const mapaTotPre = { ...(c?.totalesPorLinea || {}) };
+    if (Number.isFinite(c?.lineaTotales) && (c?.Over > 1.01 || c?.Under > 1.01)) {
+        const kLinPre = String(Number(c.lineaTotales));
+        if (!mapaTotPre[kLinPre]) mapaTotPre[kLinPre] = { Over: c.Over || null, Under: c.Under || null };
+    }
+    if (Object.keys(mapaTotPre).length) {
+        for (const [linStr, par] of Object.entries(mapaTotPre)) {
             const lin = Number(linStr);
             if (!Number.isFinite(lin) || Math.abs(lin - 2.5) < 0.05 || Math.abs(lin - 1.5) < 0.05) continue;
-            if (lin < 1.75 || lin > 3.25) continue;
+            if (lin < 1.75 || lin > 3.55) continue;
             if (par?.Over >= 1.45) {
                 const evOver = evaluarTotalAsiatico(estado, 'OVER', lin, par.Over);
                 if (evOver && evOver.probEfectiva >= 0.52 && evOver.ev >= 0.02) {
@@ -443,24 +448,24 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
                     if (evAdj >= 0.02) {
                         addCand({
                             clave: `OVER_${lin}`, tipo: 'TOTALES',
-                            mercado: `Más de ${lin} Goles (Asiático)`,
-                            jugadaLimpia: `Más de ${lin} Goles (Asiático)`,
-                            explicacion: `Línea asiática de goles (> ${lin}): si queda justo en línea entera te devuelven o se divide.`
+                            mercado: `Más de ${lin} Goles${Number.isInteger(lin * 2) ? '' : ' (Asiático)'}`,
+                            jugadaLimpia: `Más de ${lin} Goles${Number.isInteger(lin * 2) ? '' : ' (Asiático)'}`,
+                            explicacion: `Línea real de goles (> ${lin}) con valor esperado positivo frente a la cuota.`
                         }, pShrunk, par.Over, 0.04, { yaCalibrado: true, evOverride: evAdj });
                     }
                 }
             }
             if (par?.Under >= 1.45) {
                 const evUnder = evaluarTotalAsiatico(estado, 'UNDER', lin, par.Under);
-                if (evUnder && evUnder.probEfectiva >= 0.53 && evUnder.ev >= 0.02) {
+                if (evUnder && evUnder.probEfectiva >= 0.54 && evUnder.ev >= 0.02) {
                     const pShrunk = calibrarProbPreviaHonesta('UNDER_2.5', evUnder.probEfectiva);
                     const evAdj = +(evUnder.ev + (pShrunk - evUnder.probEfectiva) * par.Under).toFixed(4);
                     if (evAdj >= 0.02) {
                         addCand({
                             clave: `UNDER_${lin}`, tipo: 'TOTALES',
-                            mercado: `Menos de ${lin} Goles (Asiático)`,
-                            jugadaLimpia: `Menos de ${lin} Goles (Asiático)`,
-                            explicacion: `Línea asiática Under (< ${lin}): protege con reembolso total o parcial en línea exacta.`
+                            mercado: `Menos de ${lin} Goles${Number.isInteger(lin * 2) ? '' : ' (Asiático)'}`,
+                            jugadaLimpia: `Menos de ${lin} Goles${Number.isInteger(lin * 2) ? '' : ' (Asiático)'}`,
+                            explicacion: `Línea real Under (< ${lin}) con valor esperado positivo frente a la cuota.`
                         }, pShrunk, par.Under, 0.035, { yaCalibrado: true, evOverride: evAdj });
                     }
                 }
@@ -565,9 +570,14 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
     const esBttsO1T = (cand) => cand.tipo === 'BTTS' || cand.tipo === 'PRIMER_TIEMPO';
     const alternativa = modoTicket
         ? (candidatos
-            // Plan B JAMÁS repite la jugada ni el mismo tipo de mercado que Plan A
+            // Plan B JAMÁS repite la jugada ni el mismo tipo de mercado que Plan A; prioriza mercados con cuota real verificada >= 1.45
             .filter(x => x.clave !== principal.clave && x.tipo !== principal.tipo && !String(x.clave || '').startsWith('HT_') && Number(x.prob) >= 0.48)
-            .sort((a, b) => b.score - a.score)[0] || null)
+            .sort((a, b) => {
+                const cA = Number(a.cuotaMercado) >= 1.45 ? 1 : 0;
+                const cB = Number(b.cuotaMercado) >= 1.45 ? 1 : 0;
+                if (cA !== cB) return cB - cA;
+                return b.score - a.score;
+            })[0] || null)
         : (candidatos.find(x => x.clave !== principal.clave && x.tipo !== principal.tipo && esBttsO1T(x))
             || candidatos.find(x => x.clave !== principal.clave && x.tipo !== principal.tipo)
             || null);
@@ -1140,8 +1150,12 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
     const baseOrden = analizadosPool
         .filter(a => a.seleccion?.operar && a.seleccion?.jugada && Number(a.seleccion.jugada.prob) >= 0.46 && !/^HT_/i.test(String(a.seleccion.jugada.clave || '')))
         .sort((a, b) => {
-            const evA = Number.isFinite(Number(a.seleccion?.jugada?.ev)) ? Number(a.seleccion.jugada.ev) : ((a.seleccion?.scoreInterno || 0) - 0.60);
-            const evB = Number.isFinite(Number(b.seleccion?.jugada?.ev)) ? Number(b.seleccion.jugada.ev) : ((b.seleccion?.scoreInterno || 0) - 0.60);
+            // Priorizar SIEMPRE partidos cuya jugada elegida ya tiene cuota real verificada +EV (evita desplazar picks reales con cuota: null)
+            const realA = (Number(a.seleccion?.jugada?.cuotaMercado) >= 1.45 && Number.isFinite(Number(a.seleccion?.jugada?.ev))) ? 1 : 0;
+            const realB = (Number(b.seleccion?.jugada?.cuotaMercado) >= 1.45 && Number.isFinite(Number(b.seleccion?.jugada?.ev))) ? 1 : 0;
+            if (realA !== realB) return realB - realA;
+            const evA = Number.isFinite(Number(a.seleccion?.jugada?.ev)) ? Number(a.seleccion.jugada.ev) : ((a.seleccion?.scoreInterno || 0) - 0.70);
+            const evB = Number.isFinite(Number(b.seleccion?.jugada?.ev)) ? Number(b.seleccion.jugada.ev) : ((b.seleccion?.scoreInterno || 0) - 0.70);
             if (Math.abs(evB - evA) > 0.015) return evB - evA;
             const tA = prioridadLigaPrevia(a.info?.ligaId, a.info?.ligaNombre);
             const tB = prioridadLigaPrevia(b.info?.ligaId, b.info?.ligaNombre);
@@ -1149,10 +1163,20 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
             return (b.seleccion?.scoreInterno || 0) - (a.seleccion?.scoreInterno || 0);
         });
 
-    const maxFin = Math.max(8, Number(maxAnalizar) || 8);
-    const finalistasBase = baseOrden.slice(0, maxFin);
+    const maxFin = Math.max(12, Number(maxAnalizar) || 12);
+    const finalistasBase = [];
+    const idsFin = new Set();
+    // 1) Incluir primero todos los candidatos que YA tienen cuota real verificada >= 1.45 y +EV
+    for (const a of baseOrden) {
+        if (finalistasBase.length >= maxFin) break;
+        const tieneCuotaReal = Number(a.seleccion?.jugada?.cuotaMercado) >= 1.45 && Number.isFinite(Number(a.seleccion?.jugada?.ev));
+        if (!tieneCuotaReal) continue;
+        const pid = String(a.info?.partidoId || '');
+        if (pid) idsFin.add(pid);
+        finalistasBase.push(a);
+    }
+    // 2) Complementar hasta maxFin con partidos prioritarios que tengan cobertura real en 5Dollar (para traer líneas multi-mercado)
     if (!process.env.NODE_TEST_CONTEXT && finalistasBase.length < maxFin) {
-        const idsFin = new Set(finalistasBase.map(a => String(a.info?.partidoId || '')));
         for (const a of analizadosPool) {
             if (finalistasBase.length >= maxFin) break;
             const pid = String(a.info?.partidoId || '');
@@ -1163,6 +1187,16 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
                 idsFin.add(pid);
                 finalistasBase.push(a);
             }
+        }
+    }
+    // 3) Solo si aún quedan cupos libres (< maxFin), completar con baseOrden restante (útil en tests offline sin 5Dollar)
+    if (finalistasBase.length < maxFin) {
+        for (const a of baseOrden) {
+            if (finalistasBase.length >= maxFin) break;
+            const pid = String(a.info?.partidoId || '');
+            if (pid && idsFin.has(pid)) continue;
+            if (pid) idsFin.add(pid);
+            finalistasBase.push(a);
         }
     }
 
@@ -1203,8 +1237,8 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
     }
     const tickets = construirTicketsPrevia(oportunidades);
 
-    const PREV_AP = !process.env.NODE_TEST_CONTEXT ? require('../previa_aprendizaje') : null;
-    const BDQ = !process.env.NODE_TEST_CONTEXT ? require('../../base_datos_quant') : null;
+    const PREV_AP = (!process.env.NODE_TEST_CONTEXT && opts.registrarOficial !== false) ? require('../previa_aprendizaje') : null;
+    const BDQ = (!process.env.NODE_TEST_CONTEXT && opts.registrarOficial !== false) ? require('../../base_datos_quant') : null;
     if (PREV_AP || BDQ) {
         for (const tk of tickets) {
             try { BDQ?.registrarTicketArmado?.(tk, { origen: 'HOY' }); } catch (_) {}
