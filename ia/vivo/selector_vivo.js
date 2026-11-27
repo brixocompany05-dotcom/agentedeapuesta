@@ -9,6 +9,7 @@
 
 const U = require('../util');
 const ODDS = require('../odds_feed');
+const BANCA = require('./banca_kelly');
 const PLANTILLA_XG = require('./plantilla_xg');
 const {
     parsearMinuto,
@@ -25,6 +26,7 @@ const {
     calcularEstadoEnVivo,
     resolverCuotaDetalleParaMercado,
     resolverCuotaRealParaMercado,
+    evaluarTotalAsiatico,
     obtenerProbTesis,
     evaluarRiesgoYSugerencia
 } = require('./modelo_estado');
@@ -264,8 +266,8 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         (estado.corV >= estado.corL + 2 || (estado.xgVivoV || 0) >= (estado.xgVivoL || 0) + 0.55) &&
         Boolean(cLive?.A >= 1.35 || info.cuotas?.A >= 1.35);
 
-    const umbralGanadorL = (dominaFuerte00L ? 0.55 : ((gL <= gV || min < 55) ? 0.74 : 0.76)) + deltaCalidad;
-    const umbralGanadorV = (dominaFuerte00V ? 0.55 : ((gV <= gL || min < 55) ? 0.74 : 0.76)) + deltaCalidad;
+    const umbralGanadorL = (dominaFuerte00L ? 0.50 : 0.52) + deltaCalidad;
+    const umbralGanadorV = (dominaFuerte00V ? 0.50 : 0.52) + deltaCalidad;
     const acorraladoDefendiendoL = min >= 45 && estado.clrL >= 16 && (
         (gL - gV === 1 && (estado.shotsL <= estado.shotsV + 2 || estado.clrL >= estado.clrV * 2)) ||
         (gL === gV && estado.clrL >= 20 && estado.clrL >= estado.clrV * 1.8 && estado.posV >= 51)
@@ -338,7 +340,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         (gV > gL && ((estado.sotL === 0 && (estado.shotsL <= 2 || estado.clrL >= 10)) || (min >= 45 && estado.sotL <= 1 && estado.shotsL <= 3 && estado.corL <= 1)))
     );
     const despejesAltos = ((estado.clrL || 0) + (estado.clrV || 0)) >= 18 && min >= 35;
-    const umbralGol = 0.72 + deltaCalidad;
+    const umbralGol = 0.58 + deltaCalidad;
     const sinMuroBloqueante = !(estado.muroDefensivoContraL || estado.muroDefensivoContraV) || sotTotal >= 5;
     const ventajaComodaSinRespuesta = lineaInmediata >= 2.5 && diferenciaGoles >= 2 &&
         Math.min(estado.sotL, estado.sotV) < 2 && sotTotal < 7;
@@ -378,17 +380,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         const dominadorClaroV = min >= 25 && gV <= gL && !vetadoV && !estado.muroDefensivoContraV && estado.sotV >= estado.sotL + 4 && estado.xgVivoV >= estado.xgVivoL * 2.0 && p.proxGolV >= 0.62;
 
         if (lineaInmediata === 0.5 && min < 50) {
-            if (Number.isFinite(p.over15) && p.over15 >= 0.72) {
-                candidatos.push({
-                    clave: 'OVER_1.5',
-                    tipo: 'TOTALES',
-                    mercado: 'Más de 1.5 Goles',
-                    jugadaLimpia: 'Más de 1.5 Goles',
-                    score: +p.over15.toFixed(4),
-                    explicacion: 'Aciertas si en el partido se anotan 2 o más goles en total (total > 1.5).'
-                });
-            }
-            if (Number.isFinite(p.over25) && p.over25 >= 0.72) {
+            if (Number.isFinite(p.over25) && p.over25 >= 0.52) {
                 candidatos.push({
                     clave: 'OVER_2.5',
                     tipo: 'TOTALES',
@@ -398,7 +390,17 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                     explicacion: 'Aciertas si en el partido se anotan 3 o más goles en total (total > 2.5).'
                 });
             }
-            if (min <= 38 && estado.ht?.pGolAntesDescanso >= 0.70) {
+            if (Number.isFinite(p.over15) && p.over15 >= 0.60 && (min >= 28 || (cLive?.Over >= 1.45 && Number(cLive?.lineaTotales) === 1.5))) {
+                candidatos.push({
+                    clave: 'OVER_1.5',
+                    tipo: 'TOTALES',
+                    mercado: 'Más de 1.5 Goles',
+                    jugadaLimpia: 'Más de 1.5 Goles',
+                    score: +p.over15.toFixed(4),
+                    explicacion: 'Aciertas si en el partido se anotan 2 o más goles en total (total > 1.5).'
+                });
+            }
+            if (min <= 38 && estado.ht?.pGolAntesDescanso >= 0.56) {
                 candidatos.push({
                     clave: 'HT_OVER_0.5',
                     tipo: 'PRIMER_TIEMPO',
@@ -417,6 +419,21 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 score: +p.alMenosUnGolMas.toFixed(4),
                 explicacion: `Aciertas si cae al menos un gol más en lo que queda de partido (total > ${lineaInmediata}).`
             });
+        }
+        // Si la casa live cotiza una línea asiática (.0, .25, .75) >= 1.45, evaluar esa línea exactamente
+        const linLiveAsiatica = Number(cLive?.lineaTotales);
+        if (Number.isFinite(linLiveAsiatica) && Math.abs((linLiveAsiatica * 2) - Math.round(linLiveAsiatica * 2)) > 0.05 && Number(cLive?.Over) >= 1.45 && min <= 75) {
+            const evAs = evaluarTotalAsiatico(estado, 'OVER', linLiveAsiatica, cLive.Over);
+            if (evAs && evAs.probEfectiva >= 0.54 && evAs.ev >= 0) {
+                candidatos.push({
+                    clave: `OVER_${linLiveAsiatica}`,
+                    tipo: 'TOTALES',
+                    mercado: `Más de ${linLiveAsiatica} Goles (Asiático)`,
+                    jugadaLimpia: `Más de ${linLiveAsiatica} Goles (Asiático)`,
+                    score: +evAs.probEfectiva.toFixed(4),
+                    explicacion: `Línea asiática en vivo (> ${linLiveAsiatica}) con protección parcial en caso de quedar exacto.`
+                });
+            }
         }
         if (dominadorClaroL && min <= 82) {
             candidatos.push({
@@ -473,14 +490,16 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     const freezeL = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotL === 0 && delta.deltaSotV >= 2 && (estado.sotV >= estado.sotL);
     const freezeV = delta?.disponible && delta.deltaMin >= 8 && delta.deltaSotV === 0 && delta.deltaSotL >= 2 && (estado.sotL >= estado.sotV);
 
-    const umbralDoble = 0.83 + deltaCalidad;
-    const umbralDnb = 0.73 + deltaCalidad;
-    const minDnbParaDoble = (min >= 55 && gL === gV) ? 0.56 : 0.50;
+    const umbralDoble = 0.66 + deltaCalidad;
+    const umbralDnb = 0.56 + deltaCalidad;
+    const minDnbParaDoble = (min >= 55 && gL === gV) ? 0.54 : 0.48;
     const dominioTardioSuficienteL = min < 50 || gL !== gV || (estado.shotsL >= estado.shotsV && estado.sotL >= estado.sotV + 2);
     const dominioTardioSuficienteV = min < 50 || gL !== gV || (estado.shotsV >= estado.shotsL && estado.sotV >= estado.sotL + 2);
 
-    // Evitar doble oportunidad / DNB triviales sobre favoritos y cortar min > 74 donde un gol tardío rompe 1X/X2
-    if (min <= 74 && !falsoDominioL && !vetadoL && !freezeL && !acorraladoDefendiendoL && !estado.muroDefensivoContraL && gL <= gV && min >= 25 && dominaL && dominioTardioSuficienteL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.dnbL >= minDnbParaDoble && p.L < 0.56 && (min >= 45 || p.L < 0.50) && diferenciaGoles <= 1) {
+    // Evitar doble oportunidad trivial de cuota baja (< 1.45 implícita o real) cuando el equipo ya es muy favorito
+    const permite1XSinBasura = (liveMkt?.m1X ? liveMkt.m1X >= 1.45 : p['1X'] <= 0.74);
+    const permiteX2SinBasura = (liveMkt?.mX2 ? liveMkt.mX2 >= 1.45 : p.X2 <= 0.74);
+    if (min <= 74 && permite1XSinBasura && !falsoDominioL && !vetadoL && !freezeL && !acorraladoDefendiendoL && !estado.muroDefensivoContraL && gL <= gV && min >= 25 && dominaL && dominioTardioSuficienteL && estado.sotL >= 3 && p['1X'] >= umbralDoble && p.dnbL >= minDnbParaDoble && p.L < 0.52 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: '1X',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -490,7 +509,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             explicacion: `Ganas si ${local} gana o si el partido termina empatado.`
         });
     }
-    if (min <= 74 && !falsoDominioV && !vetadoV && !freezeV && !acorraladoDefendiendoV && !estado.muroDefensivoContraV && gV <= gL && min >= 25 && dominaV && dominioTardioSuficienteV && estado.sotV >= 3 && p.X2 >= umbralDoble && p.dnbV >= minDnbParaDoble && p.V < 0.56 && (min >= 45 || p.V < 0.50) && diferenciaGoles <= 1) {
+    if (min <= 74 && permiteX2SinBasura && !falsoDominioV && !vetadoV && !freezeV && !acorraladoDefendiendoV && !estado.muroDefensivoContraV && gV <= gL && min >= 25 && dominaV && dominioTardioSuficienteV && estado.sotV >= 3 && p.X2 >= umbralDoble && p.dnbV >= minDnbParaDoble && p.V < 0.52 && diferenciaGoles <= 1) {
         candidatos.push({
             clave: 'X2',
             tipo: 'DOBLE_OPORTUNIDAD',
@@ -523,15 +542,15 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
 
     // 5B. AMBOS EQUIPOS ANOTAN (BTTS_SI): partido abierto con llegada real de ambos y al menos un cero
     if (!falsoPeligroReal && !segundoTiempoMuerto && (gL === 0 || gV === 0) && min >= 18 && min <= 75 &&
-        estado.sotL >= 2 && estado.sotV >= 2 && estado.shotsL >= 4 && estado.shotsV >= 4 &&
+        estado.sotL >= 2 && estado.sotV >= 2 && estado.shotsL >= 3 && estado.shotsV >= 3 &&
         !vetadoL && !vetadoV && !(estado.muroDefensivoContraL || estado.muroDefensivoContraV) &&
-        !sequiaReciente && Number.isFinite(p.btts) && p.btts >= 0.64) {
+        !sequiaReciente && Number.isFinite(p.btts) && p.btts >= 0.55) {
         candidatos.push({
             clave: 'BTTS_SI',
             tipo: 'BTTS',
             mercado: 'Ambos Equipos Anotan (Sí)',
             jugadaLimpia: 'Ambos Equipos Anotan (Sí)',
-            score: +(p.btts - 0.02).toFixed(4),
+            score: +(p.btts).toFixed(4),
             explicacion: 'Aciertas si tanto el local como el visitante terminan el partido con al menos 1 gol.'
         });
     }
@@ -539,45 +558,45 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
     // 6. MERCADOS DE 1.ER TIEMPO (1T): otro gol antes del descanso, empate 1T o ganador 1T
     if (estado.ht && min >= 14 && min <= 41) {
         const h = estado.ht;
-        if (!ambosMuros && sinMuroBloqueante && presionAlta && min <= 38 && h.pGolAntesDescanso >= 0.62) {
+        if (!ambosMuros && sinMuroBloqueante && presionAlta && min <= 38 && h.pGolAntesDescanso >= 0.56) {
             candidatos.push({
                 clave: `HT_OVER_${lineaInmediata}`,
                 tipo: 'PRIMER_TIEMPO',
                 mercado: `Más de ${lineaInmediata} Goles (1er Tiempo)`,
                 jugadaLimpia: `Más de ${lineaInmediata} Goles en 1er Tiempo (otro gol antes del descanso)`,
-                score: +(h.pGolAntesDescanso - 0.05).toFixed(4),
+                score: +(h.pGolAntesDescanso - 0.02).toFixed(4),
                 explicacion: `Aciertas si cae al menos un gol más antes del pitazo del descanso (1T > ${lineaInmediata}).`
             });
         }
         const tirosRealesConfirmadosHT = (estado.shotsL + estado.shotsV) >= 2 && (estado.clrL + estado.clrV + estado.sotL + estado.sotV) >= 2;
         const minMinimoHTCerrado = (estado.lambdaVivoL + estado.lambdaVivoV) <= 1.60 ? 32 : 36;
-        if (gL === gV && tirosRealesConfirmadosHT && min >= minMinimoHTCerrado && min <= 40 && (estado.lambdaVivoL + estado.lambdaVivoV) <= 1.65 && estado.sotL === estado.sotV && (estado.corL + estado.corV) <= 2 && h.pE >= 0.66 && sotTotal <= 3 && (estado.shotsL + estado.shotsV) <= 6) {
+        if (gL === gV && tirosRealesConfirmadosHT && min >= minMinimoHTCerrado && min <= 40 && (estado.lambdaVivoL + estado.lambdaVivoV) <= 1.65 && estado.sotL === estado.sotV && (estado.corL + estado.corV) <= 2 && h.pE >= 0.56 && sotTotal <= 3 && (estado.shotsL + estado.shotsV) <= 6) {
             candidatos.push({
                 clave: 'HT_E',
                 tipo: 'PRIMER_TIEMPO',
                 mercado: 'Empate en el 1er Tiempo (1T)',
                 jugadaLimpia: 'Empate 1er Tiempo (1T)',
-                score: +(h.pE - 0.06).toFixed(4),
+                score: +(h.pE - 0.03).toFixed(4),
                 explicacion: 'Aciertas si el primer tiempo termina empatado al descanso.'
             });
         } else if (gL === gV && min <= 38) {
-            if (!vetadoL && !estado.muroDefensivoContraL && dominaL && h.pL >= 0.66) {
+            if (!vetadoL && !estado.muroDefensivoContraL && dominaL && h.pL >= 0.50) {
                 candidatos.push({
                     clave: 'HT_L',
                     tipo: 'PRIMER_TIEMPO',
                     mercado: `${local} — Ganador 1er Tiempo (1T)`,
                     jugadaLimpia: `Gana ${local} el 1er Tiempo (1T)`,
-                    score: +(h.pL - 0.06).toFixed(4),
+                    score: +(h.pL - 0.02).toFixed(4),
                     explicacion: `Aciertas si ${local} se va ganando al descanso.`
                 });
             }
-            if (!vetadoV && !estado.muroDefensivoContraV && dominaV && h.pV >= 0.66) {
+            if (!vetadoV && !estado.muroDefensivoContraV && dominaV && h.pV >= 0.50) {
                 candidatos.push({
                     clave: 'HT_V',
                     tipo: 'PRIMER_TIEMPO',
                     mercado: `${visita} — Ganador 1er Tiempo (1T)`,
                     jugadaLimpia: `Gana ${visita} el 1er Tiempo (1T)`,
-                    score: +(h.pV - 0.06).toFixed(4),
+                    score: +(h.pV - 0.02).toFixed(4),
                     explicacion: `Aciertas si ${visita} se va ganando al descanso.`
                 });
             }
@@ -654,25 +673,32 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
         let ajusteValorLive = 0;
         if (cand.cuotaEsLive && Number.isFinite(cand.cuotaMercado) && cand.cuotaMercado > 1.01) {
-            if (cand.cuotaMercado < 1.15) {
-                bloqueos.push(`Cuota live extrema demasiado baja (${cand.cuotaMercado.toFixed(2)} < 1.15) en ${cand.clave}: jugada vetada para evitar cuotas basura.`);
+            if (cand.cuotaMercado < 1.45) {
+                bloqueos.push(`Cuota live baja (${cand.cuotaMercado.toFixed(2)} < 1.45) en ${cand.clave}: descartada para priorizar cuotas rentables.`);
                 continue;
             }
-            cand.ev = +(probBruta * cand.cuotaMercado - 1).toFixed(4);
-            if (cand.cuotaMercado < 1.33) {
-                cand.cuotaBasura = true;
-                ajusteValorLive = -0.22;
-            } else {
-                ajusteValorLive = U.clamp(0.22 * cand.ev, -0.04, 0.09);
+            const mTotAs = String(cand.clave || '').match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
+            let evCalc = null;
+            if (mTotAs && Math.abs((Number(mTotAs[2]) * 2) - Math.round(Number(mTotAs[2]) * 2)) > 0.05) {
+                evCalc = evaluarTotalAsiatico(estado, mTotAs[1], Number(mTotAs[2]), cand.cuotaMercado)?.ev;
             }
+            cand.ev = Number.isFinite(evCalc) ? evCalc : +(probBruta * cand.cuotaMercado - 1).toFixed(4);
+            if (cand.ev < 0) {
+                bloqueos.push(`Sin valor esperado positivo (${cand.clave} @ ${cand.cuotaMercado.toFixed(2)}, EV ${(cand.ev * 100).toFixed(1)} pct < 0 pct): descartada.`);
+                continue;
+            }
+            ajusteValorLive = 0.14 + U.clamp(0.55 * cand.ev, 0, 0.22);
+            if (cand.cuotaMercado >= 1.55 && cand.cuotaMercado <= 2.60) ajusteValorLive += 0.04;
+        } else if (probBruta > 0.73) {
+            // Sin cuota live explícita, penaliza mercados muy probables cuya cuota implícita ronda < 1.37
+            ajusteValorLive = -0.18;
         }
-        cand.score = +(probBruta + U.clamp(0.16 * lift, -0.03, 0.04) + (ag?.bonoScore || 0) + ajusteValorLive).toFixed(4);
+        cand.score = +(probBruta + U.clamp(0.18 * lift, -0.03, 0.05) + (ag?.bonoScore || 0) + ajusteValorLive).toFixed(4);
         candidatosFiltrados.push(cand);
     }
 
-    const sinCuotaBasura = candidatosFiltrados.filter(c => !c.cuotaBasura);
     candidatos.length = 0;
-    candidatos.push(...(sinCuotaBasura.length ? sinCuotaBasura : candidatosFiltrados));
+    candidatos.push(...candidatosFiltrados);
     candidatos.sort((a, b) => b.score - a.score);
 
     if (!candidatos.length) {
@@ -1073,10 +1099,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                 const estOf = estadoJugadaBloqueadaEnVivo(claveOf, oficial.mercado, info, estado);
                 const yaFueMostradaAlUsuario = Boolean(metaOf.mostradoAlUsuario);
 
-                // Si la jugada vieja la fijó SOLO el centinela en segundo plano (el usuario nunca la vio)
-                // y en el minuto actual el partido ya se enfrió (`seleccion.operar === false`), JAMÁS forzar
-                // `operar = true` ni servir esa jugada caducada en `/radar`.
-                if (estOf === 'ACTIVA' && (yaFueMostradaAlUsuario || origen === 'CENTINELA' || seleccion.operar)) {
+                if (estOf === 'ACTIVA' && (yaFueMostradaAlUsuario || seleccion.operar)) {
                     seleccion.operar = true;
                     seleccion.decision = 'JUGADA OFICIAL EN CURSO';
                     seleccion.jugada = {
@@ -1439,9 +1462,18 @@ async function escanearRadarEnVivo(maxCandidatos = 40, opts = {}) {
         const incRadar = resumirIncidenciasVivas(info);
         const incLinea = incRadar ? `\n⚠️ ${incRadar}` : '';
         const tabla = info.telemetriaDisponible ? `\n${construirTablaCanchaVivo(estado)}` : '';
+        const cfgBanca = BANCA.obtenerBancaUsuario();
+        const stakeRadar = (jR.cuotaEsLive && jR.cuotaMercado >= 1.45 && Number(jR.ev) >= 0)
+            ? BANCA.calcularKellyStake(jR.probBruta ?? jR.probModelo ?? seleccion.scoreInterno, jR.cuotaMercado, {
+                evMin: 0, evOverride: Number(jR.ev), banca: cfgBanca.monto, moneda: cfgBanca.moneda, maxPct: cfgBanca.maxPctSimple
+            })
+            : null;
+        const stakeLinea = stakeRadar?.apto
+            ? `\n${BANCA.formatearStakeTexto({ ...stakeRadar, cuotaTotal: jR.cuotaMercado })}`
+            : '';
         msg += `<b>${idx + 1}. ${nivel.etiqueta}</b>\n` +
             `<b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> · ${info.estado || info.minuto + "'"} · ${ligaVis}\n` +
-            `🎯 <b>Jugada:</b> ${jR.jugadaLimpia} · Riesgo ${riesgoR}${tabla}${incLinea}\n\n`;
+            `🎯 <b>Jugada:</b> ${jR.jugadaLimpia} · Riesgo ${riesgoR}${stakeLinea}${tabla}${incLinea}\n\n`;
     });
 
     return {

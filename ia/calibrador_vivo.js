@@ -516,23 +516,23 @@ function obtenerAutoGatingMercadoMinuto(dbOverride = null, opts = {}) {
         }
     } catch (_) {}
 
-    // Contracción Beta-Binomial (Empirical Bayes: prior m=6 alrededor de p0=0.72)
+    // Contracción Beta-Binomial neutra para cuotas de valor (prior m=6 alrededor de p0=0.58)
     const mPrior = 6;
-    const p0 = 0.72;
+    const p0 = 0.58;
     const celdas = {};
     for (const [k, st] of Object.entries(celdasRaw)) {
         const pBayes = (st.g + mPrior * p0) / (st.n + mPrior);
         const tasaEmp = st.g / Math.max(st.n, 1);
         let deltaUmbral = 0;
-        if (st.n >= 4 && pBayes < 0.66) {
-            deltaUmbral = +clamp((0.68 - pBayes) * 0.35, 0.01, 0.06).toFixed(4);
-        } else if (st.n >= 6 && pBayes >= 0.76) {
-            deltaUmbral = -clamp((pBayes - 0.74) * 0.15, 0, 0.025).toFixed(4);
+        if (st.n >= 5 && pBayes < 0.50) {
+            deltaUmbral = +clamp((0.52 - pBayes) * 0.30, 0.01, 0.05).toFixed(4);
+        } else if (st.n >= 6 && pBayes >= 0.64) {
+            deltaUmbral = -clamp((pBayes - 0.62) * 0.15, 0, 0.025).toFixed(4);
         }
         const bonoScore = st.n >= 4
-            ? +clamp((pBayes - p0) * 0.18, -0.045, 0.035).toFixed(4)
+            ? +clamp((pBayes - p0) * 0.16, -0.04, 0.035).toFixed(4)
             : 0;
-        const vetado = Boolean(st.n >= 8 && tasaEmp < 0.45 && pBayes < 0.55);
+        const vetado = Boolean(st.n >= 10 && tasaEmp < 0.35 && pBayes < 0.45);
         celdas[k] = {
             n: st.n,
             g: st.g,

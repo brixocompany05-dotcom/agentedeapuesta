@@ -163,14 +163,33 @@ function evaluarJugadaReal({ clave, mercado, local, visita, gL, gV, gL_HT = null
         return gv >= 1 ? 'GANADA' : 'PERDIDA';
     }
 
-    // 2. Over / Under líneas dinámicas (incluye HT_OVER / HT_UNDER)
+    // 1C. Hándicap Asiático (entero, medio o cuarto: AH_L_-0.25, AH_V_+0.5, AH_L_-1.0, etc.)
+    const mAh = c.match(/^AH_(L|V)_([+-]?\d+(?:\.\d+)?)$/);
+    if (mAh) {
+        const lado = mAh[1];
+        const h = Number(mAh[2]);
+        const diff = lado === 'L' ? (gl - gv + h) : (gv - gl + h);
+        if (Math.abs(diff) <= 0.01) return 'PUSH';
+        if (Math.abs(diff - 0.25) <= 0.01) return 'MEDIA_GANADA';
+        if (Math.abs(diff + 0.25) <= 0.01) return 'MEDIA_PERDIDA';
+        return diff > 0 ? 'GANADA' : 'PERDIDA';
+    }
+
+    // 2. Over / Under líneas dinámicas (incluye líneas asiáticas .0, .25, .75 y HT_OVER / HT_UNDER)
+    const resolverTotalLinea = (esOver, totalGoles, linea) => {
+        const diff = esOver ? (totalGoles - linea) : (linea - totalGoles);
+        if (Math.abs(diff) <= 0.01) return 'PUSH';
+        if (Math.abs(diff - 0.25) <= 0.01) return 'MEDIA_GANADA';
+        if (Math.abs(diff + 0.25) <= 0.01) return 'MEDIA_PERDIDA';
+        return diff > 0 ? 'GANADA' : 'PERDIDA';
+    };
     const matchMas = c.match(/^(?:HT_)?OVER_([\d.]+)$/) || m.match(/(?:más de|mas de|over)\s+(\d+(?:\.\d+)?)/i);
     if (matchMas) {
-        return (gl + gv) > parseFloat(matchMas[1]) ? 'GANADA' : 'PERDIDA';
+        return resolverTotalLinea(true, gl + gv, parseFloat(matchMas[1]));
     }
     const matchMenos = c.match(/^(?:HT_)?UNDER_([\d.]+)$/) || m.match(/(?:menos de|under)\s+(\d+(?:\.\d+)?)/i);
     if (matchMenos) {
-        return (gl + gv) < parseFloat(matchMenos[1]) ? 'GANADA' : 'PERDIDA';
+        return resolverTotalLinea(false, gl + gv, parseFloat(matchMenos[1]));
     }
 
     // 3. DNB

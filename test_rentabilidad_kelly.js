@@ -1,0 +1,265 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
+
+const VIVO = require('./ia/vivo_global');
+const BANCA = require('./ia/vivo/banca_kelly');
+const ARMADOR = require('./ia/vivo/armador_tickets');
+const CON = require('./ia/conocimiento_vivo');
+const PREV_AP = require('./ia/previa_aprendizaje');
+const BDQ = require('./base_datos_quant');
+const AF = require('./analitica_futbol');
+
+test('1. Banca y Kelly Fraccional: configuración /banca, quita de vig, rechazo -EV y cálculo de stake', async () => {
+    const db = new DatabaseSync(':memory:');
+    BDQ.obtenerDB(); // asegura esquema base no rompe; probamos persistencia con memoria_usuario en db en memoria
+    db.exec(`CREATE TABLE IF NOT EXISTS memoria_usuario (clave TEXT PRIMARY KEY, valor TEXT, actualizado_el TEXT)`);
+
+    // Comando /banca y validación
+    const msgSet = BANCA.procesarComandoBanca('/banca 200', db);
+    assert.match(msgSet, /BANCA CONFIGURADA: S\/ 200\.00/);
+    const cfg = BANCA.obtenerBancaUsuario(db);
+    assert.equal(cfg.monto, 200);
+    assert.equal(cfg.moneda, 'S/');
+
+    const msgUSD = BANCA.procesarComandoBanca('/banca 500 USD', db);
+    assert.match(msgUSD, /BANCA CONFIGURADA: USD 500\.00/);
+    assert.equal(BANCA.obtenerBancaUsuario(db).moneda, 'USD');
+
+    // Router AF /banca funciona y /start lo muestra
+    const rStart = await AF.procesarConsulta('/start', []);
+    assert.match(rStart, /\/banca/);
+    const rBancaCmd = await AF.procesarConsulta('/banca', []);
+    assert.match(rBancaCmd, /GESTIÓN DE BANCA|TU BANCA ACTIVA/);
+
+    // Quita de vig (Overround)
+    const nv = BANCA.probsSinVigPar(1.90, 1.90);
+    assert.equal(nv.pA, 0.5);
+    assert.equal(nv.pB, 0.5);
+    assert.ok(nv.vigPct > 5);
+
+    const nv1x2 = BANCA.probsSinVig1X2(2.0, 3.5, 4.0);
+    assert.ok(Math.abs((nv1x2.L + nv1x2.E + nv1x2.V) - 1) < 0.01);
+
+    // Kelly rechaza EV < +2% y acota apuestas con valor
+    const rej = BANCA.calcularKellyStake(0.50, 1.95, { banca: 200 });
+    assert.equal(rej.apto, false);
+    assert.equal(rej.stakePct, 0);
+
+    const ok = BANCA.calcularKellyStake(0.62, 1.85, { banca: 200, fraccion: 0.25, maxPct: 0.035 });
+    assert.equal(ok.apto, true);
+    assert.ok(ok.ev > 0.10);
+    assert.ok(ok.stakePct >= 0.005 && ok.stakePct <= 0.035);
+    assert.ok(ok.montoSugerido >= 1 && ok.montoSugerido <= 7);
+
+    // Reset de banca
+    BANCA.procesarComandoBanca('/banca reset', db);
+    assert.equal(BANCA.obtenerBancaUsuario(db).monto, null);
+});
+
+test('2. Hándicap Asiático y Totales Asiáticos (.0, .25, .75): probabilidades exactas, selección +EV y liquidación real', () => {
+    const est = VIVO.calcularEstadoEnVivo({
+        minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+        lambdaBaseL: 1.85, lambdaBaseV: 0.95, rho: -0.04
+    });
+
+    // Evaluación de cuarto de gol (-0.25) y línea entera (-1.0)
+    const ahQuarter = VIVO.evaluarHandicapAsiatico(est, 'L', -0.25, 1.80);
+    assert.ok(ahQuarter.probWin > 0.50 && ahQuarter.probPush > 0);
+    assert.ok(Number.isFinite(ahQuarter.ev));
+
+    const totQuarter = VIVO.evaluarTotalAsiatico(est, 'OVER', 2.25, 1.85);
+    assert.ok(totQuarter.probWin > 0.45 && totQuarter.probPush > 0);
+
+    // Liquidación real en conocimiento_vivo (entero, medio y cuarto)
+    assert.equal(CON.evaluarJugadaReal({ clave: 'AH_L_-0.25', local: 'A', visita: 'B', gL: 1, gV: 0 }), 'GANADA');
+    assert.equal(CON.evaluarJugadaReal({ clave: 'AH_L_-0.25', local: 'A', visita: 'B', gL: 0, gV: 0 }), 'MEDIA_PERDIDA');
+    assert.equal(CON.evaluarJugadaReal({ clave: 'AH_L_+0.25', local: 'A', visita: 'B', gL: 0, gV: 0 }), 'MEDIA_GANADA');
+    assert.equal(CON.evaluarJugadaReal({ clave: 'AH_L_-1.0', local: 'A', visita: 'B', gL: 1, gV: 0 }), 'PUSH');
+    assert.equal(CON.evaluarJugadaReal({ clave: 'OVER_2.25', local: 'A', visita: 'B', gL: 1, gV: 1 }), 'MEDIA_PERDIDA');
+    assert.equal(CON.evaluarJugadaReal({ clave: 'UNDER_2.25', local: 'A', visita: 'B', gL: 1, gV: 1 }), 'MEDIA_GANADA');
+    assert.equal(CON.evaluarJugadaReal({ clave: 'OVER_2.0', local: 'A', visita: 'B', gL: 1, gV: 1 }), 'PUSH');
+
+    // Selector pre-partido exige +EV >= 2% (rechaza cuotas con EV negativo)
+    const selNegEv = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'NO_NEG_EV', ligaId: 'eng.1', ligaNombre: 'Premier',
+            local: { nombre: 'Club A' }, visitante: { nombre: 'Club B' },
+            cuotas: { H: 1.90, D: 3.50, A: 4.10, lineaTotales: 2.5, Over: 1.85, Under: 1.95 }
+        },
+        estado: {
+            lambdaBaseL: 1.05, lambdaBaseV: 0.90,
+            probs: { L: 0.49, E: 0.27, V: 0.24, '1X': 0.76, X2: 0.51, dnbL: 0.67, dnbV: 0.33, over15: 0.68, over25: 0.42, under25: 0.50, btts: 0.44 }
+        },
+        formaL: { pj: 8, gfMedio: 1.0, gcMedio: 0.9 },
+        formaV: { pj: 8, gfMedio: 0.9, gcMedio: 1.0 }
+    });
+    assert.equal(selNegEv.operar, false, 'Con EV negativo y sin cuota >= 1.45 no debe operar a pérdida');
+});
+
+test('3. Armador unificado + Liquidación completa de tickets + Medición de CLV contra cierre', () => {
+    const db = new DatabaseSync(':memory:');
+    BDQ.obtenerDB();
+    db.exec(`
+        CREATE TABLE IF NOT EXISTS tickets_historial (
+            id TEXT PRIMARY KEY, partido TEXT, mercado TEXT, cuota REAL, monto REAL,
+            resultado TEXT, pl REAL, fecha TEXT, origen TEXT, patas_json TEXT,
+            prob_conjunta REAL, ev_esperado REAL, stake_pct REAL, estado TEXT DEFAULT 'PENDIENTE',
+            creado_el TEXT, cerrado_el TEXT
+        );
+    `);
+    PREV_AP.asegurarTablaPrevia(db);
+
+    const mkLeg = (id, liga, clave, jugada, prob, cuota, ev) => ({
+        info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `Loc_${id}` }, visitante: { nombre: `Vis_${id}` } },
+        seleccion: { operar: true, scoreInterno: +(0.60 + ev).toFixed(4), jugada: { clave, jugadaLimpia: jugada, prob, cuotaMercado: cuota, ev } }
+    });
+
+    // Rechaza patas sin cuota real y arma combo solo con patas +EV verificadas
+    const tks = ARMADOR.construirTickets([
+        mkLeg('NO_ODDS', 'eng.1', 'L', 'Sin cuota', 0.62, null, null),
+        mkLeg('NEG_EV', 'ita.1', 'L', 'EV Neg', 0.50, 1.90, -0.05),
+        mkLeg('LEG1', 'esp.1', 'AH_L_-0.25', 'Loc_LEG1 (-0.25 HA)', 0.60, 1.82, 0.09),
+        mkLeg('LEG2', 'ger.1', 'OVER_2.25', 'Más de 2.25 Goles', 0.58, 1.88, 0.09)
+    ], { dbOverride: db, bancaConfig: { monto: 200, moneda: 'S/', maxPctSimple: 0.035, maxPctCombo: 0.02 } });
+
+    assert.equal(tks.length, 1);
+    assert.deepEqual(tks[0].patas.map(p => p.info.partidoId), ['LEG1', 'LEG2']);
+    assert.ok(tks[0].evConjunto > 0.15);
+    assert.ok(tks[0].stake.montoSugerido >= 1 && tks[0].stake.montoSugerido <= 4);
+
+    // Registrar pronósticos + ticket completo y cerrar con cuotas de cierre -> verifica CLV y ROI real
+    for (const p of tks[0].patas) {
+        PREV_AP.registrarPronosticoPrevia(p, db);
+    }
+    const gRes = BDQ.registrarTicketArmado(tks[0], { origen: 'HOY', dbOverride: db });
+    assert.ok(gRes?.guardado);
+
+    // LEG1 gana 1-0 (cierre bajó a 1.65 desde 1.82 -> CLV positivo +10.3%), LEG2 queda 1-1 (OVER 2.25 = MEDIA_PERDIDA!)
+    const c1 = PREV_AP.cerrarPronosticoPrevia('LEG1', {
+        gL: 1, gV: 0,
+        cuotasCierre: { cierre: { spreadLinea: -0.25, spreadLocal: 1.65, spreadVisita: 2.20 } }
+    }, db);
+    assert.equal(c1.acierto_jugada, 1);
+    assert.ok(c1.clv_pct > 9, `CLV debe medir ventaja vs cierre (~10.3%), dio ${c1.clv_pct}`);
+
+    const c2 = PREV_AP.cerrarPronosticoPrevia('LEG2', {
+        gL: 1, gV: 1,
+        cuotasCierre: { totalesPorLinea: { '2.25': { Over: 1.92, Under: 1.90 } } }
+    }, db);
+    assert.equal(c2.acierto_jugada, 0);
+    assert.ok(c2.clv_pct < 0);
+
+    const resumenPrev = PREV_AP.resumenPreviaAuditoria(10, db);
+    assert.equal(resumenPrev.clvN, 2);
+    assert.ok(resumenPrev.clvMedioPct > 0);
+
+    const liq = BDQ.liquidarTicketsPendientes(db);
+    assert.equal(liq, 1);
+    const tkSummary = BDQ.obtenerResumenTickets(5, db);
+    assert.equal(tkSummary.ultimos[0].resultado, 'MEDIA_PERDIDA');
+    // Factor = 1.82 * 0.5 = 0.91 -> P/L = monto * (0.91 - 1)
+    assert.ok(tkSummary.ultimos[0].pl < 0 && tkSummary.ultimos[0].pl > -tkSummary.ultimos[0].monto);
+});
+
+test('4. Cobertura integral de comandos Telegram (router analitica_futbol) y render con Kelly stake', async () => {
+    const cmds = [
+        '/start',
+        '/banca',
+        '/banca 150',
+        '/banca reset',
+        '/encurso',
+        '/encurso hoy',
+        '/encurso radar',
+        '/historial',
+        '/historial hoy',
+        '/historial radar',
+        '/historialdoc hoy',
+        '/aprendizaje',
+        '/ratings',
+        '/proximos',
+        '/alertas off'
+    ];
+    for (const cmd of cmds) {
+        const out = await AF.procesarConsulta(cmd, []);
+        assert.equal(typeof out, 'string', `Comando ${cmd} debe devolver texto`);
+        assert.ok(out.length > 15, `Comando ${cmd} no debe devolver vacío`);
+    }
+
+    // Pre-partido individual con +EV muestra Stake sugerido
+    const htmlPrev = VIVO.formatearAnalisisPrevia({
+        info: {
+            partidoId: 'ST_PREV', ligaId: 'esp.1', ligaNombre: 'LaLiga', estado: 'Hoy 16:00',
+            local: { nombre: 'Real Sociedad' }, visitante: { nombre: 'Getafe' },
+            cuotas: { H: 1.85, D: 3.40, A: 4.50 }
+        },
+        estado: {
+            lambdaBaseL: 1.75, lambdaBaseV: 0.75,
+            probs: { L: 0.61, E: 0.24, V: 0.15, btts: 0.42 },
+            ht: { pL: 0.45, pE: 0.39, pV: 0.16, pGolAntesDescanso: 0.62 }
+        },
+        formaL: { pj: 8, gfMedio: 1.8, gcMedio: 0.8 },
+        formaV: { pj: 8, gfMedio: 0.9, gcMedio: 1.4 },
+        seleccion: {
+            operar: true,
+            jugada: { clave: 'L', jugadaLimpia: 'Gana Real Sociedad', prob: 0.61, cuotaMercado: 1.85, ev: 0.1285 }
+        }
+    });
+    assert.match(htmlPrev, /Stake sugerido:/);
+    assert.equal(htmlPrev.includes('%'), false);
+});
+
+test('5. 5DollarFootballAPI fixes reales: possession 0-0 -> 50-50, lineaTotales asiática en totalesPorLinea y OVER asiático en vivo', () => {
+    const FD = VIVO.fiveDollar;
+    // 1. Posesión 0-0 de 5Dollar se normaliza a 50-50 y dangerousAttacks habilita telemetría
+    const stZeroPos = FD.normalizarStatsFiveDollar({
+        statistics: {
+            attacks: { home: 51, away: 24 },
+            dangerous_attacks: { home: 19, away: 1 },
+            shots_on_target: { home: 0, away: 0 },
+            shots_off_target: { home: 6, away: 0 },
+            possession: { home: 0, away: 0 }
+        }
+    }, { corners: { home: 2, away: 0 } });
+    assert.equal(stZeroPos.statsL.possessionPct, 50);
+    assert.equal(stZeroPos.statsV.possessionPct, 50);
+    assert.equal(stZeroPos.telemetriaDisponible, true);
+
+    // 2. goal_line asiática 2.25 queda indexada dentro de totalesPorLinea
+    const norm225 = FD.normalizarCuotasFiveDollar({
+        bookmakers: [{
+            name: 'Bet 365',
+            slug: 'bet365',
+            odds: {
+                '1x2': { closing: { home: 2.30, draw: 3.10, away: 3.40 }, inplay: { home: 5.50, draw: 3.50, away: 1.75 } },
+                goal_line: { closing: { line: 2.25, over: 1.925, under: 1.875 }, inplay: { line: 2.75, over: 1.975, under: 1.825 } },
+                goal_line_fixed: [{ line: 2.5, closing: { over: 2.05, under: 1.75 }, inplay: { over: 1.80, under: 2.00 } }]
+            }
+        }]
+    });
+    assert.ok(norm225.totalesPorLinea['2.25'], 'Debe incluir goal_line 2.25 en totalesPorLinea pre-partido');
+    assert.ok(norm225.live.totalesPorLinea['2.75'], 'Debe incluir goal_line 2.75 en totalesPorLinea en vivo');
+
+    // 3. En vivo con presión alta y línea asiática 2.25 a cuota rentable, selector_vivo evalúa OVER_2.25 con EV exacto
+    const estVivoAs = VIVO.calcularEstadoEnVivo({
+        minuto: 34, golesLocal: 1, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 9, wonCorners: 4, possessionPct: 60 },
+        statsV: { shotsOnTarget: 2, totalShots: 5, wonCorners: 2, possessionPct: 40 },
+        telemetriaDisponible: true, lambdaBaseL: 2.1, lambdaBaseV: 1.4, rho: -0.04,
+        cuotasLive: { H: 1.40, D: 4.50, A: 7.50, lineaTotales: 2.25, Over: 1.85, Under: 1.95 }
+    });
+    const selVivoAs = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'VIVO_AS_225', ligaId: 'mex.1', ligaNombre: 'Liga MX', minuto: 34, estado: "34'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 1.40, D: 4.50, A: 7.50, lineaTotales: 2.25, Over: 1.85, Under: 1.95 } },
+            local: { nombre: 'Pachuca', goles: 1, rojas: 0 },
+            visitante: { nombre: 'Chivas', goles: 0, rojas: 0 }
+        },
+        estado: estVivoAs
+    });
+    assert.equal(selVivoAs.operar, true);
+    assert.ok(selVivoAs.jugada.cuotaMercado >= 1.45);
+});

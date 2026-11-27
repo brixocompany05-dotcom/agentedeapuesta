@@ -497,6 +497,19 @@ function calcularEstadoEnVivo(ctx) {
         multV *= 0.88;
     }
 
+    // Ataques peligrosos de 5DollarFootballAPI (cuando no hay xG real ni comentario por zonas)
+    const dAttL = Number(sL.dangerousAttacks) || 0;
+    const dAttV = Number(sV.dangerousAttacks) || 0;
+    if (ctx.telemetriaDisponible && !usaXGReal && !usaXGComentario && min >= 20 && (dAttL + dAttV) >= 24) {
+        if (dAttL >= Math.max(18, dAttV * 1.6)) {
+            multL *= 1.07;
+            multV *= 0.94;
+        } else if (dAttV >= Math.max(18, dAttL * 1.6)) {
+            multV *= 1.07;
+            multL *= 0.94;
+        }
+    }
+
     // Momentum reciente (deltas de últimos ~8-20 min, no estadísticas viejas del 1er tiempo)
     const delta = ctx.delta;
     if (delta && delta.disponible && delta.deltaMin >= 6) {
@@ -594,6 +607,7 @@ function calcularEstadoEnVivo(ctx) {
     let pOver15 = 0, pOver25 = 0, pOver35 = 0, pBtts = 0;
     let topI = 0, topJ = 0, topP = -1;
 
+    const distRaw = [];
     for (let i = 0; i <= MAX_G; i++) {
         for (let j = 0; j <= MAX_G; j++) {
             const fL = g0L + i;
@@ -601,6 +615,7 @@ function calcularEstadoEnVivo(ctx) {
             const tau = Math.max(U.tauDC(fL, fV, lambdaVivoL, lambdaVivoV, ctx.rho), 0.05);
             const p = Math.max(pmfL[i] * pmfV[j] * tau, 0);
             masa += p;
+            distRaw.push([fL, fV, p]);
             if (fL > fV) pL += p;
             else if (fL === fV) pE += p;
             else pV += p;
@@ -614,6 +629,7 @@ function calcularEstadoEnVivo(ctx) {
     }
 
     const d = Math.max(masa, 1e-9);
+    const distribucionMarcadores = distRaw.map(([fL, fV, p]) => [fL, fV, p / d]);
     let nL = pL / d, nE = pE / d, nV = pV / d;
     let nSinGol = pSinMasGoles / d;
     let nAlMenosUnGol = 1 - nSinGol;
@@ -802,7 +818,125 @@ function calcularEstadoEnVivo(ctx) {
                 marcadorHT: marHT
             };
         })(),
-        marcadorMasProbable: `${g0L + topI}-${g0V + topJ}`
+        marcadorMasProbable: `${g0L + topI}-${g0V + topJ}`,
+        distribucionMarcadores
+    };
+}
+
+function obtenerDistribucionEstado(estado) {
+    if (Array.isArray(estado?.distribucionMarcadores) && estado.distribucionMarcadores.length) {
+        return estado.distribucionMarcadores;
+    }
+    const lamL = U.clamp(U.finito(estado?.lambdaRemL ?? estado?.lambdaVivoL ?? estado?.lambdaBaseL, 1.30), 0.02, 4.5);
+    const lamV = U.clamp(U.finito(estado?.lambdaRemV ?? estado?.lambdaVivoV ?? estado?.lambdaBaseV, 1.05), 0.02, 4.5);
+    const MAX_G = 9;
+    const pmL = [Math.exp(-lamL)], pmV = [Math.exp(-lamV)];
+    for (let k = 1; k <= MAX_G; k++) {
+        pmL.push(pmL[k - 1] * lamL / k);
+        pmV.push(pmV[k - 1] * lamV / k);
+    }
+    const raw = [];
+    let suma = 0;
+    for (let i = 0; i <= MAX_G; i++) {
+        for (let j = 0; j <= MAX_G; j++) {
+            const p = pmL[i] * pmV[j];
+            suma += p;
+            raw.push([i, j, p]);
+        }
+    }
+    const d = Math.max(suma, 1e-9);
+    return raw.map(([i, j, p]) => [i, j, p / d]);
+}
+
+function descomponerCuarto(linea) {
+    const l = Number(linea);
+    if (!Number.isFinite(l)) return [];
+    const frac = Math.abs(l - Math.round(l * 2) / 2);
+    if (frac > 0.05) return [+(l - 0.25).toFixed(2), +(l + 0.25).toFixed(2)];
+    return [+l.toFixed(2)];
+}
+
+/**
+ * Evalúa Hándicap Asiático (entero, medio o cuarto: -0.25, 0, +0.5, -0.75, etc.)
+ * sobre marcador final (`lado = 'L' | 'V'`, `lineaLocal` siempre respecto al local).
+ */
+function evaluarHandicapAsiatico(estado, lado = 'L', lineaLocal = 0, cuota = null) {
+    const dist = obtenerDistribucionEstado(estado);
+    const lin = Number(lineaLocal);
+    if (!Number.isFinite(lin)) return null;
+    const h = String(lado).toUpperCase() === 'V' ? -lin : lin;
+    const subLineas = descomponerCuarto(h);
+    const esVisita = String(lado).toUpperCase() === 'V';
+
+    let pWinTotal = 0, pPushTotal = 0, pLossTotal = 0;
+    for (const sl of subLineas) {
+        let pw = 0, pp = 0, pl = 0;
+        for (const [fL, fV, p] of dist) {
+            const diff = esVisita ? ((fV - fL) + sl) : ((fL - fV) + sl);
+            if (diff > 0.01) pw += p;
+            else if (Math.abs(diff) <= 0.01) pp += p;
+            else pl += p;
+        }
+        pWinTotal += pw / subLineas.length;
+        pPushTotal += pp / subLineas.length;
+        pLossTotal += pl / subLineas.length;
+    }
+
+    const probNoLose = U.clamp(pWinTotal + 0.5 * pPushTotal, 0, 1);
+    const probWinExPush = (pWinTotal + pLossTotal) > 1e-6 ? (pWinTotal / (pWinTotal + pLossTotal)) : probNoLose;
+    const cNum = Number(cuota);
+    const ev = (Number.isFinite(cNum) && cNum > 1.01)
+        ? +(pWinTotal * cNum + pPushTotal - 1).toFixed(4)
+        : null;
+
+    return {
+        probWin: +pWinTotal.toFixed(4),
+        probPush: +pPushTotal.toFixed(4),
+        probLoss: +pLossTotal.toFixed(4),
+        probEfectiva: +probWinExPush.toFixed(4),
+        ev
+    };
+}
+
+/**
+ * Evalúa Totales Asiáticos (`tipo = 'OVER' | 'UNDER'`, incluyendo líneas .0, .25, .5, .75).
+ */
+function evaluarTotalAsiatico(estado, tipo = 'OVER', linea = 2.5, cuota = null) {
+    const dist = obtenerDistribucionEstado(estado);
+    const lin = Number(linea);
+    if (!Number.isFinite(lin)) return null;
+    const subLineas = descomponerCuarto(lin);
+    const esOver = String(tipo).toUpperCase() === 'OVER';
+
+    let pWinTotal = 0, pPushTotal = 0, pLossTotal = 0;
+    for (const sl of subLineas) {
+        let pw = 0, pp = 0, pl = 0;
+        for (const [fL, fV, p] of dist) {
+            const tot = fL + fV;
+            const diff = esOver ? (tot - sl) : (sl - tot);
+            if (diff > 0.01) pw += p;
+            else if (Math.abs(diff) <= 0.01) pp += p;
+            else pl += p;
+        }
+        pWinTotal += pw / subLineas.length;
+        pPushTotal += pp / subLineas.length;
+        pLossTotal += pl / subLineas.length;
+    }
+
+    const probEfectiva = (pWinTotal + pLossTotal) > 1e-6
+        ? (pWinTotal / (pWinTotal + pLossTotal))
+        : U.clamp(pWinTotal + 0.5 * pPushTotal, 0, 1);
+    const cNum = Number(cuota);
+    const ev = (Number.isFinite(cNum) && cNum > 1.01)
+        ? +(pWinTotal * cNum + pPushTotal - 1).toFixed(4)
+        : null;
+
+    return {
+        probWin: +pWinTotal.toFixed(4),
+        probPush: +pPushTotal.toFixed(4),
+        probLoss: +pLossTotal.toFixed(4),
+        probEfectiva: +probEfectiva.toFixed(4),
+        ev
     };
 }
 
@@ -926,6 +1060,21 @@ function resolverCuotaDetalleParaMercado(jugada, cuotas, ctx = {}) {
             const pMkt = (src.bttsSi > 1.01) ? ((1 / src.bttsNo) / ((1 / src.bttsSi) + (1 / src.bttsNo))) : null;
             return { cuota: src.bttsNo, esLive, probMkt: pMkt };
         }
+        const mAh = String(jugada.clave || '').match(/^AH_(L|V)_([+-]?\d+(?:\.\d+)?)$/);
+        if (mAh && Number.isFinite(Number(src.spreadLinea))) {
+            const lado = mAh[1];
+            const lineaPedida = Number(mAh[2]);
+            const lineaLocalSrc = Number(src.spreadLinea);
+            const lineaObjetivoSrc = lado === 'L' ? lineaPedida : -lineaPedida;
+            if (Math.abs(lineaLocalSrc - lineaObjetivoSrc) < 0.05) {
+                const c = lado === 'L' ? src.spreadLocal : src.spreadVisita;
+                const opp = lado === 'L' ? src.spreadVisita : src.spreadLocal;
+                if (c > 1.01) {
+                    const pMkt = (opp > 1.01) ? ((1 / c) / ((1 / c) + (1 / opp))) : null;
+                    return { cuota: c, esLive, probMkt: pMkt };
+                }
+            }
+        }
         const mHtTot = String(jugada.clave || '').match(/^HT_(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
         if (mHtTot && esLive && src.htTotalesPorLinea) {
             const par = src.htTotalesPorLinea[String(Number(mHtTot[2]))];
@@ -943,8 +1092,7 @@ function resolverCuotaDetalleParaMercado(jugada, cuotas, ctx = {}) {
             if (!esLive && (minAct >= 10 || golesAct > 0)) return null;
             if (esLive && liveTotCongelada) return null;
             const linea = Number(mTot[2]);
-            // Primero buscar en el mapa multi-línea de API-Football Live
-            const parMapa = esLive && src.totalesPorLinea ? src.totalesPorLinea[String(linea)] : null;
+            const parMapa = src.totalesPorLinea ? src.totalesPorLinea[String(linea)] : null;
             if (parMapa) {
                 const c = mTot[1] === 'OVER' ? parMapa.Over : parMapa.Under;
                 const opp = mTot[1] === 'OVER' ? parMapa.Under : parMapa.Over;
@@ -991,21 +1139,23 @@ function evaluarEVJugada(jugada, estado, cuotas) {
     else if (jugada.clave === 'X2') prob = p.X2;
     else if (jugada.clave === 'DNB_L') prob = p.dnbL;
     else if (jugada.clave === 'DNB_V') prob = p.dnbV;
+    else if (jugada.clave === 'BTTS_SI') prob = p.btts;
+    else if (jugada.clave === 'BTTS_NO' && Number.isFinite(p.btts)) prob = 1 - p.btts;
     else {
+        const mAh = String(jugada.clave || '').match(/^AH_(L|V)_([+-]?\d+(?:\.\d+)?)$/);
+        if (mAh) {
+            const linL = mAh[1] === 'L' ? Number(mAh[2]) : -Number(mAh[2]);
+            const resAh = evaluarHandicapAsiatico(estado, mAh[1], linL, det.cuota);
+            if (resAh) {
+                return { cuota: det.cuota, probModelo: resAh.probEfectiva, ev: resAh.ev, esLive: det.esLive };
+            }
+        }
         const mTot = String(jugada.clave || '').match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
         if (mTot) {
             const linea = Number(mTot[2]);
-            const gAct = Number(estado.golesActuales) || 0;
-            if (mTot[1] === 'OVER') {
-                if (Math.abs(linea - (gAct + 0.5)) < 0.05) prob = p.alMenosUnGolMas;
-                else if (Math.abs(linea - 1.5) < 0.05) prob = p.over15;
-                else if (Math.abs(linea - 2.5) < 0.05) prob = p.over25;
-                else if (Math.abs(linea - 3.5) < 0.05) prob = p.over35;
-            } else {
-                if (Math.abs(linea - (gAct + 0.5)) < 0.05) prob = p.sinMasGoles;
-                else if (Math.abs(linea - 1.5) < 0.05) prob = p.under15;
-                else if (Math.abs(linea - 2.5) < 0.05) prob = p.under25;
-                else if (Math.abs(linea - 3.5) < 0.05) prob = p.under35;
+            const resTot = evaluarTotalAsiatico(estado, mTot[1], linea, det.cuota);
+            if (resTot) {
+                return { cuota: det.cuota, probModelo: resTot.probEfectiva, ev: resTot.ev, esLive: det.esLive };
             }
         }
     }
@@ -1280,6 +1430,11 @@ function obtenerProbTesis(clave, estado) {
     if (c === 'HT_V') return h?.pV ?? null;
     if (c.startsWith('HT_OVER_')) return h?.pGolAntesDescanso ?? null;
     if (c.startsWith('HT_UNDER_')) return h ? (1 - h.pGolAntesDescanso) : null;
+    const mAh = c.match(/^AH_(L|V)_([+-]?\d+(?:\.\d+)?)$/);
+    if (mAh) {
+        const linL = mAh[1] === 'L' ? Number(mAh[2]) : -Number(mAh[2]);
+        return evaluarHandicapAsiatico(estado, mAh[1], linL)?.probEfectiva ?? null;
+    }
     const m = c.match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
     if (m) {
         const l = Number(m[2]);
@@ -1295,6 +1450,7 @@ function obtenerProbTesis(clave, estado) {
             if (Math.abs(l - 2.5) < 0.05) return p.under25;
             if (Math.abs(l - 3.5) < 0.05) return p.under35;
         }
+        return evaluarTotalAsiatico(estado, m[1], l)?.probEfectiva ?? null;
     }
     return null;
 }
@@ -1311,6 +1467,8 @@ module.exports = {
     resolverCuotaDetalleParaMercado,
     resolverCuotaRealParaMercado,
     evaluarEVJugada,
+    evaluarHandicapAsiatico,
+    evaluarTotalAsiatico,
     obtenerProbTesis,
     describirTendenciaModelo,
     evaluarRiesgoYSugerencia

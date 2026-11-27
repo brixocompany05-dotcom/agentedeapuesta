@@ -62,7 +62,9 @@ function asegurarTablaPrevia(dbOverride = null) {
     `);
     for (const col of [
         'causa_fallo TEXT',
-        'peso_aprendizaje REAL DEFAULT 1.0'
+        'peso_aprendizaje REAL DEFAULT 1.0',
+        'cuota_cierre REAL',
+        'clv_pct REAL'
     ]) {
         try { db.exec(`ALTER TABLE predicciones_previa ADD COLUMN ${col}`); } catch (_) {}
     }
@@ -120,8 +122,8 @@ function clasificarCausaFallo({
     const esGolTotal = cl.startsWith('OVER_') || cl === 'BTTS_SI';
     const esGolLocal = cl === 'GOL_L_0.5';
     const esGolVisita = cl === 'GOL_V_0.5';
-    const respaldaLocal = ['L', '1X', 'DNB_L', 'HT_L'].includes(cl);
-    const respaldaVisita = ['V', 'X2', 'DNB_V', 'HT_V'].includes(cl);
+    const respaldaLocal = ['L', '1X', 'DNB_L', 'HT_L'].includes(cl) || cl.startsWith('AH_L_');
+    const respaldaVisita = ['V', 'X2', 'DNB_V', 'HT_V'].includes(cl) || cl.startsWith('AH_V_');
 
     if (esGolTotal) {
         if ((xgTot !== null && xgTot >= 2.20) || (sotTot !== null && sotTot >= 10) || (shTot !== null && shTot >= 22)) {
@@ -169,6 +171,7 @@ function bucketMercadoPrevia(clave) {
     if (c === 'GOL_L_0.5' || c === 'GOL_V_0.5') return 'GOL_EQUIPO';
     if (c === 'BTTS_SI' || c === 'BTTS_NO') return c;
     if (c.startsWith('HT_')) return c.startsWith('HT_OVER') ? 'HT_OVER' : (c === 'HT_E' ? 'HT_E' : 'HT_1X2');
+    if (c.startsWith('AH_')) return 'AH';
     if (c.startsWith('OVER_')) return 'OVER';
     if (c.startsWith('UNDER_')) return 'UNDER';
     if (c === '1X' || c === 'X2') return 'DOBLE_OP';
@@ -287,9 +290,41 @@ function registrarPronosticoPrevia(analisis, dbOverride = null) {
     }
 }
 
+function resolverCuotaCierreParaClave(clave, cuotas) {
+    if (!clave || !cuotas) return null;
+    const c = cuotas.cierre || cuotas;
+    const cl = String(clave).toUpperCase();
+    const num = (v) => (Number(v) > 1.01 ? +Number(v).toFixed(3) : null);
+    if (cl === 'L') return num(c.H ?? cuotas.H);
+    if (cl === 'E') return num(c.D ?? cuotas.D);
+    if (cl === 'V') return num(c.A ?? cuotas.A);
+    if (cl === 'BTTS_SI') return num(c.bttsSi ?? cuotas.bttsSi);
+    if (cl === 'BTTS_NO') return num(c.bttsNo ?? cuotas.bttsNo);
+    const mAh = cl.match(/^AH_(L|V)_([+-]?\d+(?:\.\d+)?)$/);
+    if (mAh) {
+        const lin = Number(mAh[2]);
+        const cLin = c.spreadLinea ?? cuotas.spreadLinea;
+        const obj = mAh[1] === 'L' ? lin : -lin;
+        if (Number.isFinite(Number(cLin)) && Math.abs(Number(cLin) - obj) < 0.05) {
+            return mAh[1] === 'L' ? num(c.spreadLocal ?? cuotas.spreadLocal) : num(c.spreadVisita ?? cuotas.spreadVisita);
+        }
+    }
+    const mTot = cl.match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
+    if (mTot) {
+        const lin = Number(mTot[2]);
+        const par = cuotas.totalesPorLinea?.[String(lin)];
+        if (par) return mTot[1] === 'OVER' ? num(par.Over) : num(par.Under);
+        if (Number.isFinite(Number(cuotas.lineaTotales)) && Math.abs(Number(cuotas.lineaTotales) - lin) < 0.05) {
+            return mTot[1] === 'OVER' ? num(c.Over ?? cuotas.Over) : num(c.Under ?? cuotas.Under);
+        }
+    }
+    return null;
+}
+
 function cerrarPronosticoPrevia(partidoId, {
     gL, gV, gL_HT = null, gV_HT = null,
-    statsL = null, statsV = null, rojasL = 0, rojasV = 0, xgL = null, xgV = null
+    statsL = null, statsV = null, rojasL = 0, rojasV = 0, xgL = null, xgV = null,
+    cuotasCierre = null
 }, dbOverride = null) {
     if (!partidoId || !Number.isFinite(Number(gL)) || !Number.isFinite(Number(gV))) return null;
     try {
@@ -318,13 +353,15 @@ function cerrarPronosticoPrevia(partidoId, {
                 const ev = con.evaluarJugadaReal({
                     clave: row.clave_jugada,
                     mercado: row.mercado,
+                    local: row.local,
+                    visita: row.visitante,
                     gL: gl,
                     gV: gv,
                     gL_HT: tieneHT ? Number(gL_HT) : null,
                     gV_HT: tieneHT ? Number(gV_HT) : null
                 });
-                if (ev === 'GANADA') aciertoJugada = 1;
-                else if (ev === 'PERDIDA') aciertoJugada = 0;
+                if (ev === 'GANADA' || ev === 'MEDIA_GANADA') aciertoJugada = 1;
+                else if (ev === 'PERDIDA' || ev === 'MEDIA_PERDIDA') aciertoJugada = 0;
             }
         }
 
@@ -335,17 +372,23 @@ function cerrarPronosticoPrevia(partidoId, {
             statsL, statsV, rojasL, rojasV, xgL, xgV
         });
 
+        const cuotaCierre = resolverCuotaCierreParaClave(row.clave_jugada, cuotasCierre);
+        const cuotaTomada = Number(row.cuota);
+        const clvPct = (cuotaTomada > 1.01 && cuotaCierre > 1.01)
+            ? +(((cuotaTomada / cuotaCierre) - 1) * 100).toFixed(2)
+            : null;
+
         const cerradoEl = new Date().toISOString();
         db.prepare(`
             UPDATE predicciones_previa
             SET cerrado = 1, goles_l = ?, goles_v = ?, goles_l_ht = ?, goles_v_ht = ?,
                 acierto_jugada = ?, acierto_ft = ?, acierto_btts = ?, acierto_ht = ?,
-                causa_fallo = ?, peso_aprendizaje = ?, cerrado_el = ?
+                causa_fallo = ?, peso_aprendizaje = ?, cuota_cierre = ?, clv_pct = ?, cerrado_el = ?
             WHERE partido_id = ?
         `).run(
             gl, gv, tieneHT ? Number(gL_HT) : null, tieneHT ? Number(gV_HT) : null,
             aciertoJugada, aciertoFT, aciertoBTTS, aciertoHT,
-            causa.tipo, causa.pesoAprendizaje, cerradoEl, String(partidoId)
+            causa.tipo, causa.pesoAprendizaje, cuotaCierre, clvPct, cerradoEl, String(partidoId)
         );
 
         const actualizada = db.prepare(`SELECT * FROM predicciones_previa WHERE partido_id = ?`).get(String(partidoId));
@@ -413,12 +456,14 @@ function resumenPreviaAuditoria(limite = 8, dbOverride = null, opts = {}) {
                    SUM(CASE WHEN acierto_btts = 1 THEN 1 ELSE 0 END) AS bg,
                    SUM(CASE WHEN acierto_btts = 0 THEN 1 ELSE 0 END) AS bp,
                    SUM(CASE WHEN acierto_ht = 1 THEN 1 ELSE 0 END) AS hg,
-                   SUM(CASE WHEN acierto_ht = 0 THEN 1 ELSE 0 END) AS hp
+                   SUM(CASE WHEN acierto_ht = 0 THEN 1 ELSE 0 END) AS hp,
+                   COUNT(clv_pct) AS clv_n,
+                   AVG(clv_pct) AS clv_avg
             FROM predicciones_previa
             WHERE cerrado = 1${filtroCerr}
         `).get(...pFecha);
         const ult = db.prepare(`
-            SELECT local, visitante, mercado, clave_jugada, cuota, goles_l, goles_v, acierto_jugada, fecha
+            SELECT local, visitante, mercado, clave_jugada, cuota, goles_l, goles_v, acierto_jugada, clv_pct, fecha
             FROM predicciones_previa
             WHERE cerrado = 1 AND mercado IS NOT NULL AND acierto_jugada IN (0, 1)${filtroCerr}
             ORDER BY fecha DESC, cerrado_el DESC
@@ -439,6 +484,8 @@ function resumenPreviaAuditoria(limite = 8, dbOverride = null, opts = {}) {
             bttsP: tot?.bp || 0,
             htG: tot?.hg || 0,
             htP: tot?.hp || 0,
+            clvN: Number(tot?.clv_n) || 0,
+            clvMedioPct: Number.isFinite(Number(tot?.clv_avg)) ? +Number(tot.clv_avg).toFixed(2) : null,
             ultimos: ult || [],
             pendientes: pend || []
         };
@@ -479,7 +526,7 @@ function obtenerAutoGatingLigasPrevia(dbOverride = null, opts = {}) {
         `).all(...params);
 
         const minMuestra = Math.max(5, Number(opts.minMuestra) || 10);
-        const umbralPosterior = Number.isFinite(Number(opts.umbralPosterior)) ? Number(opts.umbralPosterior) : 0.60;
+        const umbralPosterior = Number.isFinite(Number(opts.umbralPosterior)) ? Number(opts.umbralPosterior) : 0.48;
         const ligasBloqueadas = new Set();
         const detalle = {};
 
@@ -490,8 +537,8 @@ function obtenerAutoGatingLigasPrevia(dbOverride = null, opts = {}) {
             const g = Number(r.g) || 0;
             const gW = Number(r.gW) || 0;
             const nW = Number(r.nW) || 0;
-            // Posterior Beta-Binomial ponderada por peso_aprendizaje (los fallos por roja/mala suerte pesan menos)
-            const pPost = +((gW + 3.0) / (nW + 4.0)).toFixed(4);
+            // Posterior Beta(2,2) ponderada por peso_aprendizaje, adaptada a cuotas de valor (>= 1.45)
+            const pPost = +((gW + 2.0) / (nW + 4.0)).toFixed(4);
             const bloqueada = n >= minMuestra && pPost < umbralPosterior;
             if (bloqueada) ligasBloqueadas.add(liga);
             detalle[liga] = { n, g, tasa: n ? +(g / n).toFixed(4) : 0, pPost, bloqueada };

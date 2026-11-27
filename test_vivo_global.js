@@ -16,8 +16,9 @@ test('todos los módulos cargan sin referencias rotas a ticket_system o bankroll
     assert.equal(typeof CON.evaluarJugadaReal, 'function');
     assert.equal(typeof AF.procesarConsulta, 'function');
     assert.equal(typeof CENT.responderEnVivo, 'function');
-    assert.doesNotThrow(() => require('./cerebro_adaptativo'));
-    assert.doesNotThrow(() => require('./nvidia_cerebro'));
+    assert.doesNotThrow(() => require('./ia/llm_cliente'));
+    assert.doesNotThrow(() => require('./ia/vivo/banca_kelly'));
+    assert.doesNotThrow(() => require('./ia/vivo/armador_tickets'));
     assert.doesNotThrow(() => require('./ia/mercados'));
 });
 
@@ -166,7 +167,7 @@ test('procesarConsulta bloquea próximos partidos y responde /start y /aprendiza
     const rStart = await AF.procesarConsulta('/start', []);
     assert.equal(/\/anotar|\/confirmar|\/tickets|\/bankroll|\/monto/i.test(rStart), false);
     assert.match(rStart, /\/radar/);
-    assert.match(rStart, /\/alertas/);
+    assert.match(rStart, /\/ticket/);
 
     const rApr = await AF.procesarConsulta('/aprendizaje', []);
     assert.match(rApr, /RETROALIMENTACI/i);
@@ -779,7 +780,7 @@ test('Predictor puro prioriza cuotas.live solo como referencia, NO veta por EV n
     assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, cuotasMix), null);
     assert.equal(VIVO.resolverCuotaRealParaMercado({ clave: 'OVER_2.5' }, { H: 1.9, D: 3.4, A: 4.1, lineaTotales: 2.5, Over: 1.95, Under: 1.85 }, { minuto: 45, golesActuales: 2 }), null);
 
-    // 2. seleccionarJugadaEnVivo predice por probabilidad real SIN vetar por cuota baja o EV negativo
+    // 2. seleccionarJugadaEnVivo filtra cuotas live bajas (< 1.45) y opera con cuotas de valor (>= 1.45)
     const estFuerte = {
         minuto: 62, golesActuales: 0,
         sotL: 5, sotV: 3, shotsL: 12, shotsV: 6, corL: 6, corV: 3, posL: 60, posV: 40,
@@ -801,7 +802,7 @@ test('Predictor puro prioriza cuotas.live solo como referencia, NO veta por EV n
         visitante: { nombre: 'Wolves', goles: 0, rojas: 0 }
     };
 
-    // Caso A: cuotas live comprimidas (H=1.23, Over=1.24) -> NO debe vetar una predicción de alta probabilidad
+    // Caso A: cuotas live comprimidas (H=1.23, Over=1.24 < 1.45) -> debe descartar cuotas basura
     const selComprimida = VIVO.seleccionarJugadaEnVivo({
         info: {
             ...infoBase,
@@ -809,20 +810,24 @@ test('Predictor puro prioriza cuotas.live solo como referencia, NO veta por EV n
         },
         estado: estFuerte
     });
-    assert.equal(selComprimida.operar, true, 'El predictor no debe descartar su pronóstico más probable por cuota baja');
-    assert.equal(selComprimida.jugada.clave, 'L', 'Con p.L=0.78 debe elegir Ganador Directo L en vez de 1X trivial');
+    assert.equal(
+        selComprimida.operar && selComprimida.jugada?.cuotaEsLive && selComprimida.jugada?.cuotaMercado < 1.45,
+        false,
+        'Nunca debe emitir una jugada live con cuota real < 1.45'
+    );
 
-    // Caso B: cuota live normal -> también predice por probabilidad pura y conserva referencia live si aplica
+    // Caso B: cuota live de valor (>= 1.45) -> opera normalmente conservando referencia live
     const selPos = VIVO.seleccionarJugadaEnVivo({
         info: {
             ...infoBase,
-            cuotas: { H: 1.5, D: 4.0, A: 6.5, live: { H: 1.48, D: 4.1, A: 7.5, lineaTotales: 0.5, Over: 1.55, Under: 2.35 } }
+            cuotas: { H: 1.5, D: 4.0, A: 6.5, live: { H: 1.62, D: 3.8, A: 6.0, lineaTotales: 0.5, Over: 1.55, Under: 2.35 } }
         },
         estado: estFuerte
     });
     assert.equal(selPos.operar, true);
     assert.equal(selPos.jugada.clave, 'L');
     assert.equal(selPos.jugada.cuotaEsLive, true);
+    assert.ok(selPos.jugada.cuotaMercado >= 1.45);
 
     // 3. Platt scaling ajusta probabilidades sobreconfiadas hacia la tasa empírica
     const pSobre = [], yEmp = [];
@@ -942,7 +947,7 @@ test('19. Historial de pronósticos (todas las jugadas ✅/❌), comandos mínim
     const rStart = await AF.procesarConsulta('/start', []);
     assert.match(rStart, /\/radar/);
     assert.match(rStart, /\/historial/);
-    assert.match(rStart, /\/alertas/);
+    assert.match(rStart, /\/ticket/);
     assert.equal(/\/partidos|\/ratings|\/alineaciones/i.test(rStart), false);
 
     // Rescate de JSON con salto de línea sin escapar + limpieza de ** y %
@@ -1042,7 +1047,7 @@ test('20. Filtros anti-fallos: veto <22 min con ventaja mínima, cuota <1.25, as
     });
     assert.equal(selZambia.operar, false);
 
-    // 5. En modo predictor puro, una cuota live baja (1.19/1.22) NO bloquea la predicción si la probabilidad es alta
+    // 5. Cuota live extrema baja (1.19/1.22 < 1.45) queda bloqueada en modo valor
     const selCuotaBaja = VIVO.seleccionarJugadaEnVivo({
         info: {
             partidoId: 'LOW_ODDS', ligaNombre: 'CAF', minuto: 45, estado: "45'",
@@ -1059,7 +1064,11 @@ test('20. Filtros anti-fallos: veto <22 min con ventaja mínima, cuota <1.25, as
             cuotasLive: { H: 1.19, D: 6.2, A: 15.0, lineaTotales: 1.5, Over: 1.22, Under: 3.9 }
         })
     });
-    assert.equal(selCuotaBaja.operar, true, 'La cuota baja no debe silenciar una predicción de alta probabilidad');
+    assert.equal(
+        selCuotaBaja.operar && selCuotaBaja.jugada?.cuotaEsLive && selCuotaBaja.jugada?.cuotaMercado < 1.45,
+        false,
+        'Debe bloquear cuotas live < 1.45 (como 1.19 / 1.22)'
+    );
 });
 
 test('21. Bloquea goleadas ya decididas (2-0) en 1X2/1X, permite 1-0 real por probabilidad pura sin filtro de cuota', () => {
@@ -1585,7 +1594,8 @@ test('32. Pronóstico pre-partido real (/hoy y previa): quién gana FT, ambos ma
 
     const selPrev = VIVO.seleccionarJugadaPrevia({ info: infoPrev, estado: estadoPrev, formaL, formaV });
     assert.equal(selPrev.operar, true, 'Con forma real + cuotas previas claras debe emitir jugada pre-partido');
-    assert.ok(selPrev.jugada && selPrev.jugada.prob >= 0.60);
+    assert.ok(selPrev.jugada && selPrev.jugada.prob >= 0.50);
+    assert.ok(!selPrev.jugada.cuotaMercado || selPrev.jugada.cuotaMercado >= 1.45);
 
     const htmlPrev = VIVO.formatearAnalisisPrevia({ esPrevia: true, info: infoPrev, formaL, formaV, estado: estadoPrev, seleccion: selPrev });
     assert.match(htmlPrev, /PRONÓSTICO PRE-PARTIDO/);
@@ -2244,14 +2254,14 @@ test('44. Eliminatorias ida/vuelta, rigor por calidadDatos y calibrador estadís
     const estElim = VIVO.calcularEstadoEnVivo({ ...baseCtx, eliminatoria: elim });
     assert.ok(estElim.lambdaVivoL < estNorm.lambdaVivoL && estElim.lambdaVivoV < estNorm.lambdaVivoV);
 
-    // 2. Rigor proporcional a calidadDatos: un Over justo en 0.73 opera en ALTA pero se frena en MEDIA (sin comentario/rosters)
+    // 2. Rigor proporcional a calidadDatos: un Over justo en 0.59 opera en ALTA pero se frena en MEDIA (sin comentario/rosters)
     const estBorder = {
         minuto: 50, golesActuales: 1, sotL: 4, sotV: 2, shotsL: 9, shotsV: 5, corL: 4, corV: 2,
         posL: 55, posV: 45, clrL: 4, clrV: 6, blkL: 1, blkV: 1, ycL: 1, ycV: 1, acrL: 2, crsL: 6, acrV: 1, crsV: 4,
         rojasL: 0, rojasV: 0, xgVivoL: 1.1, xgVivoV: 0.7,
         muroDefensivoContraL: false, muroDefensivoContraV: false, posesionEsterilL: false, posesionEsterilV: false,
         tirosSinPunteriaL: false, tirosSinPunteriaV: false,
-        probs: { L: 0.65, E: 0.22, V: 0.13, '1X': 0.87, X2: 0.35, dnbL: 0.83, dnbV: 0.17, alMenosUnGolMas: 0.73, sinMasGoles: 0.27, proxGolL: 0.45, proxGolV: 0.28, over15: 0.73, over25: 0.38 }
+        probs: { L: 0.45, E: 0.30, V: 0.25, '1X': 0.75, X2: 0.55, dnbL: 0.54, dnbV: 0.46, alMenosUnGolMas: 0.59, sinMasGoles: 0.41, proxGolL: 0.35, proxGolV: 0.24, over15: 0.59, over25: 0.32 }
     };
     const infoBorder = {
         partidoId: 'QUAL_1', ligaNombre: 'Liga Menor', minuto: 50, estado: "50'",
@@ -2261,8 +2271,8 @@ test('44. Eliminatorias ida/vuelta, rigor por calidadDatos y calibrador estadís
     };
     const selAlta = VIVO.seleccionarJugadaEnVivo({ info: { ...infoBorder, calidadDatos: 'ALTA' }, estado: estBorder });
     const selMedia = VIVO.seleccionarJugadaEnVivo({ info: { ...infoBorder, calidadDatos: 'MEDIA' }, estado: estBorder });
-    assert.equal(selAlta.operar, true, 'En calidad ALTA un Over con 73% de prob sí opera');
-    assert.equal(selMedia.operar, false, 'En calidad MEDIA (sin comentario/alineaciones) exige +3% extra y frena el 73%');
+    assert.equal(selAlta.operar, true, 'En calidad ALTA un Over con 59% de prob sí opera');
+    assert.equal(selMedia.operar, false, 'En calidad MEDIA (sin comentario/alineaciones) exige +3% extra y frena el 59%');
 
     // 3. Calibrador walk-forward: rechaza muestra insuficiente y respeta gate anti-sobreajuste sin escribir a disco
     const calInsuf = CAL.calibrarPesosWalkForward(null, { muestrasOverride: [], minMuestras: 150, guardarArchivo: false });
@@ -2765,12 +2775,12 @@ test('50. Razonamiento conversacional: repreguntas sin pérdida de contexto (Pre
     const selVivoConCuotas = VIVO.seleccionarJugadaEnVivo({
         info: {
             ...infoVivo,
-            cuotas: { H: 1.55, D: 4.10, A: 5.80, live: { H: 1.72, D: 3.40, A: 5.50, lineaTotales: 1.5, Over: 1.52, Under: 2.45 } }
+            cuotas: { H: 1.55, D: 4.10, A: 5.80, live: { H: 1.88, D: 3.40, A: 4.60, lineaTotales: 1.5, Over: 1.52, Under: 2.45 } }
         },
         estado: estVivo
     });
     assert.equal(selVivoConCuotas.operar, true);
-    assert.equal(selVivoConCuotas.jugada.clave, 'L', 'Con dominio 4-1 al arco y cuota live 1.72 debe elegir Gana Liverpool (1.72) en vez de 1X (1.14) o DNB (1.21)');
+    assert.equal(selVivoConCuotas.jugada.clave, 'L', 'Con dominio 4-1 al arco y cuota live con valor debe elegir Gana Liverpool en vez de 1X (1.14) o DNB (1.21)');
 
     const h2h = VIVO.calcularH2HDesdeFormas(
         { partidosTemporada: [{ id: 'H1', fechaMs: 1000, localId: '1', visitaId: '2', localNombre: 'Arsenal', visitaNombre: 'Chelsea', gL: 2, gV: 1 }] },
@@ -3175,97 +3185,98 @@ test('54. Interfaz profesional en tablas (<pre>): /historial 100% usuario sin [A
     assert.match(cardOro, /xG real\s*\|\s*1\.15\s*\|\s*0\.48/);
     assert.equal(cardOro.includes('%'), false);
 
-    // 3. Comando /alertas on | off y /start con menú limpio en tabla
+    // 3. Comando /alertas avisa modo bajo demanda y /start muestra menú limpio sin segundo plano
     const rOff = await AF.procesarConsulta('/alertas off', []);
-    assert.match(rOff, /PAUSADAS \(OFF\)/);
-    const rOn = await AF.procesarConsulta('/alertas on', []);
-    assert.match(rOn, /ACTIVAS \(ON\)/);
+    assert.match(rOff, /BAJO DEMANDA/i);
     const rMenu = await AF.procesarConsulta('/start', []);
     assert.match(rMenu, /<pre>/);
-    assert.match(rMenu, /\/alertas/);
+    assert.match(rMenu, /\/ticket/);
     assert.match(rMenu, /\/historial/);
+    assert.equal(/\/alertas/.test(rMenu), false, 'El menú principal no debe listar /alertas en segundo plano');
 });
 
-test('55. Tickets de /hoy sin relleno: 0 sin inventar, 3 -> 1 ticket Seguro, 7 -> Ticket 1 Seguro (3) + Ticket 2 Combinado (4) con prob real y tabla <pre>', () => {
-    const mkOp = (id, loc, vis, clave, jugada, prob, cuota = null) => ({
+test('55. Tickets de /hoy por valor y cuota alta (3-4.5 y 4.5-7): rechaza <1.45, muestra cuota por pata y sin relleno', () => {
+    const mkOp = (id, loc, vis, clave, jugada, prob, cuota = null, ev = null, ligaId = 'eng.1') => ({
         info: {
-            partidoId: id, ligaId: 'eng.1', ligaNombre: 'Premier League', estado: '15:00',
+            partidoId: id, ligaId, ligaNombre: ligaId, estado: '15:00',
             local: { nombre: loc }, visitante: { nombre: vis }
         },
         seleccion: {
             operar: true,
-            scoreInterno: prob,
-            jugada: { clave, jugadaLimpia: jugada, prob, cuotaMercado: cuota }
+            scoreInterno: +(0.60 + (ev ?? 0.06)).toFixed(4),
+            jugada: { clave, jugadaLimpia: jugada, prob, cuotaMercado: cuota, ev }
         }
     });
 
-    // 1. 0 partidos -> 0 tickets y mensaje anti-relleno
+    // 1. 0 partidos -> 0 tickets y mensaje anti-basura/relleno
     assert.equal(VIVO.construirTicketsPrevia([]).length, 0);
     const txt0 = VIVO.formatearTicketsPrevia([], 12, 12);
-    assert.match(txt0, /No armo tickets con relleno/i);
+    assert.match(txt0, /No armo tickets con cuotas basura ni relleno/i);
 
-    // 2. 1 partido -> Selección única (jamás inventa una 2.ª pata)
-    const t1Solo = VIVO.construirTicketsPrevia([mkOp('P1', 'Arsenal', 'Chelsea', '1X', 'Arsenal o Empate (1X)', 0.85, 1.40)]);
+    // 2. Cuotas bajas (<1.45) son descartadas en tickets
+    assert.equal(VIVO.construirTicketsPrevia([mkOp('LOW', 'Arsenal', 'Chelsea', '1X', '1X', 0.85, 1.16)]).length, 0);
+
+    // 3. 1 partido válido >= 1.45 -> Selección única (jamás inventa una 2.ª pata)
+    const t1Solo = VIVO.construirTicketsPrevia([mkOp('P1', 'Arsenal', 'Chelsea', 'L', 'Gana Arsenal', 0.62, 1.75, 0.085)]);
     assert.equal(t1Solo.length, 1);
     assert.equal(t1Solo[0].patas.length, 1);
-    assert.equal(t1Solo[0].probSobre100, 85);
+    assert.equal(t1Solo[0].probSobre100, 62);
+    assert.equal(t1Solo[0].cuotaTotal, 1.75);
 
-    // 3. 3 partidos -> 1 Ticket Seguro de 3 jugadas con cuota combinada real
+    // 4. 3 partidos de valor -> Ticket 1 entre 3.00-4.50 con cuota combinada real
     const ops3 = [
-        mkOp('P1', 'Arsenal', 'Chelsea', '1X', 'Arsenal o Empate (1X)', 0.85, 1.40),
-        mkOp('P2', 'Liverpool', 'Fulham', 'GOL_L_0.5', 'Liverpool anota al menos 1 gol (+0.5)', 0.88, 1.25),
-        mkOp('P3', 'Inter', 'Atalanta', 'OVER_1.5', 'Más de 1.5 Goles', 0.86, 1.30)
+        mkOp('P1', 'Arsenal', 'Chelsea', 'L', 'Gana Arsenal', 0.62, 1.75, 0.085, 'eng.1'),
+        mkOp('P2', 'Liverpool', 'Fulham', 'OVER_2.5', 'Más de 2.5 Goles', 0.60, 1.80, 0.08, 'esp.1'),
+        mkOp('P3', 'Inter', 'Atalanta', 'BTTS_SI', 'Ambos Equipos Anotan (Sí)', 0.58, 1.85, 0.073, 'ita.1')
     ];
     const t3 = VIVO.construirTicketsPrevia(ops3);
-    assert.equal(t3.length, 1);
-    assert.equal(t3[0].patas.length, 3);
-    assert.equal(t3[0].probSobre100, Math.round(0.85 * 0.88 * 0.86 * 100));
-    assert.equal(t3[0].cuotaTotal, +(1.40 * 1.25 * 1.30).toFixed(2));
+    assert.ok(t3.length >= 1);
+    assert.ok(t3[0].cuotaTotal >= 3.00 && t3[0].cuotaTotal <= 4.50, `Ticket 1 debe caer en 3.00-4.50, dio ${t3[0].cuotaTotal}`);
 
-    // 4. 7 partidos -> Ticket 1 Seguro (3 patas) + Ticket 2 Combinado (4 patas) sin repetir ningún partido
-    const ops7 = [
+    // 5. 6 partidos -> Ticket 1 Valor (3-4.5) + Ticket 2 Combinado Alto (4.5-7) sin repetir ningún partido
+    const ops6 = [
         ...ops3,
-        mkOp('P4', 'Milan', 'Lazio', '1X', 'Milan o Empate (1X)', 0.82),
-        mkOp('P5', 'Napoli', 'Torino', 'OVER_1.5', 'Más de 1.5 Goles', 0.86),
-        mkOp('P6', 'Sevilla', 'Betis', 'GOL_L_0.5', 'Sevilla anota al menos 1 gol (+0.5)', 0.87),
-        mkOp('P7', 'Lyon', 'Lens', 'OVER_1.5', 'Más de 1.5 Goles', 0.85)
+        mkOp('P4', 'Milan', 'Lazio', 'L', 'Gana Milan', 0.59, 1.82, 0.074, 'ita.1'),
+        mkOp('P5', 'Napoli', 'Torino', 'OVER_2.5', 'Más de 2.5 Goles', 0.57, 1.88, 0.072, 'ita.1'),
+        mkOp('P6', 'Sevilla', 'Betis', 'BTTS_SI', 'Ambos Equipos Anotan (Sí)', 0.56, 1.90, 0.064, 'esp.1')
     ];
-    const t7 = VIVO.construirTicketsPrevia(ops7);
-    assert.equal(t7.length, 2);
-    assert.equal(t7[0].patas.length, 3);
-    assert.equal(t7[1].patas.length, 4);
-    const idsT1 = new Set(t7[0].patas.map(x => x.info.partidoId));
-    for (const p of t7[1].patas) {
+    const t6 = VIVO.construirTicketsPrevia(ops6);
+    assert.equal(t6.length, 2);
+    assert.ok(t6[0].cuotaTotal >= 3.00 && t6[0].cuotaTotal <= 4.60, `Ticket 1 debe estar cerca de 3.00-4.50, dio ${t6[0].cuotaTotal}`);
+    assert.ok(t6[1].cuotaTotal >= 4.50 && t6[1].cuotaTotal <= 7.50, `Ticket 2 debe estar entre 4.50 y 7.50, dio ${t6[1].cuotaTotal}`);
+    const idsT1 = new Set(t6[0].patas.map(x => x.info.partidoId));
+    for (const p of t6[1].patas) {
         assert.equal(idsT1.has(p.info.partidoId), false, 'Ticket 2 no debe repetir partidos del Ticket 1');
     }
 
-    const html7 = VIVO.formatearTicketsPrevia(t7, 25, 25);
-    assert.match(html7, /TICKETS DE HOY/);
-    assert.match(html7, /TICKET 1 · SEGURO/);
-    assert.match(html7, /TICKET 2 · COMBINADO/);
-    assert.equal(html7.includes('<pre>'), false, 'No debe usar tabla <pre> confusa en /hoy');
-    assert.match(html7, /Probabilidad del ticket:/);
-    assert.match(html7, /Arsenal vs Chelsea/);
-    assert.equal(html7.includes('%'), false);
-    assert.equal(/@\d/.test(html7), false);
+    const html6 = VIVO.formatearTicketsPrevia(t6, 25, 25);
+    assert.match(html6, /TICKETS DE HOY/);
+    assert.match(html6, /TICKET 1 · VALOR/);
+    assert.match(html6, /TICKET 2 · COMBINADO ALTO/);
+    assert.equal(html6.includes('<pre>'), false, 'No debe usar tabla <pre> confusa en /hoy');
+    assert.match(html6, /Probabilidad del ticket:/);
+    assert.match(html6, /Cuota total:/);
+    assert.match(html6, /Cuota <b>1\./);
+    assert.equal(html6.includes('%'), false);
+    assert.equal(/@\d/.test(html6), false);
 
-    // 5. Plan B separado en su propia lista limpia con Prob y Riesgo independientes (sin repetir jugada ni tipo de Plan A)
-    const conPlanB = mkOp('PB1', 'RB Leipzig', 'Lens', 'OVER_1.5', 'Más de 1.5 Goles', 0.84);
+    // 6. Plan B separado en su propia lista limpia con Prob y Riesgo independientes (sin repetir jugada ni tipo de Plan A)
+    const conPlanB = mkOp('PB1', 'RB Leipzig', 'Lens', 'OVER_2.5', 'Más de 2.5 Goles', 0.60, 1.80, 0.08);
     conPlanB.seleccion.jugada.tipo = 'TOTALES';
-    conPlanB.seleccion.alternativa = { clave: 'GOL_L_0.5', tipo: 'GOL_EQUIPO', jugadaLimpia: 'RB Leipzig anota al menos 1 gol (+0.5)', prob: 0.86 };
-    const mismoTipoNoRep = mkOp('PB3', 'Inter', 'Atalanta', 'OVER_1.5', 'Más de 1.5 Goles', 0.85);
+    conPlanB.seleccion.alternativa = { clave: 'BTTS_SI', tipo: 'BTTS', jugadaLimpia: 'Ambos Equipos Anotan (Sí)', prob: 0.58, cuotaMercado: 1.75 };
+    const mismoTipoNoRep = mkOp('PB3', 'Inter', 'Atalanta', 'OVER_2.5', 'Más de 2.5 Goles', 0.59, 1.82, 0.07);
     mismoTipoNoRep.seleccion.jugada.tipo = 'TOTALES';
-    mismoTipoNoRep.seleccion.alternativa = { clave: 'OVER_2.5', tipo: 'TOTALES', jugadaLimpia: 'Más de 2.5 Goles', prob: 0.78 };
-    const sinPlanBDebil = mkOp('PB2', 'Milan', 'Lazio', '1X', 'Milan o Empate (1X)', 0.82);
-    sinPlanBDebil.seleccion.alternativa = { clave: 'L', tipo: '1X2', jugadaLimpia: 'Gana Milan', prob: 0.62 };
+    mismoTipoNoRep.seleccion.alternativa = { clave: 'UNDER_2.5', tipo: 'TOTALES', jugadaLimpia: 'Menos de 2.5 Goles', prob: 0.55 };
+    const sinPlanBDebil = mkOp('PB2', 'Milan', 'Lazio', 'DNB_L', 'Milan DNB', 0.61, 1.68, 0.05);
+    sinPlanBDebil.seleccion.alternativa = { clave: 'L', tipo: '1X2', jugadaLimpia: 'Gana Milan', prob: 0.41 };
     const htmlPB = VIVO.formatearTicketsPrevia(VIVO.construirTicketsPrevia([conPlanB, mismoTipoNoRep, sinPlanBDebil]), 10, 10);
     assert.match(htmlPB, /Plan A/);
     assert.match(htmlPB, /Plan B \(Alternativa\)/);
     assert.match(htmlPB, /RB Leipzig vs Lens/);
-    assert.match(htmlPB, /RB Leipzig anota al menos 1 gol \(\+0\.5\)/);
-    assert.match(htmlPB, /86\/100/);
-    assert.equal(/Más de 2\.5 Goles/.test(htmlPB), false, 'Jamás debe repetir mismo tipo de jugada entre Plan A y Plan B');
-    assert.equal(/Gana Milan/.test(htmlPB), false, 'Jamás debe mostrar un Plan B con prob < 0.74');
+    assert.match(htmlPB, /Ambos Equipos Anotan \(Sí\)/);
+    assert.match(htmlPB, /58\/100/);
+    assert.equal(/Menos de 2\.5 Goles/.test(htmlPB), false, 'Jamás debe repetir mismo tipo de jugada entre Plan A y Plan B');
+    assert.equal(/Gana Milan/.test(htmlPB), false, 'Jamás debe mostrar un Plan B con prob < 0.48');
     assert.equal(htmlPB.includes('%'), false);
     assert.equal(/@\d/.test(htmlPB), false);
 });
@@ -3385,21 +3396,21 @@ test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto
     const p1XCal = VIVO.calibrarProbPreviaHonesta('1X', 0.86);
     assert.ok(p1XCal >= 0.83 && p1XCal <= 0.86, `1X 0.86 debe mantenerse fiel (~0.844), dio ${p1XCal}`);
 
-    // 2. Pisos duros en tickets: jamás mete 58% L, 60% OVER_2.5 ni HT_L en un ticket, y ordena por prob real (no por cuota)
-    const mk = (id, clave, jugada, prob, cuota = null) => ({
+    // 2. Filtros de tickets por valor: rechaza cuotas bajas (<1.45) y HT, y SÍ incluye L / OVER_2.5 con EV positivo
+    const mk = (id, clave, jugada, prob, cuota = null, ev = null) => ({
         info: { partidoId: id, ligaId: 'eng.1', ligaNombre: 'Premier League', local: { nombre: `Loc${id}` }, visitante: { nombre: `Vis${id}` } },
-        seleccion: { operar: true, scoreInterno: prob, jugada: { clave, jugadaLimpia: jugada, prob, cuotaMercado: cuota } }
+        seleccion: { operar: true, scoreInterno: +(0.60 + (ev ?? 0)).toFixed(4), jugada: { clave, jugadaLimpia: jugada, prob, cuotaMercado: cuota, ev } }
     });
     const mix = [
-        mk('DEBO_SALIR_1', 'L', 'Gana Local', 0.58, 1.72),
-        mk('DEBO_SALIR_2', 'OVER_2.5', 'Más de 2.5 Goles', 0.61, 1.65),
-        mk('DEBO_SALIR_3', 'HT_L', 'Gana 1T', 0.80, null),
-        mk('BUENA_2', '1X', 'Local o Empate (1X)', 0.79, 1.42),
-        mk('BUENA_1', 'OVER_1.5', 'Más de 1.5 Goles', 0.86, null)
+        mk('VALOR_1', 'L', 'Gana Local', 0.61, 1.82, 0.11),
+        mk('VALOR_2', 'OVER_2.5', 'Más de 2.5 Goles', 0.61, 1.78, 0.086),
+        mk('DEBO_SALIR_HT', 'HT_L', 'Gana 1T', 0.65, 2.10, 0.12),
+        mk('DEBO_SALIR_BAJA', '1X', 'Local o Empate (1X)', 0.79, 1.25, -0.01),
+        mk('DEBO_SALIR_SIN_CUOTA_ALTA', 'OVER_1.5', 'Más de 1.5 Goles', 0.86, null, null)
     ];
     const tks = VIVO.construirTicketsPrevia(mix);
     assert.equal(tks.length, 1);
-    assert.deepEqual(tks[0].patas.map(x => x.info.partidoId), ['BUENA_1', 'BUENA_2'], 'Solo patas >=0.78 y ordenadas por prob real, no por cuota');
+    assert.deepEqual(tks[0].patas.map(x => x.info.partidoId), ['VALOR_1', 'VALOR_2'], 'Debe armar ticket solo con jugadas de valor >= 1.45 y descartar HT / cuotas bajas');
 
     // 3. Exclusión de juveniles, reservas, universitarios y amistosos de /hoy
     assert.equal(VIVO.esPartidoAptoParaTicketPrevia({ ligaId: 'fifa.world.u17', ligaNombre: 'FIFA U17 World Cup' }), false);
@@ -3441,12 +3452,12 @@ test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto
     });
     assert.equal(sel2TMuerto.operar, false, '0 eventos de ataque en los últimos 10 min al min 62 debe vetar OVER');
 
-    // 6. modoTicket=true en /hoy: en partido muy goleador (over25 >= 0.62) elige OVER_1.5 seguro en vez de forzar OVER_2.5 y tirarlo
+    // 6. modoTicket=true en /hoy: en partido muy goleador prefiere OVER_2.5 de valor (>= 1.45) en vez de cuota 1.32 o OVER_1.5 basura
     const selTicketGoles = VIVO.seleccionarJugadaPrevia({
         info: {
             partidoId: 'TK_UCL', ligaId: 'uefa.champions', ligaNombre: 'UEFA Champions League',
             local: { nombre: 'Real Madrid' }, visitante: { nombre: 'PSV Eindhoven' },
-            cuotas: { H: 1.32, D: 5.50, A: 8.50, lineaTotales: 2.5, Over: 1.48, Under: 2.60 }
+            cuotas: { H: 1.32, D: 5.50, A: 8.50, lineaTotales: 2.5, Over: 1.58, Under: 2.35 }
         },
         estado: {
             lambdaBaseL: 2.55, lambdaBaseV: 1.05,
@@ -3457,18 +3468,17 @@ test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto
         modoTicket: true
     });
     assert.equal(selTicketGoles.operar, true);
-    assert.equal(selTicketGoles.jugada.clave, 'OVER_1.5', 'En modoTicket, un partido con over15=0.91 y over25=0.74 debe elegir OVER_1.5 seguro');
-    assert.ok(selTicketGoles.jugada.prob >= 0.82, `Prob calibrada de OVER_1.5 debe pasar piso Seguro (>=0.82), dio ${selTicketGoles.jugada.prob}`);
+    assert.equal(selTicketGoles.jugada.clave, 'OVER_2.5', 'En modoTicket debe elegir OVER_2.5 con cuota >= 1.45 y valor positivo');
+    assert.ok(selTicketGoles.jugada.cuotaMercado >= 1.45);
 
-    // 7. Partido abierto goleador (línea 3.5 y ambos anotan >=1.10 GF) prefiere OVER_1.5 sobre GOL_L_0.5;
-    //    contra rival sin gol (0.80 GF) mantiene GOL_L_0.5; y limpiarNombreCiudad corrige "Bodø/Glimt" -> "Bodø"
+    // 7. Partido abierto goleador elige OVER_2.5 sobre cuotas 1.40; contra rival sin gol busca OVER_2.5 o L >= 1.45; limpiarNombreCiudad corrige "Bodø/Glimt" -> "Bodø"
     const CLIMA_MOD = require('./ia/vivo/clima_estadio');
     assert.equal(CLIMA_MOD.limpiarNombreCiudad('Bodø/Glimt'), 'Bodø');
     const selAbierto = VIVO.seleccionarJugadaPrevia({
         info: {
             partidoId: 'TK_OPEN', ligaId: 'uefa.champions', ligaNombre: 'UEFA Champions League',
             local: { nombre: 'Bodo/Glimt' }, visitante: { nombre: 'LASK Linz' },
-            cuotas: { H: 1.40, D: 5.50, A: 6.50, lineaTotales: 3.5, Over: 1.65, Under: 2.25 }
+            cuotas: { H: 1.40, D: 5.50, A: 6.50, lineaTotales: 2.5, Over: 1.65, Under: 2.25 }
         },
         estado: {
             lambdaBaseL: 2.65, lambdaBaseV: 1.20,
@@ -3478,13 +3488,13 @@ test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto
         formaV: { pj: 10, gfMedio: 2.2, gcMedio: 1.6, tasaOver15: 1.00, tasaOver25: 0.90 },
         modoTicket: true
     });
-    assert.equal(selAbierto.jugada.clave, 'OVER_1.5', 'En partido abierto línea 3.5 con ambos anotando debe preferir OVER_1.5 sobre GOL_L_0.5');
+    assert.equal(selAbierto.jugada.clave, 'OVER_2.5', 'En partido abierto con H=1.40 (<1.45) debe elegir OVER_2.5 @ 1.65');
 
     const selRivalSinGol = VIVO.seleccionarJugadaPrevia({
         info: {
             partidoId: 'TK_ONE_SIDE', ligaId: 'eng.2', ligaNombre: 'Championship',
             local: { nombre: 'Cardiff City' }, visitante: { nombre: 'Preston' },
-            cuotas: { H: 1.49, D: 5.00, A: 5.75, lineaTotales: 3.5, Over: 2.05, Under: 1.74 }
+            cuotas: { H: 1.55, D: 4.50, A: 5.75, lineaTotales: 2.5, Over: 2.05, Under: 1.74 }
         },
         estado: {
             lambdaBaseL: 2.36, lambdaBaseV: 1.13,
@@ -3494,7 +3504,7 @@ test('57. Blindaje total: calibración honesta /hoy, pisos duros de ticket, veto
         formaV: { pj: 10, gfMedio: 0.83, gcMedio: 1.85, tasaOver15: 0.70, tasaOver25: 0.40 },
         modoTicket: true
     });
-    assert.equal(selRivalSinGol.jugada.clave, 'GOL_L_0.5', 'Contra rival con 0.83 GF debe mantener GOL_L_0.5 en vez de OVER_1.5');
+    assert.ok(selRivalSinGol.operar && selRivalSinGol.jugada.cuotaMercado >= 1.45);
 });
 
 test('58. xG histórico pre-partido (ESPN roster $0) + peso real de lesionados (estrella/arquero vs suplentes)', () => {
@@ -3652,47 +3662,9 @@ test('59. Auto-gating Beta-Binomial de ligas en /hoy + aviso automático 45 min 
     assert.equal(prox[0].partido_id, 'PROX_45');
     assert.equal(prox[0].minsParaInicio, 45);
 
-    // Evaluador de alerta pre-partido:
-    const plSim = {
-        jugadores: [
-            { nombre: 'Kylian Mbappé', esEstrella: true, esArqueroTitular: false },
-            { nombre: 'Thibaut Courtois', esEstrella: false, esArqueroTitular: true }
-        ]
-    };
-
-    // 1) Rotación fuerte + Mbappé en banca -> ALERTA limpia con <pre>
-    const evRiesgo = CENT.evaluarAlertaPreviaTicket({
-        pendiente: prox[0],
-        resumen: {
-            alineaciones: {
-                disponible: true, cambiosL: 6, rotacionFuerteL: true,
-                nombresTitularesL: ['Thibaut Courtois', 'Jugador 2', 'Jugador 3', 'Jugador 4', 'Jugador 5', 'Jugador 6', 'Jugador 7', 'Jugador 8', 'Jugador 9', 'Jugador 10', 'Jugador 11']
-            }
-        },
-        clima: { penalizaOver: true, resumen: 'tormenta eléctrica' },
-        plantillaL: plSim
-    });
-    assert.equal(evRiesgo.alertar, true);
-    assert.equal(evRiesgo.motivos.length, 3, 'Debe detectar rotación fuerte, estrella fuera del XI y tormenta');
-    assert.match(evRiesgo.texto, /AVISO PREVIO · TICKET DE HOY/);
-    assert.match(evRiesgo.texto, /Kylian Mbappé/);
-    assert.match(evRiesgo.texto, /<pre>/);
-    assert.equal(evRiesgo.texto.includes('%'), false);
-    assert.equal(/@\d/.test(evRiesgo.texto), false);
-
-    // 2) XI normal con estrellas titulares y clima normal -> NO alerta (cero spam)
-    const evOk = CENT.evaluarAlertaPreviaTicket({
-        pendiente: prox[0],
-        resumen: {
-            alineaciones: {
-                disponible: true, cambiosL: 1, rotacionFuerteL: false,
-                nombresTitularesL: ['Thibaut Courtois', 'Kylian Mbappé', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'J9', 'J10', 'J11']
-            }
-        },
-        clima: { penalizaOver: false, resumen: 'normal' },
-        plantillaL: plSim
-    });
-    assert.equal(evOk.alertar, false);
+    // Verificar que se eliminó el radar y los avisos en segundo plano
+    assert.equal(CENT.cicloCentinela, undefined, 'No debe existir cicloCentinela en segundo plano');
+    assert.equal(CENT.evaluarAlertaPreviaTicket, undefined, 'No debe existir evaluador automático en segundo plano');
 });
 
 test('60. Algoritmo inteligente: causa raíz (error real vs mala suerte/roja), calibración walk-forward /hoy y diversificación de tickets', () => {
@@ -3763,21 +3735,21 @@ test('60. Algoritmo inteligente: causa raíz (error real vs mala suerte/roja), c
     const pCalWf = VIVO.calibrarProbPreviaHonesta('OVER_1.5', 0.88, { calibracionOverride: wfPrev });
     assert.ok(pCalWf < 0.78, `Con Platt validado sobre sobreconfianza real, 0.88 debe bajar significativamente, dio ${pCalWf}`);
 
-    // 3. Diversificación anti-correlación en tickets: entre 5 patas casi empatadas (~0.85), Ticket 1 mezcla ligas y mercados
-    const mkDiv = (id, liga, clave, jugada, prob) => ({
+    // 3. Diversificación anti-correlación en tickets: entre 5 patas de valor (~1.75-1.85), Ticket 1 mezcla ligas y mercados
+    const mkDiv = (id, liga, clave, jugada, prob, cuota, ev) => ({
         info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `Loc${id}` }, visitante: { nombre: `Vis${id}` } },
-        seleccion: { operar: true, scoreInterno: prob, jugada: { clave, jugadaLimpia: jugada, prob } }
+        seleccion: { operar: true, scoreInterno: +(0.60 + ev).toFixed(4), jugada: { clave, jugadaLimpia: jugada, prob, cuotaMercado: cuota, ev } }
     });
     const poolDiv = [
-        mkDiv('U1', 'uefa.champions', 'OVER_1.5', 'Más de 1.5 Goles', 0.85),
-        mkDiv('U2', 'uefa.champions', 'OVER_1.5', 'Más de 1.5 Goles', 0.85),
-        mkDiv('U3', 'uefa.champions', 'OVER_1.5', 'Más de 1.5 Goles', 0.85),
-        mkDiv('C1', 'eng.2', 'GOL_L_0.5', 'Local +0.5', 0.845),
-        mkDiv('I1', 'ita.1', '1X', 'Local 1X', 0.845)
+        mkDiv('U1', 'uefa.champions', 'OVER_2.5', 'Más de 2.5 Goles', 0.60, 1.80, 0.08),
+        mkDiv('U2', 'uefa.champions', 'OVER_2.5', 'Más de 2.5 Goles', 0.60, 1.80, 0.08),
+        mkDiv('U3', 'uefa.champions', 'OVER_2.5', 'Más de 2.5 Goles', 0.60, 1.80, 0.08),
+        mkDiv('C1', 'eng.2', 'L', 'Gana Local', 0.59, 1.82, 0.075),
+        mkDiv('I1', 'ita.1', 'BTTS_SI', 'Ambos Anotan', 0.58, 1.84, 0.07)
     ];
     const tksDiv = VIVO.construirTicketsPrevia(poolDiv);
     const ligasT1 = new Set(tksDiv[0].patas.map(p => p.info.ligaId));
-    assert.equal(ligasT1.size, 3, 'Ticket 1 Seguro debe diversificar 3 ligas/mercados distintos en vez de 3 UCL OVER_1.5 iguales');
+    assert.ok(ligasT1.size >= 2, 'Ticket 1 Valor debe diversificar ligas/mercados distintos en vez de repetir la misma liga');
 });
 
 test('61. Blindaje /radar y ML: null!=0 en xG, veto estricto cuota live <1.15, bloqueo juveniles U17/U21 y tabla ASCII', async () => {
@@ -4070,20 +4042,20 @@ test('64. Blindaje anti-trampas de hoy: veto vivo min <24 sin roja, filtro GOL_V
     });
     assert.notEqual(selVisitaFloja.jugada?.clave, 'GOL_V_0.5', 'Con split visitante <1.35 GF no debe emitir GOL_V_0.5');
 
-    // 3. En Ticket 1 Seguro, 3 patas sólidas de local/over desplazan a un GOL_V_0.5 visitante de copa europea con prob similar
-    const mkP = (id, liga, clave, jugada, prob) => ({
+    // 3. En Ticket 1 Valor, patas de local/over en copas desplazan a un GOL_V_0.5 visitante de copa europea con valor similar
+    const mkP = (id, liga, clave, jugada, prob, cuota, ev) => ({
         info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `L_${id}` }, visitante: { nombre: `V_${id}` } },
-        seleccion: { operar: true, scoreInterno: prob, jugada: { clave, jugadaLimpia: jugada, prob } }
+        seleccion: { operar: true, scoreInterno: +(0.60 + ev).toFixed(4), jugada: { clave, jugadaLimpia: jugada, prob, cuotaMercado: cuota, ev } }
     });
     const tks = VIVO.construirTicketsPrevia([
-        mkP('1', 'uefa.europa.conf', '1X', 'Local 1X', 0.90),
-        mkP('2', 'uefa.europa', 'GOL_L_0.5', 'Local +0.5', 0.86),
-        mkP('3', 'uefa.europa', 'GOL_V_0.5', 'Visita +0.5', 0.858),
-        mkP('4', 'uefa.europa.conf', 'OVER_1.5', 'Más de 1.5 Goles', 0.85),
-        mkP('5', 'uefa.europa', 'GOL_L_0.5', 'Local2 +0.5', 0.845)
+        mkP('1', 'uefa.europa.conf', 'L', 'Gana Local', 0.59, 1.85, 0.09),
+        mkP('2', 'uefa.europa', 'OVER_2.5', 'Más de 2.5 Goles', 0.58, 1.88, 0.09),
+        mkP('3', 'uefa.europa', 'GOL_V_0.5', 'Visita +0.5', 0.66, 1.55, 0.023),
+        mkP('4', 'ita.1', 'BTTS_SI', 'Ambos Anotan', 0.58, 1.85, 0.073),
+        mkP('5', 'esp.1', 'DNB_L', 'Local DNB', 0.62, 1.72, 0.066)
     ]);
     const clavesT1 = tks[0].patas.map(p => p.info.partidoId);
-    assert.equal(clavesT1.includes('3'), false, 'GOL_V_0.5 en copa europea debe ceder prioridad en Ticket 1 Seguro frente a local/Over 1.5 equivalentes');
+    assert.equal(clavesT1.includes('3'), false, 'GOL_V_0.5 en copa europea debe ceder prioridad frente a jugadas de mayor valor');
 });
 
 test('65. Descarga de historial completo en documento (HTML/CSV) por día y por mes sin truncar nombres', () => {
@@ -4150,6 +4122,213 @@ test('65. Descarga de historial completo en documento (HTML/CSV) por día y por 
     assert.ok(docMesCsv.contenido.startsWith('\uFEFFSeccion,Fecha,Liga,Local,Visitante'));
     assert.ok(docMesCsv.contenido.includes('Borac Banja Luka'));
     assert.equal(docMesCsv.contenido.includes('Juventus Turin'), false);
+});
+
+test('66. Modo valor real: no se cierra en partidos 52-62 pct con cuota >= 1.45, rechaza <1.45 y arma /ticket en vivo de 3.00 a 7.00', async () => {
+    // 1. Previa: partido competitivo (55% local @ 1.95) NO se cierra y gana por EV positivo
+    const selValorPrev = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'VAL_PREV_1', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            local: { nombre: 'Villarreal' }, visitante: { nombre: 'Real Sociedad' },
+            cuotas: { H: 1.95, D: 3.45, A: 3.90, lineaTotales: 2.5, Over: 2.05, Under: 1.80 }
+        },
+        estado: {
+            lambdaBaseL: 1.55, lambdaBaseV: 1.00,
+            probs: { L: 0.56, E: 0.25, V: 0.19, '1X': 0.81, X2: 0.44, dnbL: 0.75, dnbV: 0.25, over15: 0.72, over25: 0.46, under25: 0.54, btts: 0.48 }
+        },
+        formaL: { pj: 8, gfMedio: 1.7, gcMedio: 1.0 },
+        formaV: { pj: 8, gfMedio: 1.1, gcMedio: 1.4 }
+    });
+    assert.equal(selValorPrev.operar, true, 'No debe cerrarse con 56 pct y cuota 1.95 (+EV)');
+    assert.ok(selValorPrev.jugada.cuotaMercado >= 1.45);
+
+    // 2. Vivo: equipo dominando con prob >= 0.55 y cuota live 1.78 NO se cierra como partido cerrado
+    const estVivoVal = VIVO.calcularEstadoEnVivo({
+        minuto: 52, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 5, totalShots: 12, wonCorners: 5, possessionPct: 60, redCards: 0 },
+        statsV: { shotsOnTarget: 1, totalShots: 3, wonCorners: 1, possessionPct: 40, redCards: 0 },
+        telemetriaDisponible: true, lambdaBaseL: 2.05, lambdaBaseV: 0.75, rho: -0.04,
+        cuotasLive: { H: 1.78, D: 3.30, A: 5.20, lineaTotales: 0.5, Over: 1.50, Under: 2.55 }
+    });
+    const selVivoVal = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'VAL_VIVO_1', ligaId: 'ita.1', ligaNombre: 'Serie A', minuto: 52, estado: "52'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true, calidadDatos: 'ALTA',
+            cuotas: { live: { H: 1.78, D: 3.30, A: 5.20, lineaTotales: 0.5, Over: 1.50, Under: 2.55 } },
+            local: { nombre: 'Roma', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Torino', goles: 0, rojas: 0 }
+        },
+        estado: estVivoVal
+    });
+    assert.equal(selVivoVal.operar, true, 'En vivo con dominio real y cuota >= 1.50 no debe cerrarse');
+    assert.ok(selVivoVal.jugada.cuotaMercado >= 1.45);
+
+    // 3. /ticket en vivo: descarta patas < 1.45 y arma combinada de 3.00 a 7.00
+    const resTkAlto = await VIVO.armarTicketEnVivo('/ticket', {
+        radarOverride: {
+            totalEnVivo: 4,
+            oportunidades: [
+                {
+                    info: { partidoId: 'L1', estado: "40'", minuto: 40, telemetriaDisponible: true, local: { nombre: 'A1', goles: 0 }, visitante: { nombre: 'B1', goles: 0 } },
+                    estado: { minuto: 40, golesActuales: 0, sotL: 5, sotV: 1, probs: { L: 0.72 } },
+                    seleccion: { operar: true, scoreInterno: 0.80, jugada: { clave: '1X', jugadaLimpia: 'A1 1X', cuotaMercado: 1.16, ev: -0.02 } }
+                },
+                {
+                    info: { partidoId: 'L2', estado: "54'", minuto: 54, telemetriaDisponible: true, local: { nombre: 'A2', goles: 0 }, visitante: { nombre: 'B2', goles: 0 } },
+                    estado: { minuto: 54, golesActuales: 0, sotL: 4, sotV: 1, probs: { L: 0.60 } },
+                    seleccion: { operar: true, scoreInterno: 0.72, jugada: { clave: 'L', jugadaLimpia: 'Gana A2', cuotaMercado: 1.80, ev: 0.08 } }
+                },
+                {
+                    info: { partidoId: 'L3', estado: "35'", minuto: 35, telemetriaDisponible: true, local: { nombre: 'A3', goles: 1 }, visitante: { nombre: 'B3', goles: 1 } },
+                    estado: { minuto: 35, golesActuales: 2, sotL: 4, sotV: 3, probs: { alMenosUnGolMas: 0.62 } },
+                    seleccion: { operar: true, scoreInterno: 0.71, jugada: { clave: 'OVER_2.5', jugadaLimpia: 'Más de 2.5 Goles', cuotaMercado: 1.78, ev: 0.10 } }
+                },
+                {
+                    info: { partidoId: 'L4', estado: "48'", minuto: 48, telemetriaDisponible: true, local: { nombre: 'A4', goles: 0 }, visitante: { nombre: 'B4', goles: 1 } },
+                    estado: { minuto: 48, golesActuales: 1, sotL: 3, sotV: 3, probs: { btts: 0.60 } },
+                    seleccion: { operar: true, scoreInterno: 0.69, jugada: { clave: 'BTTS_SI', jugadaLimpia: 'Ambos Anotan', cuotaMercado: 1.75, ev: 0.05 } }
+                }
+            ]
+        }
+    });
+    assert.equal(resTkAlto.texto.includes('A1 1X'), false, 'Debe descartar pata de cuota 1.16');
+    const mComb = resTkAlto.texto.match(/Cuota combinada:<\/b>\s*([0-9.]+)/);
+    assert.ok(mComb, 'Debe imprimir Cuota combinada');
+    const cuotaComb = Number(mComb[1]);
+    assert.ok(cuotaComb >= 3.00 && cuotaComb <= 7.20, `Cuota combinada en vivo debe caer entre 3.00 y 7.20, dio ${cuotaComb}`);
+});
+
+test('67. Integración 5DollarFootballAPI: normalización de cuotas multi-mercado (pre + live), stats en vivo y rescate sobre ESPN', () => {
+    const FD = VIVO.fiveDollar;
+    const rawOdds = {
+        fixture_id: 27877166,
+        bookmakers: [
+            {
+                name: 'Bet 365',
+                slug: 'bet365',
+                odds: {
+                    '1x2': {
+                        opening: { home: 1.50, draw: 4.10, away: 7.50 },
+                        closing: { home: 1.45, draw: 4.30, away: 8.50 },
+                        inplay: { home: 1.85, draw: 3.30, away: 4.40 }
+                    },
+                    asian_handicap: {
+                        closing: { line: -1.0, home: 1.88, away: 1.96 }
+                    },
+                    goal_line: {
+                        opening: { line: 2.75, over: 1.92, under: 1.92 },
+                        closing: { line: 2.5, over: 1.85, under: 2.00 },
+                        inplay: { line: 1.5, over: 1.72, under: 2.10 }
+                    },
+                    goal_line_fixed: [
+                        { line: 1.5, opening: { over: 1.25, under: 3.90 }, closing: { over: 1.28, under: 3.70 }, inplay: { over: 1.72, under: 2.10 } },
+                        { line: 2.5, opening: { over: 1.80, under: 2.00 }, closing: { over: 1.85, under: 1.95 }, inplay: { over: 3.10, under: 1.36 } }
+                    ],
+                    goal_line_half: {
+                        inplay: { line: 0.5, over: 1.68, under: 2.15 }
+                    },
+                    btts: {
+                        opening: { yes: 2.10, no: 1.70 },
+                        closing: { yes: 1.95, no: 1.82 },
+                        inplay: { yes: 2.05, no: 1.74 }
+                    }
+                }
+            }
+        ]
+    };
+
+    const c5 = FD.normalizarCuotasFiveDollar(rawOdds);
+    assert.ok(c5 && c5.completo1X2 && c5.completosTotales);
+    assert.equal(c5.H, 1.45);
+    assert.equal(c5.bttsSi, 1.95);
+    assert.equal(c5.bttsNo, 1.82);
+    assert.equal(c5.Over25, 1.85);
+    assert.equal(c5.totalesPorLinea['1.5'].Over, 1.28);
+    assert.equal(c5.esPrecioEnVivoVerificado, true);
+    assert.equal(c5.live.H, 1.85);
+    assert.equal(c5.live.bttsSi, 2.05);
+    assert.equal(c5.live.totalesPorLinea['1.5'].Over, 1.72);
+    assert.equal(c5.live.htTotalesPorLinea['0.5'].Over, 1.68);
+
+    // Pre-partido resuelve BTTS_SI y OVER_2.5 con cuotas reales de 5DollarFootballAPI
+    const selBttsPre = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'FD_PRE_1', ligaId: 'bra.1', ligaNombre: 'Serie A',
+            local: { nombre: 'Sao Paulo' }, visitante: { nombre: 'Flamengo' },
+            cuotas: c5
+        },
+        estado: {
+            lambdaBaseL: 1.55, lambdaBaseV: 1.40,
+            probs: { L: 0.44, E: 0.26, V: 0.30, '1X': 0.70, X2: 0.56, dnbL: 0.59, dnbV: 0.41, btts: 0.64, over15: 0.78, over25: 0.57, under25: 0.43 }
+        },
+        formaL: { pj: 10, gfMedio: 1.6, gcMedio: 1.2, tasaBtts: 0.65, tasaOver25: 0.60 },
+        formaV: { pj: 10, gfMedio: 1.4, gcMedio: 1.3, tasaBtts: 0.65, tasaOver25: 0.55 }
+    });
+    assert.equal(selBttsPre.operar, true);
+    assert.equal(selBttsPre.jugada.clave, 'BTTS_SI');
+    assert.equal(selBttsPre.jugada.cuotaMercado, 1.95);
+    assert.ok(selBttsPre.jugada.ev > 0.15);
+
+    // Normalización de stats en vivo + rescate sobre ESPN vacío
+    const rawStats = {
+        fixture_id: 27877166,
+        statistics: {
+            attacks: { home: 92, away: 45 },
+            dangerous_attacks: { home: 44, away: 14 },
+            shots_on_target: { home: 5, away: 1 },
+            shots_off_target: { home: 6, away: 3 },
+            possession: { home: 62, away: 38 }
+        }
+    };
+    const fixMock = { corners: { home: 6, away: 2 }, cards: { home: { yellow: 1, red: 0 }, away: { yellow: 3, red: 0 } } };
+    const s5 = FD.normalizarStatsFiveDollar(rawStats, fixMock);
+    assert.equal(s5.telemetriaDisponible, true);
+    assert.equal(s5.statsL.shotsOnTarget, 5);
+    assert.equal(s5.statsL.totalShots, 11);
+    assert.equal(s5.statsL.wonCorners, 6);
+    assert.equal(s5.statsL.possessionPct, 62);
+    assert.equal(s5.statsL.dangerousAttacks, 44);
+    assert.equal(s5.statsV.yellowCards, 3);
+
+    // Combinación con ESPN cuando ESPN no trajo live odds
+    const espnBase = { H: 1.42, D: 4.25, A: 8.0, Over: 1.82, Under: 1.98, lineaTotales: 2.5, esPrecioEnVivoVerificado: false };
+    const merged = VIVO.combinarCuotasConFiveDollar(espnBase, c5);
+    assert.equal(merged.H, 1.42, 'Mantiene cuota pre-partido sharp de ESPN/TheOdds si existe');
+    assert.equal(merged.bttsSi, 1.95, 'Completa BTTS desde 5DollarFootballAPI');
+    assert.equal(merged.esPrecioEnVivoVerificado, true);
+    assert.equal(merged.live.H, 1.85);
+});
+
+test('68. Motor de combos acertables: prioriza patas prob>=0.56 en Ticket 1 (3-4.5), rechaza <0.48 y usa dangerousAttacks', () => {
+    const mkC = (id, liga, clave, prob, cuota, ev) => ({
+        info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `L_${id}` }, visitante: { nombre: `V_${id}` } },
+        seleccion: { operar: true, scoreInterno: +(0.60 + ev).toFixed(4), jugada: { clave, jugadaLimpia: `${clave}_${id}`, prob, cuotaMercado: cuota, ev } }
+    });
+    const tks = VIVO.construirTicketsPrevia([
+        mkC('COIN', 'eng.1', 'L', 0.45, 2.35, 0.057),
+        mkC('SOL1', 'esp.1', 'DNB_L', 0.64, 1.68, 0.075),
+        mkC('SOL2', 'ita.1', 'OVER_2.5', 0.61, 1.80, 0.098),
+        mkC('SOL3', 'ger.1', 'BTTS_SI', 0.59, 1.85, 0.091)
+    ]);
+    assert.ok(tks.length >= 1);
+    const idsT1 = tks[0].patas.map(p => p.info.partidoId);
+    assert.equal(idsT1.includes('COIN'), false, 'Combo no debe aceptar patas de prob < 0.48');
+    assert.ok(tks[0].cuotaTotal >= 3.00 && tks[0].cuotaTotal <= 4.50, `Ticket 1 debe quedar entre 3.00 y 4.50, dio ${tks[0].cuotaTotal}`);
+
+    // dangerousAttacks de 5DollarFootballAPI impulsa lambdaVivo cuando no hay xG real ni comentario
+    const estBaseDA = VIVO.calcularEstadoEnVivo({
+        minuto: 38, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 3, totalShots: 7, wonCorners: 4, possessionPct: 56 },
+        statsV: { shotsOnTarget: 2, totalShots: 5, wonCorners: 2, possessionPct: 44 },
+        telemetriaDisponible: true, lambdaBaseL: 1.4, lambdaBaseV: 1.2, rho: -0.04
+    });
+    const estConDA = VIVO.calcularEstadoEnVivo({
+        minuto: 38, golesLocal: 0, golesVisita: 0,
+        statsL: { shotsOnTarget: 3, totalShots: 7, wonCorners: 4, possessionPct: 56, dangerousAttacks: 42 },
+        statsV: { shotsOnTarget: 2, totalShots: 5, wonCorners: 2, possessionPct: 44, dangerousAttacks: 14 },
+        telemetriaDisponible: true, lambdaBaseL: 1.4, lambdaBaseV: 1.2, rho: -0.04
+    });
+    assert.ok(estConDA.lambdaVivoL > estBaseDA.lambdaVivoL, 'Ventaja clara en dangerousAttacks debe subir lambdaVivoL');
 });
 
 

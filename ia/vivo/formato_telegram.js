@@ -8,6 +8,8 @@
  */
 
 const U = require('../util');
+const ARMADOR = require('./armador_tickets');
+const BANCA = require('./banca_kelly');
 let CONOCIMIENTO = null;
 try { CONOCIMIENTO = require('../conocimiento_vivo'); } catch (e) { /* opcional */ }
 
@@ -91,6 +93,14 @@ function formatearAnalisisEnVivo(analisis) {
     const cuotaTxt = (j.cuotaEsLive && j.cuotaMercado !== null && j.cuotaMercado !== undefined && Number(j.cuotaMercado) > 1.01)
         ? ` | Ref. live ${Number(j.cuotaMercado).toFixed(2)}`
         : '';
+    let stakeLinea = '';
+    if (j.cuotaEsLive && j.cuotaMercado >= 1.45 && Number(j.ev) >= 0) {
+        const cfgBanca = BANCA.obtenerBancaUsuario();
+        const sk = BANCA.calcularKellyStake(j.probBruta ?? j.probModelo ?? seleccion.scoreInterno, j.cuotaMercado, {
+            evMin: 0, evOverride: Number(j.ev), banca: cfgBanca.monto, moneda: cfgBanca.moneda, maxPct: cfgBanca.maxPctSimple
+        });
+        if (sk?.apto) stakeLinea = `\n${BANCA.formatearStakeTexto({ ...sk, cuotaTotal: j.cuotaMercado })}`;
+    }
     const alt = seleccion.alternativa
         ? `\n<b>Alternativa:</b> ${seleccion.alternativa.jugadaLimpia}`
         : '';
@@ -99,7 +109,7 @@ function formatearAnalisisEnVivo(analisis) {
         : 'PRONÓSTICO';
     const notaAlerta = seleccion.cambioTesisNota ? `\n${seleccion.cambioTesisNota}` : '';
 
-    return `${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${alt}${lineaPorQue}${notaAlerta}${lineaIncidencias}${datosCancha}`
+    return `${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${stakeLinea}${alt}${lineaPorQue}${notaAlerta}${lineaIncidencias}${datosCancha}`
         .replace(/1\.er/gi, '1er')
         .replace(/%/g, ' pct')
         .replace(/@(\d)/g, '$1');
@@ -156,8 +166,8 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null } = {
             const inf = inferirProbMercadoUsuario(seg, analisis.estado);
             const prob = inf ? inf.prob : (analisis.seleccion?.jugada ? (analisis.estado.probs[analisis.seleccion.jugada.clave] || analisis.estado.probs.alMenosUnGolMas) : null);
             const etiqueta = inf ? inf.etiqueta : (analisis.seleccion?.jugada?.jugadaLimpia || 'Jugada sugerida');
-            if (!Number.isFinite(prob) || !(cuota >= 1.25)) {
-                patasEvaluadas.push({ texto: `${analisis.info.local.nombre} vs ${analisis.info.visitante.nombre}`, ok: false, motivo: 'cuota demasiado baja (<1.25)' });
+            if (!Number.isFinite(prob) || !(cuota >= 1.45)) {
+                patasEvaluadas.push({ texto: `${analisis.info.local.nombre} vs ${analisis.info.visitante.nombre}`, ok: false, motivo: 'cuota demasiado baja (<1.45)' });
                 continue;
             }
             const ev = +(prob * cuota - 1).toFixed(4);
@@ -182,85 +192,114 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null } = {
             };
         }
         const cuotaTotal = aprobadas.reduce((acc, p) => acc * p.cuota, 1);
-        const pago10 = (10 * cuotaTotal).toFixed(2);
+        const stakeManual = BANCA.calcularStakeCombo(aprobadas.map(p => ({ seleccion: { jugada: { cuotaMercado: p.cuota, prob: (1 + p.ev) / p.cuota, ev: p.ev } } })));
         const lineas = aprobadas.map((p, i) => `${i + 1}. <b>${p.partido}</b>\n   ${p.jugada} | Cuota ${p.cuota.toFixed(2)} | Riesgo ${p.riesgo}`);
         const desc = patasEvaluadas.filter(p => !p.ok).map(p => `- ${p.partido || p.texto} (${p.motivo})`).join('\n');
         return {
             tipo: 'ticket',
             texto: `<b>TICKET ARMADO (${aprobadas.length})</b>\n\n${lineas.join('\n')}` +
                 (desc ? `\n\n<b>Descartadas:</b>\n${desc}` : '') +
-                `\n\n<b>Cuota total:</b> ${cuotaTotal.toFixed(2)} (S/ 10 -> S/ ${pago10})`,
+                `\n\n<b>Cuota combinada:</b> ${cuotaTotal.toFixed(2)}\n${BANCA.formatearStakeTexto(stakeManual)}`,
             analisis: null
         };
     }
 
-    const radar = radarOverride || await escanearRadarEnVivo(40, { tanda: 3, omitirYaMostrados: false });
-    const ops = radar.oportunidades || [];
-    if (!ops.length) {
-        if (!radarOverride) {
-            const prev = await escanearPreviaHoy(8).catch(() => null);
-            const opsPrev = (prev?.oportunidades || []).filter(op => op.seleccion?.operar && op.seleccion?.jugada);
-            if (opsPrev.length) {
-                const conCuotaPrev = opsPrev.filter(op => Number.isFinite(Number(op.seleccion?.jugada?.cuotaMercado)) && Number(op.seleccion?.jugada?.cuotaMercado) > 1.01);
-                const elegidasPrev = (conCuotaPrev.length >= 2 ? conCuotaPrev : opsPrev).slice(0, 3);
-                let cuotaCombPrev = 1;
-                let todasConCuotaPrev = true;
-                const lineasPrev = elegidasPrev.map((op, i) => {
+    const radar = radarOverride || await escanearRadarEnVivo(40, { tanda: 6, omitirYaMostrados: false });
+    const opsVivo = radar.oportunidades || [];
+    let ops = opsVivo.slice();
+    let esMixto = false;
+
+    if (!radarOverride && ops.length < 2) {
+        const prev = await escanearPreviaHoy(8).catch(() => null);
+        const opsPrev = (prev?.oportunidades || []).filter(op => op.seleccion?.operar && op.seleccion?.jugada);
+        if (opsPrev.length) {
+            const idsVivo = new Set(ops.map(op => String(op.info?.partidoId || '')));
+            const extraPrev = opsPrev.filter(op => !idsVivo.has(String(op.info?.partidoId || '')));
+            if (ops.length === 1 && extraPrev.length >= 1) {
+                esMixto = true;
+                ops = [...ops, ...extraPrev];
+            } else if (!ops.length) {
+                const tksPrev = ARMADOR.construirTickets(opsPrev, {
+                    exigirCuotaReal: true,
+                    minCuotaT1: 3.0,
+                    maxCuotaT1: 7.0,
+                    permitirSegundoTicket: false
+                });
+                if (!tksPrev.length) {
+                    return {
+                        tipo: 'ticket',
+                        texto: `<b>TICKET EN VIVO</b>\nSin jugadas con cuota real de valor (+EV >= 2 pct y cuota >= 1.45) ahora mismo (${radar.totalEnVivo || 0} en juego).`,
+                        analisis: null
+                    };
+                }
+                const tkPrev = tksPrev[0];
+                try { require('../../base_datos_quant').registrarTicketArmado(tkPrev, { origen: 'TICKET_PREVIA' }); } catch (_) {}
+                const lineasPrev = tkPrev.patas.map((op, i) => {
                     const { info, formaL, formaV, seleccion } = op;
                     const j = seleccion.jugada;
                     const c = Number(j.cuotaMercado);
                     const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
                     const riesgoPrev = (c > 1.01 && (formaL?.pj >= 6 && formaV?.pj >= 6)) ? 'BAJO' : 'MEDIO';
-                    if (Number.isFinite(c) && c > 1.01) {
-                        cuotaCombPrev *= c;
-                        return `${i + 1}. <b>${info.local.nombre} vs ${info.visitante.nombre}</b> (${ligaVis} | ${info.estado || 'Hoy'})\n   ${j.jugadaLimpia} | Cuota ${c.toFixed(2)} | Riesgo ${riesgoPrev}`;
-                    }
-                    todasConCuotaPrev = false;
-                    return `${i + 1}. <b>${info.local.nombre} vs ${info.visitante.nombre}</b> (${ligaVis} | ${info.estado || 'Hoy'})\n   ${j.jugadaLimpia} | Riesgo ${riesgoPrev}`;
+                    return `${i + 1}. <b>${info.local.nombre} vs ${info.visitante.nombre}</b> (${ligaVis} | ${info.estado || 'Hoy'})\n   ${j.jugadaLimpia} | Cuota ${c.toFixed(2)} | Riesgo ${riesgoPrev}`;
                 });
-                const resumenPagoPrev = (todasConCuotaPrev && cuotaCombPrev > 1.01)
-                    ? `\n\n<b>Cuota combinada:</b> ${cuotaCombPrev.toFixed(2)} (S/ 10 -> S/ ${(10 * cuotaCombPrev).toFixed(2)})`
+                const resumenPagoPrev = tkPrev.cuotaTotal
+                    ? `\n\n<b>Cuota combinada:</b> ${tkPrev.cuotaTotal.toFixed(2)}\n${BANCA.formatearStakeTexto(tkPrev.stake)}`
                     : '';
                 return {
                     tipo: 'ticket',
-                    texto: `<b>TICKET PRE-PARTIDO SUGERIDO (${elegidasPrev.length})</b>\n<i>Sin partidos en vivo ahora mismo (${radar.totalEnVivo || 0} en juego); armado con las mejores previas verificadas de hoy:</i>\n\n${lineasPrev.join('\n')}${resumenPagoPrev}`
+                    texto: `<b>COMBO PRE-PARTIDO SUGERIDO (${tkPrev.patas.length})</b>\n<i>Sin partidos en vivo aptos ahora (${radar.totalEnVivo || 0} en juego); armado con las mejores previas verificadas de hoy:</i>\n\n${lineasPrev.join('\n')}${resumenPagoPrev}`
                         .replace(/%/g, ' pct')
                         .replace(/@(\d)/g, '$1'),
-                    analisis: elegidasPrev[0] || null
+                    analisis: tkPrev.patas[0] || null
                 };
             }
         }
+    }
+
+    if (!ops.length) {
         return {
             tipo: 'ticket',
-            texto: `<b>TICKET EN VIVO</b>\nSin jugadas de riesgo bajo/medio ahora mismo (${radar.totalEnVivo || 0} en juego).`,
+            texto: `<b>TICKET EN VIVO</b>\nSin jugadas de valor (>= 1.45) ahora mismo (${radar.totalEnVivo || 0} en juego).`,
             analisis: null
         };
     }
 
-    const conCuota = ops.filter(op => Number.isFinite(Number(op.seleccion?.jugada?.cuotaMercado)));
-    const elegidas = (conCuota.length >= 2 ? conCuota : ops).slice(0, 3);
-    let cuotaComb = 1;
-    let todasConCuota = true;
+    const tksVivo = ARMADOR.construirTickets(ops, {
+        exigirCuotaReal: true,
+        minCuotaT1: 3.0,
+        maxCuotaT1: 7.0,
+        permitirSegundoTicket: false
+    });
+    if (!tksVivo.length) {
+        return {
+            tipo: 'ticket',
+            texto: `<b>TICKET EN VIVO</b>\nNo hay suficientes jugadas con cuota real verificada >= 1.45 y EV positivo (+2 pct) para armar combinado sin adivinar.`,
+            analisis: null
+        };
+    }
+    const tkVivo = tksVivo[0];
+    try { require('../../base_datos_quant').registrarTicketArmado(tkVivo, { origen: esMixto ? 'TICKET_MIXTO' : 'TICKET_VIVO' }); } catch (_) {}
+    const elegidas = tkVivo.patas;
     const lineas = elegidas.map((op, i) => {
         const { info, seleccion } = op;
         const j = seleccion.jugada;
         const c = Number(j.cuotaMercado);
-        const riesgo = evaluarRiesgoYSugerencia(op);
-        if (Number.isFinite(c) && c > 1.01) {
-            cuotaComb *= c;
-            return `${i + 1}. <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n   ${j.jugadaLimpia} | Cuota ${c.toFixed(2)} | Riesgo ${riesgo.nivel}`;
-        }
-        todasConCuota = false;
-        return `${i + 1}. <b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"})\n   ${j.jugadaLimpia} | Riesgo ${riesgo.nivel}`;
+        const riesgo = info.esPrevia ? 'MEDIO' : evaluarRiesgoYSugerencia(op).nivel;
+        const tagMomento = info.esPrevia ? (info.estado || 'Previa') : (info.estado || `${info.minuto}'`);
+        const marc = info.esPrevia ? `${info.local.nombre} vs ${info.visitante.nombre}` : `${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}`;
+        return `${i + 1}. <b>${marc}</b> (${tagMomento})\n   ${j.jugadaLimpia} | Cuota ${c.toFixed(2)} | Riesgo ${riesgo}`;
     });
 
-    const resumenPago = todasConCuota
-        ? `\n\n<b>Cuota combinada:</b> ${cuotaComb.toFixed(2)} (S/ 10 -> S/ ${(10 * cuotaComb).toFixed(2)})`
+    const resumenPago = tkVivo.cuotaTotal
+        ? `\n\n<b>Cuota combinada:</b> ${tkVivo.cuotaTotal.toFixed(2)}\n${BANCA.formatearStakeTexto(tkVivo.stake)}`
         : '';
 
+    const tituloTicket = esMixto ? `COMBO MIXTO VIVO + PREVIA (${elegidas.length})` : `TICKET SUGERIDO EN VIVO (${elegidas.length})`;
     return {
         tipo: 'ticket',
-        texto: `<b>TICKET SUGERIDO EN VIVO (${elegidas.length})</b>\n\n${lineas.join('\n')}${resumenPago}`,
+        texto: `<b>${tituloTicket}</b>\n\n${lineas.join('\n')}${resumenPago}`
+            .replace(/%/g, ' pct')
+            .replace(/@(\d)/g, '$1'),
         analisis: elegidas[0] || null
     };
 }

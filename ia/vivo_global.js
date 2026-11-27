@@ -12,6 +12,9 @@
  */
 
 const espn = require('./vivo/espn_cliente');
+const fiveDollar = require('./vivo/five_dollar_cliente');
+const banca = require('./vivo/banca_kelly');
+const armadorTickets = require('./vivo/armador_tickets');
 const plantillaXG = require('./vivo/plantilla_xg');
 const modelo = require('./vivo/modelo_estado');
 const selVivo = require('./vivo/selector_vivo');
@@ -19,8 +22,12 @@ const selPrevia = require('./vivo/selector_previa');
 const formato = require('./vivo/formato_telegram');
 
 module.exports = {
-    // Plantilla y xG histórico pre-partido + peso real de lesionados ($0 ESPN)
+    // Plantilla, 5Dollar, Banca Kelly y Armador de Tickets
     plantillaXG,
+    fiveDollar,
+    banca,
+    armadorTickets,
+    combinarCuotasConFiveDollar: espn.combinarCuotasConFiveDollar,
     // ESPN y utilidades de texto/contexto
     norm: espn.norm,
     coincideNombre: espn.coincideNombre,
@@ -45,6 +52,8 @@ module.exports = {
     calibrarLambdasPreviaConTotales: modelo.calibrarLambdasPreviaConTotales,
     resolverCuotaRealParaMercado: modelo.resolverCuotaRealParaMercado,
     evaluarEVJugada: modelo.evaluarEVJugada,
+    evaluarHandicapAsiatico: modelo.evaluarHandicapAsiatico,
+    evaluarTotalAsiatico: modelo.evaluarTotalAsiatico,
     describirTendenciaModelo: modelo.describirTendenciaModelo,
     evaluarRiesgoYSugerencia: modelo.evaluarRiesgoYSugerencia,
 

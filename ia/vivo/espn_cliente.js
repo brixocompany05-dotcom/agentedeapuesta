@@ -9,6 +9,7 @@
 
 const U = require('../util');
 const ODDS = require('../odds_feed');
+const FIVE_DOLLAR = require('./five_dollar_cliente');
 const { fetchConTimeout } = require('../../utilidades_red');
 
 const ESPN_ALL_SCOREBOARD = 'https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard';
@@ -161,7 +162,7 @@ function mapearEventoScoreboard(ev) {
  * Obtiene los partidos del día en TODAS las ligas disponibles en ESPN.
  * Por defecto devuelve solo los EN VIVO si `soloEnVivo=true`.
  */
-async function obtenerPartidosGlobal({ soloEnVivo = false } = {}) {
+async function obtenerPartidosGlobal({ soloEnVivo = false, incluirProximas24h = false } = {}) {
     const res = await fetchConTimeout(ESPN_ALL_SCOREBOARD, {}, 12000);
     if (!res.ok) throw new Error(`ESPN scoreboard respondió HTTP ${res.status}`);
     const data = await res.json();
@@ -174,6 +175,32 @@ async function obtenerPartidosGlobal({ soloEnVivo = false } = {}) {
         vistos.add(mapped.id);
         if (soloEnVivo && !mapped.esEnVivo) continue;
         lista.push(mapped);
+    }
+
+    if (!soloEnVivo && incluirProximas24h) {
+        const pendientesHoy = lista.filter(p => !p.esEnVivo && !p.esFinal).length;
+        if (pendientesHoy < 12) {
+            try {
+                const manana = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                const y = manana.getFullYear();
+                const m = String(manana.getMonth() + 1).padStart(2, '0');
+                const d = String(manana.getDate()).padStart(2, '0');
+                const resM = await fetchConTimeout(`${ESPN_ALL_SCOREBOARD}?dates=${y}${m}${d}`, {}, 10000);
+                if (resM && resM.ok) {
+                    const dataM = await resM.json().catch(() => null);
+                    const ahoraMs = Date.now();
+                    const lim24h = ahoraMs + 24 * 60 * 60 * 1000;
+                    for (const ev of dataM?.events || []) {
+                        const mapped = mapearEventoScoreboard(ev);
+                        if (!mapped || vistos.has(mapped.id)) continue;
+                        const tMs = mapped.fecha instanceof Date ? mapped.fecha.getTime() : 0;
+                        if (tMs && (tMs > lim24h || tMs < ahoraMs - 2 * 3600 * 1000)) continue;
+                        vistos.add(mapped.id);
+                        lista.push(mapped);
+                    }
+                }
+            } catch (_) {}
+        }
     }
     return lista;
 }
@@ -1044,6 +1071,59 @@ function extraerContextoEliminatoriaESPN(data, nombreLocal = 'Local', nombreVisi
     return out;
 }
 
+function combinarCuotasConFiveDollar(base, c5) {
+    if (!c5) return base;
+    if (!base) return c5;
+    const merged = {
+        ...c5,
+        ...base,
+        H: base.H || c5.H,
+        D: base.D || c5.D,
+        A: base.A || c5.A,
+        Over: base.Over || c5.Over,
+        Under: base.Under || c5.Under,
+        lineaTotales: base.lineaTotales ?? c5.lineaTotales,
+        lineaOverUnder: base.lineaOverUnder ?? c5.lineaOverUnder ?? c5.lineaTotales,
+        Over15: base.Over15 || c5.Over15,
+        Under15: base.Under15 || c5.Under15,
+        Over25: base.Over25 || c5.Over25,
+        Under25: base.Under25 || c5.Under25,
+        Over35: base.Over35 || c5.Over35,
+        Under35: base.Under35 || c5.Under35,
+        totalesPorLinea: base.totalesPorLinea || c5.totalesPorLinea,
+        bttsSi: base.bttsSi || c5.bttsSi,
+        bttsNo: base.bttsNo || c5.bttsNo,
+        spreadLinea: base.spreadLinea ?? c5.spreadLinea,
+        spreadLocal: base.spreadLocal || c5.spreadLocal,
+        spreadVisita: base.spreadVisita || c5.spreadVisita,
+        apertura: (base.apertura?.H ? base.apertura : c5.apertura) || base.apertura || c5.apertura,
+        cierre: (base.cierre?.H ? base.cierre : c5.cierre) || base.cierre || c5.cierre,
+        movimientoPp: base.movimientoPp || c5.movimientoPp
+    };
+    if (c5.live) {
+        merged.live = base.live ? {
+            ...c5.live,
+            ...base.live,
+            H: base.live.H || c5.live.H,
+            D: base.live.D || c5.live.D,
+            A: base.live.A || c5.live.A,
+            Over: base.live.Over || c5.live.Over,
+            Under: base.live.Under || c5.live.Under,
+            lineaTotales: base.live.lineaTotales ?? c5.live.lineaTotales,
+            bttsSi: base.live.bttsSi || c5.live.bttsSi,
+            bttsNo: base.live.bttsNo || c5.live.bttsNo,
+            totalesPorLinea: base.live.totalesPorLinea || c5.live.totalesPorLinea,
+            htTotalesPorLinea: base.live.htTotalesPorLinea || c5.live.htTotalesPorLinea,
+            completo1X2: !!( (base.live.H || c5.live.H) && (base.live.D || c5.live.D) && (base.live.A || c5.live.A) ),
+            completosTotales: !!( (base.live.Over || c5.live.Over) && (base.live.Under || c5.live.Under) )
+        } : c5.live;
+        merged.esPrecioEnVivoVerificado = Boolean(
+            merged.live && (merged.live.completo1X2 || merged.live.completosTotales || merged.live.totalesPorLinea || merged.live.bttsSi)
+        );
+    }
+    return merged;
+}
+
 /**
  * Extrae estadísticas en vivo, marcador real, liga real y cuotas reales (si existen)
  * desde `soccer/all/summary?event=...`.
@@ -1145,6 +1225,20 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
             const cAlt = await ODDS.obtenerCuotasTheOddsAPI(ligaSlug, nombreLocal, nombreVisita, { soloCache });
             if (cAlt) cuotas = cuotas ? { ...cAlt, ...cuotas, H: cuotas.H || cAlt.H, D: cuotas.D || cAlt.D, A: cuotas.A || cAlt.A, Over: cuotas.Over || cAlt.Over, Under: cuotas.Under || cAlt.Under, lineaTotales: cuotas.lineaTotales || cAlt.lineaTotales } : cAlt;
         } catch (e) {}
+    }
+
+    // Refuerzo 5DollarFootballAPI: aporta cuotas multi-mercado (BTTS, Over 1.5/2.5/3.5) y cuotas live reales
+    const usar5D = opts?.usarFiveDollar !== false;
+    const faltaPrecioLive = esEnVivo && !cuotas?.esPrecioEnVivoVerificado;
+    const faltaMultiPre = !esEnVivo && (opts?.usarFiveDollar || opts?.usarTheOdds) && (!cuotas?.bttsSi || !cuotas?.totalesPorLinea || !cuotas?.H);
+    if (usar5D && (faltaPrecioLive || faltaMultiPre)) {
+        try {
+            const c5 = await FIVE_DOLLAR.obtenerCuotasMatch(nombreLocal, nombreVisita, {
+                esEnVivo,
+                soloCache: Boolean(opts?.soloFiveDollarCache)
+            });
+            if (c5) cuotas = combinarCuotasConFiveDollar(cuotas, c5);
+        } catch (_) {}
     }
 
     // Alineaciones confirmadas y detección de rotación fuerte (>= 5 cambios vs último XI)
@@ -1269,6 +1363,18 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         if (!telemetriaDisponible && (statsL.totalShots + statsV.totalShots + statsL.shotsOnTarget + statsV.shotsOnTarget) > 0) {
             telemetriaDisponible = true;
         }
+    }
+
+    // 3) Si ESPN sigue sin telemetría en vivo, rescatar tiros/posesión/córners/ataques desde 5DollarFootballAPI
+    if (esEnVivo && !telemetriaDisponible && opts?.usarFiveDollar !== false && !opts?.soloFiveDollarCache) {
+        try {
+            const s5 = await FIVE_DOLLAR.obtenerStatsMatch(nombreLocal, nombreVisita, { esEnVivo: true });
+            if (s5?.telemetriaDisponible) {
+                Object.assign(statsL, s5.statsL);
+                Object.assign(statsV, s5.statsV);
+                telemetriaDisponible = true;
+            }
+        } catch (_) {}
     }
 
     let calidadDatos = !telemetriaDisponible
@@ -1431,6 +1537,7 @@ module.exports = {
     extraerContextoVivoESPN,
     extraerContextoEliminatoriaESPN,
     obtenerResumenEnVivoESPN,
+    combinarCuotasConFiveDollar,
     etiquetaLigaVisible,
     esLigaUniversitaria,
     esCategoriaJuvenilOReserva,

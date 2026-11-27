@@ -13,9 +13,9 @@ const U = require('./util');
 const GBM = require('./ml_gbm');
 const MEMORIA_CASOS = require('./memoria_casos');
 
-// Corte limpio desde el despliegue del motor blindado v2.1 (corte >=75', SOT íntegro, 0-0 temprano);
-// NO borra nada de SQLite/Turso: todos los registros anteriores siguen sirviendo para ML/calibración.
-const FECHA_REINICIO_HISTORIAL = '2026-11-23T21:25:00Z';
+// Corte limpio desde la nueva estrategia de combos de valor (>= 1.45, 3.00-7.00, sin segundo plano);
+// NO borra observaciones objetivas de partidos usadas para ML de goles.
+const FECHA_REINICIO_HISTORIAL = '2026-11-27T01:15:00Z';
 
 function obtenerDBPorDefecto() {
     return require('../base_datos_quant').obtenerDB();
@@ -732,9 +732,13 @@ function formatearInformeUsuario(histVivo, resumenPrevia = null, { filtro = 'tod
     const parCorto = (loc, vis) => `${equipoCorto(loc, 6)}-${equipoCorto(vis, 6)}`;
     const mercadoCorto = (m) => {
         const s = sinAcento(m);
-        if (/mas de 1\.5/i.test(s)) return 'Mas 1.5';
-        if (/mas de 2\.5/i.test(s)) return 'Mas 2.5';
-        if (/menos de 2\.5/i.test(s)) return 'Menos 2.5';
+        if (/mas de ([\d.]+)/i.test(s)) return `Mas ${s.match(/mas de ([\d.]+)/i)[1]}`;
+        if (/menos de ([\d.]+)/i.test(s)) return `Men ${s.match(/menos de ([\d.]+)/i)[1]}`;
+        if (/\bha\b|handicap asiatico/i.test(s)) {
+            const mHa = s.match(/\(([+-]?[\d.]+)\s*(?:ha|handicap)/i);
+            const eq = s.split(/\s*\(/)[0];
+            return `${equipoCorto(eq, 5)} ${mHa ? mHa[1] : 'HA'}`;
+        }
         if (/anota mas de 0\.5|al menos 1 gol/i.test(s)) {
             const eq = s.split(/\s+anota\b/i)[0];
             return `${equipoCorto(eq, 5)} +0.5`;
@@ -828,7 +832,22 @@ function formatearInformeUsuario(histVivo, resumenPrevia = null, { filtro = 'tod
     }
 
     if (modo === 'todos') {
-        partes.push(`<i>En curso: /encurso · Filtros: /historial hoy · /historial radar</i>`);
+        try {
+            const tkRes = !process.env.NODE_TEST_CONTEXT ? require('../base_datos_quant').obtenerResumenTickets(5) : null;
+            const tot = tkRes?.totales;
+            if (tot && (tot.ganados + tot.perdidos + tot.push + tot.pendientes) > 0) {
+                const sigPl = tot.plTotal >= 0 ? '+' : '';
+                partes.push(
+                    ``,
+                    `🎟️ <b>TICKETS COMBINADOS</b> · OK <b>${tot.ganados}</b> · Fallos <b>${tot.perdidos}</b> · Pend <b>${tot.pendientes}</b> · ROI <b>${tot.roiPct >= 0 ? '+' : ''}${tot.roiPct} pct</b> (${sigPl}${tot.plTotal})`
+                );
+            }
+        } catch (_) {}
+        if (Number.isFinite(Number(resumenPrevia?.clvMedioPct)) && (resumenPrevia?.clvN || 0) > 0) {
+            const clvVal = Number(resumenPrevia.clvMedioPct);
+            partes.push(`📉 <b>CLV vs Cierre:</b> <b>${clvVal >= 0 ? '+' : ''}${clvVal} pct</b> (${resumenPrevia.clvN} partidos medidos)`);
+        }
+        partes.push(`<i>En curso: /encurso · Banca: /banca · Filtros: /historial hoy · /historial radar</i>`);
         partes.push(`<i>Descargar completo: /historialdoc · /historialdoc hoy · /historialdoc mes · /historialdoc YYYY-MM-DD</i>`);
     }
     return partes.join('\n');
@@ -1157,9 +1176,13 @@ function formatearEnCursoUsuario(histVivo, resumenPrevia = null, { filtro = 'tod
     const parCorto = (loc, vis) => `${equipoCorto(loc, 6)}-${equipoCorto(vis, 6)}`;
     const mercadoCorto = (m) => {
         const s = sinAcento(m);
-        if (/mas de 1\.5/i.test(s)) return 'Mas 1.5';
-        if (/mas de 2\.5/i.test(s)) return 'Mas 2.5';
-        if (/menos de 2\.5/i.test(s)) return 'Menos 2.5';
+        if (/mas de ([\d.]+)/i.test(s)) return `Mas ${s.match(/mas de ([\d.]+)/i)[1]}`;
+        if (/menos de ([\d.]+)/i.test(s)) return `Men ${s.match(/menos de ([\d.]+)/i)[1]}`;
+        if (/\bha\b|handicap asiatico/i.test(s)) {
+            const mHa = s.match(/\(([+-]?[\d.]+)\s*(?:ha|handicap)/i);
+            const eq = s.split(/\s*\(/)[0];
+            return `${equipoCorto(eq, 5)} ${mHa ? mHa[1] : 'HA'}`;
+        }
         if (/anota mas de 0\.5|al menos 1 gol/i.test(s)) {
             const eq = s.split(/\s+anota\b/i)[0];
             return `${equipoCorto(eq, 5)} +0.5`;
