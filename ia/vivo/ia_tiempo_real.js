@@ -93,12 +93,21 @@ function claveMercadoDesdeProb(clave, golesActuales) {
     return null; // proxGolL/proxGolV no tienen cuota directa resoluble
 }
 
-/** Construye probsModelo: todas las probabilidades del estado con su cuota real (si existe) y EV. */
-function construirProbsModelo(estado, cuotas) {
+/**
+ * Construye probsModelo: todas las probabilidades del estado con su cuota real (si existe) y EV.
+ * `golesLocal`/`golesVisita` vienen de `info` (el `estado` no los expone) y son necesarios para
+ * resolver DNB con hándicap 0: sin ellos `marcadorEmpatado` sería siempre true.
+ */
+function construirProbsModelo(estado, cuotas, golesLocal = null, golesVisita = null) {
     const probs = estado?.probs;
     if (!probs || typeof probs !== 'object') return null;
     const golesActuales = Number(estado?.golesActuales) || 0;
     const minuto = Number(estado?.minuto) || 0;
+    const gL = Number.isFinite(Number(golesLocal)) ? Number(golesLocal)
+        : (Number.isFinite(Number(estado?.golesLocal)) ? Number(estado.golesLocal) : null);
+    const gV = Number.isFinite(Number(golesVisita)) ? Number(golesVisita)
+        : (Number.isFinite(Number(estado?.golesVisita)) ? Number(estado.golesVisita) : null);
+    const marcadorEmpatado = (gL !== null && gV !== null) ? (gL === gV) : null;
     const salida = [];
     for (const [clave, probRaw] of Object.entries(probs)) {
         const prob = Number(probRaw);
@@ -107,11 +116,9 @@ function construirProbsModelo(estado, cuotas) {
         let cuota = null;
         let ev = null;
         if (claveMkt && cuotas) {
-            const det = resolverCuotaDetalleParaMercado({ clave: claveMkt }, cuotas, {
-                minuto,
-                golesActuales,
-                marcadorEmpatado: (Number(estado?.golesL ?? 0) === Number(estado?.golesV ?? 0))
-            });
+            const ctxResol = { minuto, golesActuales };
+            if (marcadorEmpatado !== null) ctxResol.marcadorEmpatado = marcadorEmpatado;
+            const det = resolverCuotaDetalleParaMercado({ clave: claveMkt }, cuotas, ctxResol);
             if (det && Number.isFinite(Number(det.cuota)) && Number(det.cuota) > 1.01) {
                 cuota = +Number(det.cuota).toFixed(3);
                 ev = +(prob * cuota - 1).toFixed(4);
@@ -260,7 +267,7 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
     }
 
     // Fase 1: probsModelo con cuota real y EV.
-    const probsModelo = construirProbsModelo(estado, c);
+    const probsModelo = construirProbsModelo(estado, c, info.local?.goles, info.visitante?.goles);
     if (probsModelo) dossier.probsModelo = probsModelo;
 
     if (info.tabla?.local?.rank || info.tabla?.visita?.rank) {
@@ -590,8 +597,9 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
             ? pool.find(c => String(c.clave || '').toUpperCase() === dec.claveElegida)
             : null;
         const cuotaOk = elegida && Number.isFinite(Number(elegida.cuotaMercado)) && Number(elegida.cuotaMercado) >= 1.45;
-        const evModelo = elegida ? Number(elegida.ev) : NaN;
-        const evOk = Number.isFinite(evModelo) ? evModelo >= 0 : false;
+        const evCrudo = elegida ? elegida.ev : undefined;
+        const evOk = evCrudo !== null && evCrudo !== undefined && evCrudo !== '' && Number.isFinite(Number(evCrudo))
+            && Number(evCrudo) >= 0;
         if (!cuotaOk || !evOk) {
             // No cumple invariantes: se mantiene el descarte del modelo, con aviso.
             sel.operar = false;
@@ -608,7 +616,7 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
         const jugadaRescate = {
             ...elegida,
             probBruta: Number.isFinite(probModelo) ? probModelo : elegida.probBruta,
-            ev: Number.isFinite(evModelo) ? evModelo : elegida.ev
+            ev: Number(evCrudo)
         };
         sel.operar = true;
         sel.jugada = jugadaRescate;
@@ -720,18 +728,25 @@ async function ejecutarAuditoriaBatch(oportunidades, {
         const pid = String(op?.info?.partidoId || '');
         const dec = decisionesTotales.get(pid);
         if (dec) {
-            const jOrig = origMap.get(pid);
+            const jOrigReal = origMap.get(pid);
             const modeloAprobaba = !(op.seleccion?.operar === false || !op.seleccion?.jugada);
             aplicarDecisionIA(op, dec, esEnVivo);
             if (op.seleccion) {
                 op.seleccion.thinkingActivo = true;
                 op.seleccion.modeloAprobaba = modeloAprobaba;
             }
+            const origenIA = op.seleccion?.origen || null;
+            // Hueco 3: los RESCATE_IA no tenían jugada original (el modelo descartó), así que
+            // registrarDecisionIA los rechazaba. Se sintetiza desde la jugada final rescatada.
+            const jOrig = jOrigReal || (origenIA === 'RESCATE_IA' && op.seleccion?.jugada
+                ? { ...op.seleccion.jugada }
+                : null);
             AUD_IA.registrarDecisionIA(op, jOrig, dec, {
                 esEnVivo,
                 thinkingActivo: true,
                 registrarOficial: opts.registrarOficial,
-                dbOverride: opts.dbOverride
+                dbOverride: opts.dbOverride,
+                origen: origenIA
             });
             if (op.seleccion?.operar && op.seleccion?.jugada) procesadas.push(op);
         } else if (op?.seleccion?.jugada) {
@@ -822,11 +837,16 @@ async function evaluarPartidoIndividualIA(analisis, {
     if (dec) {
         aplicarDecisionIA(analisis, dec, esEnVivo);
         if (analisis.seleccion) analisis.seleccion.thinkingActivo = true;
-        AUD_IA.registrarDecisionIA(analisis, jOrig, dec, {
+        const origenIA = analisis?.seleccion?.origen || null;
+        const jOrigEfectivo = jOrig || (origenIA === 'RESCATE_IA' && analisis?.seleccion?.jugada
+            ? { ...analisis.seleccion.jugada }
+            : null);
+        AUD_IA.registrarDecisionIA(analisis, jOrigEfectivo, dec, {
             esEnVivo,
             thinkingActivo: true,
             registrarOficial,
-            dbOverride
+            dbOverride,
+            origen: origenIA
         });
     }
     return analisis;
@@ -881,15 +901,20 @@ async function auditarTicketManual(entradas = [], opts = {}) {
             }
             continue;
         }
-        const jOrig = origMap.get(pid);
+        const jOrigReal = origMap.get(pid);
         aplicarDecisionIA(e.analisis, dec, Boolean(e.esVivoPata));
         if (e.analisis.seleccion) e.analisis.seleccion.thinkingActivo = true;
+        const origenIA = e.analisis?.seleccion?.origen || null;
+        const jOrig = jOrigReal || (origenIA === 'RESCATE_IA' && e.analisis?.seleccion?.jugada
+            ? { ...e.analisis.seleccion.jugada }
+            : null);
         if (jOrig) {
             AUD_IA.registrarDecisionIA(e.analisis, jOrig, dec, {
                 esEnVivo: Boolean(e.esVivoPata),
                 thinkingActivo: true,
                 registrarOficial: opts.registrarOficial,
-                dbOverride: opts.dbOverride
+                dbOverride: opts.dbOverride,
+                origen: origenIA
             });
         }
     }

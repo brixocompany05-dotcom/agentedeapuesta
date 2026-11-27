@@ -237,11 +237,27 @@ async function responder(textoUsuario, opciones = {}) {
         };
     }
 
-    if (circuitoAbierto()) {
-        return {
-            ok: false, sinTokens: true, tokens: 0, texto: null, degradar: true, fuente: 'CIRCUITO_ABIERTO',
-            motivo: 'Proveedor MiMo sin crédito o clave inválida (401/402). Circuito abierto.'
-        };
+    const estadoCirc = estadoCircuito();
+    if (estadoCirc?.abierto) {
+        const esSolo429 = estadoCirc.tipo === 'RATE_LIMIT_429' || /429|rate.?limit/i.test(estadoCirc.motivo || '');
+        if (esSolo429) {
+            // Hueco 4: un cooldown de 429 NO degrada; se espera a que termine y se reintenta.
+            // Solo 401/402 (clave/crédito) degradan de verdad.
+            const esperaMs = Number(estadoCirc.retrySec) > 0 ? Number(estadoCirc.retrySec) * 1000 + 250 : 5000;
+            if (!process.env.NODE_TEST_CONTEXT) await new Promise(r => setTimeout(r, Math.min(esperaMs, 180000)));
+            const circ2 = estadoCircuito();
+            if (circ2?.abierto && circ2.tipo !== 'RATE_LIMIT_429') {
+                return {
+                    ok: false, sinTokens: true, tokens: 0, texto: null, degradar: true, fuente: 'CIRCUITO_AUTH',
+                    motivo: circ2.motivo || 'Proveedor MiMo sin crédito o clave inválida (401/402).'
+                };
+            }
+        } else {
+            return {
+                ok: false, sinTokens: true, tokens: 0, texto: null, degradar: true, fuente: 'CIRCUITO_ABIERTO',
+                motivo: estadoCirc.motivo || 'Proveedor MiMo sin crédito o clave inválida (401/402). Circuito abierto.'
+            };
+        }
     }
 
     if (!cfg.activo) return { ok: false, tokens: 0, texto: null, motivo: 'LLM desactivado en llm_config.json' };

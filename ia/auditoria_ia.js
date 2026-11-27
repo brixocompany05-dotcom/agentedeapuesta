@@ -183,7 +183,8 @@ function registrarDecisionIA(analisis, jugadaOriginal, dec, opts = {}) {
         esEnVivo = false,
         thinkingActivo = false,
         registrarOficial = true,
-        dbOverride = null
+        dbOverride = null,
+        origen = null
     } = opts || {};
     if (!analisis?.info?.partidoId || analisis.info.esPreviaDirecta || !jugadaOriginal?.clave || !dec) return null;
     if (!dbOverride && (registrarOficial === false || process.env.NODE_TEST_CONTEXT)) return null;
@@ -196,7 +197,9 @@ function registrarDecisionIA(analisis, jugadaOriginal, dec, opts = {}) {
     const claveElRaw = jugadaFinal?.clave ? String(jugadaFinal.clave).toUpperCase() : null;
 
     let tipo = 'APROBADA';
-    if (dec.operar === false || !analisis.seleccion?.operar || !jugadaFinal) {
+    if (origen === 'RESCATE_IA') {
+        tipo = 'RESCATE_IA';
+    } else if (dec.operar === false || !analisis.seleccion?.operar || !jugadaFinal) {
         tipo = 'VETO';
     } else if (claveElRaw && claveElRaw !== claveOrig) {
         tipo = 'CAMBIO';

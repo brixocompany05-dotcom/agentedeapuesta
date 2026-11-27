@@ -4558,6 +4558,94 @@ test('75. Texto del radar muestra lectura/razón/riesgo de MiMo y el resumen de 
     assert.equal(/@\d/.test(r.texto), false);
 });
 
+test('76. Hueco 1: probsModelo usa los goles de info para marcadorEmpatado (no siempre true)', () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const VIVO = require('./ia/vivo_global');
+    const { resolverCuotaDetalleParaMercado } = require('./ia/vivo/modelo_estado');
+    const cuotas = {
+        H: 2.0, D: 3.4, A: 3.6, spreadLinea: 0, spreadLocal: 1.9, spreadVisita: 1.9,
+        live: { H: 2.1, D: 3.5, A: 3.8, spreadLinea: 0, spreadLocal: 1.95, spreadVisita: 1.85 }
+    };
+    const mk = (gL, gV) => IA_TR.construirDossierTiempoReal({
+        info: { partidoId: 'EMP', local: { nombre: 'A', goles: gL }, visitante: { nombre: 'B', goles: gV }, cuotas },
+        estado: { minuto: 50, golesActuales: gL + gV, lambdaVivoL: 1.4, lambdaVivoV: 1.1, probs: { dnbL: 0.55, dnbV: 0.45 } },
+        seleccion: { operar: false }
+    }, true);
+    const empatado = mk(0, 0).probsModelo.find(p => p.mercado === 'dnbL');
+    const noEmpatado = mk(1, 0).probsModelo.find(p => p.mercado === 'dnbL');
+    const detEmp = resolverCuotaDetalleParaMercado({ clave: 'DNB_L' }, cuotas, { minuto: 50, golesActuales: 0, marcadorEmpatado: true });
+    const detNoEmp = resolverCuotaDetalleParaMercado({ clave: 'DNB_L' }, cuotas, { minuto: 50, golesActuales: 1, marcadorEmpatado: false });
+    assert.equal(empatado.cuota, Number(detEmp.cuota.toFixed(3)));
+    assert.equal(noEmpatado.cuota, Number(detNoEmp.cuota.toFixed(3)));
+    // Si el bug estuviera presente, ambas darían la misma cuota (marcadorEmpatado=true siempre).
+    assert.notEqual(empatado.cuota, noEmpatado.cuota, 'marcador empatado vs no empatado debe resolverse distinto');
+});
+
+test('77. Hueco 2: rescate exige EV explode presente; ev null/und no rescatan', () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const mk = (ev) => ({
+        info: { partidoId: 'EVN', local: { nombre: 'A' }, visitante: { nombre: 'B' } },
+        seleccion: {
+            operar: false, decision: 'CERRADO', jugada: null, motivos: [],
+            candidatosTodos: [{ clave: 'L', cuotaMercado: 2.0, ev, prob: 0.7, jugadaLimpia: 'Gana A' }]
+        }
+    });
+    for (const ev of [null, undefined, '']) {
+        const op = mk(ev);
+        IA_TR.aplicarDecisionIA(op, { id: 'EVN', operar: true, claveElegida: 'L', razon: 'x' }, true);
+        assert.equal(op.seleccion.operar, false, `ev=${JSON.stringify(ev)} no debe rescatar`);
+        assert.match(op.seleccion.decision, /RESCATE IA RECHAZADO/);
+    }
+    const opOk = mk(0.1);
+    IA_TR.aplicarDecisionIA(opOk, { id: 'EVN', operar: true, claveElegida: 'L', razon: 'x' }, true);
+    assert.equal(opOk.seleccion.origen, 'RESCATE_IA');
+});
+
+test('78. Hueco 3: los rescates se registran en decisiones_ia con tipo RESCATE_IA', async () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const AUD = require('./ia/auditoria_ia');
+    const db = new DatabaseSync(':memory:');
+    AUD.asegurarTablaDecisionesIA(db);
+    const op = {
+        info: { partidoId: 'RAUD', ligaId: 'esp.1', ligaNombre: 'LaLiga', local: { nombre: 'A' }, visitante: { nombre: 'B' } },
+        estado: { minuto: 40 },
+        seleccion: {
+            operar: false, decision: 'CERRADO', jugada: null, motivos: [],
+            candidatosTodos: [{ clave: 'L', cuotaMercado: 2.0, ev: 0.2, prob: 0.7, jugadaLimpia: 'Gana A' }]
+        }
+    };
+    await IA_TR.auditarBatchVivo([op], {
+        registrarOficial: false, dbOverride: db, memoriaOverride: null,
+        responderOverride: async () => ({ ok: true, texto: JSON.stringify({ decisiones: [{ id: 'RAUD', operar: true, claveElegida: 'L', razon: 'Rescate.' }] }) })
+    });
+    assert.equal(op.seleccion.origen, 'RESCATE_IA');
+    const fila = db.prepare('SELECT tipo, clave_elegida FROM decisiones_ia WHERE partido_id = ?').get('RAUD');
+    assert.ok(fila, 'El rescate debe quedar registrado');
+    assert.equal(fila.tipo, 'RESCATE_IA');
+    assert.equal(fila.clave_elegida, 'L');
+});
+
+test('79. Hueco 4: 429 con cooldown no degrada en la llamada directa (chat)', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const LLM = require('./ia/llm_cliente');
+    const ledgerPath = path.join(__dirname, 'ia', 'consumo_tokens.json');
+    const prev = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : null;
+    try {
+        LLM.registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_RATE_LIMIT', status: 429, cooldownHastaMs: Date.now() + 1000, ok: false });
+        // En entorno de test NO se duerme; lo que importa es que NO se devuelva degradar:true.
+        const cfg = LLM.cargarConfig();
+        assert.ok(cfg.apiKey, 'se requiere clave para la prueba');
+        const r = await LLM.responder('cuota live del partido', { forzarTema: true, sinTimeout: true });
+        assert.notEqual(r.fuente, 'CIRCUITO_ABIERTO', 'Un cooldown 429 no debe degradar como si fuera 401/402');
+        assert.notEqual(r.degradar, true);
+    } finally {
+        if (prev === null) { try { fs.unlinkSync(ledgerPath); } catch (_) {} }
+        else fs.writeFileSync(ledgerPath, prev, 'utf8');
+    }
+});
+
 
 
 
