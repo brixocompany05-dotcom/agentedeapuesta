@@ -55,7 +55,7 @@ function vector(p, predDC) {
 }
 
 function estandarizar(filas) {
-    const F = NOMBRES.length;
+    const F = filas[0]?.x?.length || NOMBRES.length;
     const medias = new Array(F).fill(0), desvs = new Array(F).fill(1);
     for (let j = 0; j < F; j++) {
         const col = filas.map(r => finito(r.x[j], 0));
@@ -84,7 +84,7 @@ function entrenar(filas, cfg = {}) {
     const { medias, desvs } = estandarizar(filas);
     const X = filas.map(r => aplicar(r.x, medias, desvs));
     const Y = filas.map(r => r.y);
-    const F = NOMBRES.length;
+    const F = filas[0]?.x?.length || NOMBRES.length;
     const W = Array.from({ length: 3 }, () => new Array(F).fill(0));
 
     // Descenso de gradiente por LOTE COMPLETO + momentum.

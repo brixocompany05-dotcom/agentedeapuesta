@@ -1,0 +1,114 @@
+{
+  "generadoEn": "2026-11-27T21:30:51.607Z",
+  "partidos": 12911,
+  "filasEvaluadas": 9360,
+  "epocas": 140,
+  "featuresContexto": [
+    "h2hPtsL",
+    "h2hGdL",
+    "homePpgL",
+    "homeGfL",
+    "homeGaL",
+    "awayPpgV",
+    "awayGfV",
+    "awayGaV",
+    "rankL",
+    "rankV",
+    "ptsDiff",
+    "gdDiff",
+    "congL",
+    "congV"
+  ],
+  "resultados": [
+    {
+      "nombre": "DC fundamental",
+      "n": 8054,
+      "logLoss": 1.00048,
+      "brier": 0.59741,
+      "apuestas": 7459,
+      "aciertoPct": 24.01,
+      "yieldPct": -12.63,
+      "yieldIC95": [
+        -16.75,
+        -8.5
+      ],
+      "clvMedioPct": -4,
+      "bateCierrePct": 31.9
+    },
+    {
+      "nombre": "Mercado apertura",
+      "n": 8054,
+      "logLoss": 0.96846,
+      "brier": 0.57573,
+      "apuestas": 0,
+      "aciertoPct": null,
+      "yieldPct": null,
+      "yieldIC95": [
+        null,
+        null
+      ],
+      "clvMedioPct": null,
+      "bateCierrePct": null
+    },
+    {
+      "nombre": "ML base",
+      "n": 8054,
+      "logLoss": 0.97107,
+      "brier": 0.57716,
+      "apuestas": 4578,
+      "aciertoPct": 31.13,
+      "yieldPct": -5.67,
+      "yieldIC95": [
+        -10.52,
+        -0.83
+      ],
+      "clvMedioPct": -2.05,
+      "bateCierrePct": 38
+    },
+    {
+      "nombre": "ML + contexto",
+      "n": 8054,
+      "logLoss": 0.97632,
+      "brier": 0.5808,
+      "apuestas": 6510,
+      "aciertoPct": 34.88,
+      "yieldPct": -3.44,
+      "yieldIC95": [
+        -7.2,
+        0.32
+      ],
+      "clvMedioPct": -2.19,
+      "bateCierrePct": 36.3
+    },
+    {
+      "nombre": "ML contexto + mercado 50/50",
+      "n": 8054,
+      "logLoss": 0.96901,
+      "brier": 0.57617,
+      "apuestas": 3168,
+      "aciertoPct": 29.39,
+      "yieldPct": -3.32,
+      "yieldIC95": [
+        -9.4,
+        2.76
+      ],
+      "clvMedioPct": -2.4,
+      "bateCierrePct": 37.1
+    },
+    {
+      "nombre": "Mercado cierre (benchmark)",
+      "n": 8054,
+      "logLoss": 0.96591,
+      "brier": 0.57423,
+      "apuestas": 0,
+      "aciertoPct": null,
+      "yieldPct": null,
+      "yieldIC95": [
+        null,
+        null
+      ],
+      "clvMedioPct": null,
+      "bateCierrePct": null
+    }
+  ]
+}

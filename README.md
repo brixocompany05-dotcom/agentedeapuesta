@@ -50,6 +50,20 @@ npm run scorecard
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
 - **`/status` observable:** incluye frescura de datos, estado del circuito IA, sync de Turso, conteos de `decisiones_ia`, `decisiones_ia_log`, predicciones y tickets, gate y `apuestasPermitidas`.
 
+## Fase 0: experimento de contexto (gratis)
+
+`npm run experimento:contexto` agrega H2H, casa/fuera, tabla y congestión sobre el feature store existente. Resultado en 9.360 filas walk-forward:
+
+| Política | Log-loss | Yield | CLV |
+|---|---:|---:|---:|
+| DC fundamental | 1,00048 | -12,63% | -4,00% |
+| ML base | 0,97107 | -5,67% | -2,05% |
+| ML + contexto | 0,97632 | -3,44% | -2,19% |
+| ML contexto + mercado 50/50 | 0,96901 | -3,32% | -2,40% |
+| Mercado cierre | 0,96591 | — | — |
+
+Las features de contexto **no mejoraron** el log-loss y se descartan. El xG histórico gratuito no está disponible de forma confiable: Understat devuelve página de error y FBref bloquea con 403. El siguiente paso requiere API paga o recolección forward.
+
 ## Seguridad operativa
 
 - **`/collect` protegido:** requiere `COLECTA_TOKEN` por header `x-collect-token` o `Authorization: Bearer ...`. Sin token configurado responde `503`; token inválido `403`; recolección concurrente `409`. Configurá el mismo valor en Render y en GitHub Secrets (`COLECTA_TOKEN`).

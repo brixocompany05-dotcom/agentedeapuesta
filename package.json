@@ -10,6 +10,7 @@
     "check": "node scripts/check_syntax.js",
     "backup": "node ia/backup_sqlite.js",
     "ablation": "node ia/ablation_previa.js",
+    "experimento:contexto": "node ia/experimento_contexto.js",
     "validar": "node ia/validar.js",
     "analizar": "node ia/analisis_calibracion.js",
     "promover": "node ia/promover.js",
