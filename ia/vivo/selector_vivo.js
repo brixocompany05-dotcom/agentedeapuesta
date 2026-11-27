@@ -1749,7 +1749,9 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
     const oportunidadesBase = resultados
         .filter(r => r?.seleccion && r?.info && !omitidos.has(String(r.info?.partidoId)))
         .sort((a, b) => scoreOrden(b) - scoreOrden(a));
+    const inicioIA = Date.now();
     const oportunidadesAuditadas = await IA_TR.auditarBatchVivo(oportunidadesBase, opts);
+    const tiempoIA = Math.round((Date.now() - inicioIA) / 1000);
     const anuladasRevalidacion = [];
     const revalidadas = await revalidarCuotasPostThinkingVivo(oportunidadesAuditadas, { ...opts, anuladasRevalidacion });
     // Solo partidos con jugada operativa llegan al radar; el resto se analizó pero no se emite.
@@ -1763,7 +1765,7 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
     const nCambios = auditados.filter(r => r?.seleccion?.jugadaOriginal &&
         String(r.seleccion.jugadaOriginal.clave || '').toUpperCase() !== String(r?.seleccion?.jugada?.clave || '').toUpperCase()).length;
     const nRescatados = auditados.filter(r => r?.seleccion?.origen === 'RESCATE_IA').length;
-    const resumenIA = `🤖 <b>MiMo analizó ${nConVeredicto} de ${nAnalizados} partidos</b> · vetó ${nVetados} · cambió ${nCambios} · rescató ${nRescatados}.`;
+    const resumenIA = `🤖 <b>MiMo analizó ${nConVeredicto} de ${nAnalizados} partidos</b> · vetó ${nVetados} · cambió ${nCambios} · rescató ${nRescatados} · ${tiempoIA}s de análisis.`;
 
     if (!oportunidades.length) {
         const omitTxt = omitidosCount > 0 ? ` · ${omitidosCount} ya entregados` : '';
