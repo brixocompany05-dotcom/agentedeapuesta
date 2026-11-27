@@ -297,7 +297,7 @@ function calcularEstadoEnVivo(ctx) {
     const xgShotV = (cv && cv.tieneComentario && Number.isFinite(Number(cv.xgShotV))) ? Number(cv.xgShotV) : null;
     const usaXGComentario = Boolean(!usaXGReal && xgShotL !== null && xgShotV !== null && (remComL + remComV) >= 3);
 
-    // Si no vino shotsInsideBox de API-Football pero ESPN commentary ya clasificó remates de zona, promoverlo a $0
+    // Si no vino shotsInsideBox externo pero ESPN commentary ya clasificó remates de zona, promoverlo a $0
     const areaComL = (Number(cv?.ocasionClaraL) || 0) + (Number(cv?.tirosAreaL) || 0);
     const areaComV = (Number(cv?.ocasionClaraV) || 0) + (Number(cv?.tirosAreaV) || 0);
     const fueraComL = Number(cv?.tirosFueraAreaL) || 0;
@@ -311,7 +311,7 @@ function calcularEstadoEnVivo(ctx) {
     let xgVivoL = +xgBoxL.toFixed(2);
     let xgVivoV = +xgBoxV.toFixed(2);
     if (usaXGReal) {
-        // xG real de API-Football domina el cálculo (78% real + 22% volumen/córners)
+        // xG real explícito domina el cálculo (78% real + 22% volumen/córners)
         xgVivoL = +(0.78 * xgRealL + 0.22 * xgBoxL).toFixed(2);
         xgVivoV = +(0.78 * xgRealV + 0.22 * xgBoxV).toFixed(2);
     } else if (usaXGComentario) {

@@ -23,3 +23,5 @@ services:
         sync: false
       - key: THE_ODDS_API_KEY
         sync: false
+      - key: FIVE_DOLLAR_API_KEY
+        sync: false

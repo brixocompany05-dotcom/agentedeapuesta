@@ -478,7 +478,7 @@ function extraerVectorML(r) {
     const presionRec10Diff = U.clamp((pRecL - pRecV) / 8, -1.5, 1.5);
     const presionRec10Sum = U.clamp((pRecL + pRecV) / 10, 0, 2);
 
-    // Calidad real de peligro: xG (API-Football real o ESPN por zona de tiro, con proxy continuo en filas viejas) + tiros dentro del área
+    // Calidad real de peligro: xG (explícito o ESPN por zona de tiro, con proxy continuo en filas viejas) + tiros dentro del área
     const sotLNum = Number(r.sot_l) || 0, sotVNum = Number(r.sot_v) || 0;
     const shLNum = Number(r.shots_l) || 0, shVNum = Number(r.shots_v) || 0;
     const corLNum = Number(r.cor_l) || 0, corVNum = Number(r.cor_v) || 0;

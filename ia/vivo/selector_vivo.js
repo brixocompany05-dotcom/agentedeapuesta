@@ -351,7 +351,7 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         (estado.corL + estado.corV) <= 2 &&
         (sotTotal - estado.golesActuales) <= 2;
 
-    // Veto duro por falso peligro verificado con API-Football (xG real paupérrimo o casi todos tiros lejanos fuera del área)
+    // Veto duro por falso peligro verificado (xG real paupérrimo o casi todos tiros lejanos fuera del área)
     const xgRealTot = estado.usaXGReal ? ((Number(estado.xgRealL) || 0) + (Number(estado.xgRealV) || 0)) : null;
     const tieneAreaAF = Number.isFinite(estado.shotsInsideBoxL) && Number.isFinite(estado.shotsInsideBoxV);
     const insideTot = tieneAreaAF ? (Number(estado.shotsInsideBoxL) + Number(estado.shotsInsideBoxV)) : null;

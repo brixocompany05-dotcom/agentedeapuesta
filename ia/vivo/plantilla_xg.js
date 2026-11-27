@@ -4,13 +4,13 @@
  * xG HISTÓRICO PRE-PARTIDO + IMPACTO REAL DE LESIONES (ESPN ROSTER — $0)
  * ======================================================================
  * Usa un único endpoint oficial y gratuito de ESPN (`/teams/{id}/roster`, caché 12h)
- * para obtener DOS señales profesionales clave para `/hoy` sin gastar API-Football:
+ * para obtener DOS señales profesionales clave para `/hoy`:
  *
  *  1) xG histórico del equipo (xGF por tiros totales/al arco + xGA por atajadas y
  *     goles recibidos del arquero) -> detecta equipos con "suerte" inflada o
  *     ataques reprimidos antes de que el marcador lo refleje.
  *  2) Peso real de cada jugador (titularidades, % de goles+asistencias del equipo,
- *     arquero titular vs suplente) -> al cruzarlo con `/injuries` de API-Football,
+ *     arquero titular vs suplente) -> al cruzarlo con reportes de lesiones en ESPN,
  *     distingue la baja crítica de una estrella/arquero de 3 suplentes irrelevantes.
  */
 
@@ -285,13 +285,13 @@ function evaluarLadoLesiones(listaBajas = [], plantilla = null) {
 }
 
 /**
- * Cruza bajas confirmadas de API-Football (`/injuries`) contra la importancia real
+ * Cruza bajas confirmadas contra la importancia real
  * de los jugadores en la plantilla ESPN de local y visitante.
  */
-function evaluarImpactoLesiones(lesionesAF, plantillaL = null, plantillaV = null) {
-    if (!lesionesAF) return null;
-    const L = evaluarLadoLesiones(lesionesAF.bajasL, plantillaL);
-    const V = evaluarLadoLesiones(lesionesAF.bajasV, plantillaV);
+function evaluarImpactoLesiones(lesionesPrevia, plantillaL = null, plantillaV = null) {
+    if (!lesionesPrevia) return null;
+    const L = evaluarLadoLesiones(lesionesPrevia.bajasL, plantillaL);
+    const V = evaluarLadoLesiones(lesionesPrevia.bajasV, plantillaV);
     return {
         L,
         V,
