@@ -1289,7 +1289,8 @@ function construirTicketsPrevia(oportunidades = [], opts = {}) {
         exigirCuotaReal: opts.exigirCuotaReal !== false,
         prioridadLigaFn: prioridadLigaPrevia,
         dbOverride: opts.dbOverride || null,
-        bancaConfig: opts.bancaConfig || null
+        bancaConfig: opts.bancaConfig || null,
+        evitarMismaFamilia: opts.evitarMismaFamilia !== false
     });
 }
 

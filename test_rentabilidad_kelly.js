@@ -2,6 +2,7 @@
 
 // La suite prueba la lógica pura de tickets; el bloqueo por gate se testea aparte.
 process.env.PERMITIR_APUESTAS_SIN_GATE = '1';
+process.env.IA_PERMITIR_CAMBIOS = '1';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -503,7 +504,7 @@ test('11. Blindaje anti-trampa de cuotas y prioridad por tasa real de acierto +E
         mkP('VOL_53', 'ger.1', 'OVER_2.75', 0.53, 2.00, 0.06),
         mkP('SOL_62', 'esp.1', 'DNB_L', 0.62, 1.72, 0.066),
         mkP('SOL_60', 'ita.1', 'L', 0.60, 1.78, 0.068)
-    ]);
+    ], { evitarMismaFamilia: false }); // este test verifica prioridad, no correlación
     assert.ok(tks.length >= 1);
     const idsT1 = tks[0].patas.map(p => p.info.partidoId);
     assert.equal(idsT1.includes('COIN_50'), false, 'Pata prob 0.50 (< 0.52) no debe entrar al ticket');

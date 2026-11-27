@@ -2,6 +2,7 @@
 
 // La suite prueba la lógica pura de tickets; el bloqueo por gate se testea aparte.
 process.env.PERMITIR_APUESTAS_SIN_GATE = '1';
+process.env.IA_PERMITIR_CAMBIOS = '1';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -4864,6 +4865,48 @@ test('92. Infra: hash de modelos, validación de entorno y estado de Turso', () 
     const sync = TURSO.estadoSync();
     assert.equal(typeof sync.configurado, 'boolean');
     fs.unlinkSync(tmp);
+});
+
+test('93. IA en modo veto: no cambia ni rescata; solo puede vetar', () => {
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const prev = process.env.IA_PERMITIR_CAMBIOS;
+    const mk = () => ({
+        info: { partidoId: 'VETO1', local: { nombre: 'A' }, visitante: { nombre: 'B' } },
+        seleccion: {
+            operar: true,
+            jugada: { clave: 'L', cuotaMercado: 1.80, ev: 0.08, prob: 0.60, mercado: 'Gana A', jugadaLimpia: 'Gana A', tipo: '1X2' },
+            candidatosTop: [],
+            alternativa: null,
+            candidatosTodos: []
+        }
+    });
+    try {
+        delete process.env.IA_PERMITIR_CAMBIOS;
+        const op = mk();
+        IA_TR.aplicarDecisionIA(op, { id: 'VETO1', operar: true, claveElegida: 'V', razon: 'cambio' }, false);
+        assert.equal(op.seleccion.jugada.clave, 'L');
+        assert.match(op.seleccion.iaRechazoCambio, /modo veto/i);
+        IA_TR.aplicarDecisionIA(op, { id: 'VETO1', operar: false, razon: 'veto' }, false);
+        assert.equal(op.seleccion.operar, false);
+    } finally {
+        process.env.IA_PERMITIR_CAMBIOS = prev ?? '1';
+    }
+});
+
+test('94. Combinados no repiten familia de mercado correlacionada', () => {
+    const ARM = require('./ia/vivo/armador_tickets');
+    const mk = (id) => ({
+        info: { partidoId: id, ligaId: 'esp.1', local: { nombre: `L${id}` }, visitante: { nombre: `V${id}` } },
+        seleccion: {
+            operar: true,
+            jugada: { clave: 'OVER_2', prob: 0.60, cuotaMercado: 2.0, ev: 0.10, jugadaLimpia: `Más de 2 en ${id}` }
+        }
+    });
+    const tickets = ARM.construirTickets([mk('A'), mk('B')], { exigirCuotaReal: true, evitarMismaFamilia: true });
+    assert.equal(tickets.every(t => t.patas.length < 2), true, 'no debe combinar dos OVER de la misma familia');
+    assert.equal(ARM.familiaMercado('OVER_2'), 'TOTALES');
+    assert.equal(ARM.familiaMercado('OVER_1.5'), 'TOTALES');
+    assert.equal(ARM.familiaMercado('DNB_L'), 'RESULTADO');
 });
 
 

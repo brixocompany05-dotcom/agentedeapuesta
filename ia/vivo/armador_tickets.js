@@ -19,6 +19,20 @@ const EV_MIN_COMBO = 0.025;
 const PROB_MIN_PATA = 0.52;
 const CUOTA_MIN_PATA = 1.45;
 
+/** Familia de mercado: dos patas de la misma familia están correlacionadas. */
+function familiaMercado(clave) {
+    const c = String(clave || '').toUpperCase();
+    if (c.startsWith('HT_OVER') || c.startsWith('HT_UNDER')) return 'TOTALES_HT';
+    if (c.startsWith('OVER_') || c.startsWith('UNDER_')) return 'TOTALES';
+    if (c.startsWith('BTTS')) return 'BTTS';
+    if (c.startsWith('AH_')) return 'HANDICAP';
+    if (c.startsWith('GOL_')) return 'GOL_EQUIPO';
+    if (c.startsWith('PROX_GOL')) return 'PROX_GOL';
+    if (c.startsWith('DNB_') || c === 'L' || c === 'V' || c === 'E' || c === '1X' || c === 'X2' ||
+        c.startsWith('HT_L') || c.startsWith('HT_V') || c === 'HT_E') return 'RESULTADO';
+    return c;
+}
+
 function extraerCuotaPata(a) {
     const c = Number(a?.seleccion?.jugada?.cuotaMercado ?? a?.seleccion?.jugada?.cuota);
     return (Number.isFinite(c) && c > 1.01) ? +c.toFixed(2) : null;
@@ -107,7 +121,8 @@ function armarCombinadoPorRango(pool, {
     maxPatas = 4,
     minCuota = 3.0,
     maxCuota = 4.5,
-    prioridadLigaFn = null
+    prioridadLigaFn = null,
+    evitarMismaFamilia = false
 } = {}) {
     const disponibles = pool.slice();
     const elegidas = [];
@@ -131,6 +146,11 @@ function armarCombinadoPorRango(pool, {
 
             const liga = String(cand.info?.ligaId || '').toLowerCase();
             const clave = String(cand.seleccion?.jugada?.clave || '').toUpperCase();
+            if (evitarMismaFamilia) {
+                const fam = familiaMercado(clave);
+                const repetida = elegidas.some(e => familiaMercado(e.seleccion?.jugada?.clave) === fam);
+                if (repetida) continue;
+            }
             const mismaLiga = elegidas.filter(e => String(e.info?.ligaId || '').toLowerCase() === liga).length;
             const mismaClave = elegidas.filter(e => String(e.seleccion?.jugada?.clave || '').toUpperCase() === clave).length;
             const esVisitaCopa = clave === 'GOL_V_0.5' && /^(uefa\.|conmebol\.)/.test(liga);
@@ -212,19 +232,22 @@ function construirTickets(oportunidades = [], opts = {}) {
     let t1 = [];
     if (solidos58.length >= 2) {
         const cand58 = armarCombinadoPorRango(solidos58, {
-            minPatas: 2, maxPatas: 3, minCuota: minT1, maxCuota: maxT1, prioridadLigaFn
+            minPatas: 2, maxPatas: 3, minCuota: minT1, maxCuota: maxT1, prioridadLigaFn,
+            evitarMismaFamilia: opts.evitarMismaFamilia === true
         });
         if (cand58.length >= 2 && prodT(cand58) >= minT1 * 0.96) t1 = cand58;
     }
     if (!t1.length && solidos55.length >= 2) {
         const cand55 = armarCombinadoPorRango(solidos55, {
-            minPatas: 2, maxPatas: 3, minCuota: minT1, maxCuota: maxT1, prioridadLigaFn
+            minPatas: 2, maxPatas: 3, minCuota: minT1, maxCuota: maxT1, prioridadLigaFn,
+            evitarMismaFamilia: opts.evitarMismaFamilia === true
         });
         if (cand55.length >= 2 && prodT(cand55) >= minT1 * 0.96) t1 = cand55;
     }
     if (!t1.length) {
         t1 = armarCombinadoPorRango(aptos, {
-            minPatas: 2, maxPatas: 3, minCuota: minT1, maxCuota: maxT1, prioridadLigaFn
+            minPatas: 2, maxPatas: 3, minCuota: minT1, maxCuota: maxT1, prioridadLigaFn,
+            evitarMismaFamilia: opts.evitarMismaFamilia === true
         });
     }
     if (!t1.length) return [];
@@ -248,7 +271,8 @@ function construirTickets(oportunidades = [], opts = {}) {
                 maxPatas: 4,
                 minCuota: minT2,
                 maxCuota: maxT2,
-                prioridadLigaFn
+                prioridadLigaFn,
+                evitarMismaFamilia: opts.evitarMismaFamilia === true
             });
             // Ticket 2 solo se emite con partidos independientes y cuota real dentro del rango (>= 4.32)
             if (t2.length >= 2 && prodT(t2) >= minT2 * 0.96) {
@@ -273,6 +297,8 @@ module.exports = {
     extraerCuotaPata,
     extraerEvPata,
     esPataAptaCombo,
+    familiaMercado,
+    armarCombinadoPorRango,
     construirTickets,
     resumirTicketCombo
 };

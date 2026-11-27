@@ -304,7 +304,8 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, resp
                     exigirCuotaReal: true,
                     minCuotaT1: 3.0,
                     maxCuotaT1: 7.0,
-                    permitirSegundoTicket: false
+                    permitirSegundoTicket: false,
+                    evitarMismaFamilia: true
                 });
                 if (!tksPrev.length) {
                     return {
@@ -349,7 +350,8 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, resp
         exigirCuotaReal: true,
         minCuotaT1: 3.0,
         maxCuotaT1: 7.0,
-        permitirSegundoTicket: false
+        permitirSegundoTicket: false,
+        evitarMismaFamilia: true
     });
     if (!tksVivo.length) {
         return {

@@ -700,6 +700,10 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
 
     const sel = analisis.seleccion;
     const modeloDescarto = sel.operar === false || !sel.jugada;
+    // Por defecto la IA solo puede VETAR. Cambiar o rescatar jugadas requiere
+    // un override explícito y no debe usarse hasta que haya valor incremental
+    // demostrado contra el baseline sin IA.
+    const permitirCambiosIA = String(process.env.IA_PERMITIR_CAMBIOS || '').trim() === '1';
 
     const pool = [];
     const scoreCand = x => (x.cuotaMercado != null ? 4 : 0) + (x.ev != null ? 2 : 0)
@@ -748,6 +752,18 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
 
     // MiMo pide operar. Si el modelo había descartado -> RESCATE_IA.
     if (modeloDescarto) {
+        if (!permitirCambiosIA) {
+            sel.operar = false;
+            sel.decision = esEnVivo ? 'MANTENIDO FUERA POR MODELO (RESCATE IA DESHABILITADO)' : 'PREVIA MANTENIDA FUERA (RESCATE IA DESHABILITADO)';
+            sel.jugada = null;
+            sel.alternativa = null;
+            sel.iaAplicada = true;
+            sel.iaRechazoCambio = 'rescate deshabilitado: la IA está en modo veto (IA_PERMITIR_CAMBIOS=1 para habilitar)';
+            limpiarLectura();
+            sel.razonIA = `MiMo propuso ${decNorm.claveElegida || '(sin clave)'} pero el rescate está deshabilitado en modo veto.`;
+            agregarMotivo('Modo veto: la IA solo puede vetar; no puede rescatar jugadas descartadas.');
+            return true;
+        }
         const val = validarCandidatoIA(elegida, { esEnVivo });
         if (!val.ok) {
             sel.operar = false;
@@ -779,6 +795,14 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
 
     // Caso normal: el modelo aprobó. MiMo puede mantener o cambiar a otro candidato válido.
     if (decNorm.claveElegida && sel.jugada && String(sel.jugada.clave || '').toUpperCase() !== decNorm.claveElegida) {
+        if (!permitirCambiosIA) {
+            sel.iaAplicada = true;
+            sel.iaRechazoCambio = 'cambio deshabilitado: la IA está en modo veto (IA_PERMITIR_CAMBIOS=1 para habilitar)';
+            limpiarLectura();
+            sel.razonIA = `MiMo propuso ${decNorm.claveElegida} pero el cambio está deshabilitado en modo veto.`;
+            agregarMotivo('Modo veto: la IA solo puede vetar; no puede cambiar la jugada del modelo.');
+            return true;
+        }
         const val = validarCandidatoIA(elegida, { esEnVivo });
         if (!val.ok) {
             sel.iaAplicada = true;
