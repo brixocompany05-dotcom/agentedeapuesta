@@ -57,7 +57,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 119 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 123 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -93,6 +93,12 @@ Serie A fue la única con señal positiva, pero por solo 0,0015 y sin estabilida
 - El CLV histórico real no se puede medir sin cuotas T-1h posteriores al XI; requiere forward.
 
 **Conclusión:** no construir una feature de valor del XI. El mercado ya la tiene. El siguiente foco es **bajas/rotación y timing forward**, no más XI bruto.
+
+### Paper agent multi-mercado (sin dinero real)
+
+`npm run paper:agente` analiza los próximos partidos de LaLiga, escanea **todos los mercados con cuota real** y deja que MiMo elija entre los candidatos o vete. `npm run paper:cierre` liquida resultados, profit y CLV.
+
+Primer lote (28–30 nov 2026): **9 partidos, 3 jugadas Over 2.5 con cuota real y 6 vetadas**. Resultados pendientes de cierre. El agente no apuesta dinero real y no toca el gate.
 
 ## Seguridad operativa
 

@@ -13,6 +13,7 @@ Ganarle al mercado de fútbol con un modelo pre-partido. No alcanza con "predeci
 - Backtest walk-forward y gate automático que bloquea apuestas.
 - Producción en Render/Telegram, con el gate cerrado.
 - Menú numerado `/partidos` y `/vivo`: el usuario elige el partido por número y la IA analiza solo ese partido.
+- Paper agent multi-mercado: escanea todos los mercados con cuota real y MiMo elige o veta; sin dinero real.
 - Fuentes: ESPN y FotMob (gratis, no oficiales), 5Dollar (Pro ~US$5/mes), Open-Meteo (gratis) y SportsAPIPro Free (cliente integrado para piloto; no producción). Inventario completo en [APIS.md](APIS.md).
 
 ## 3. Qué medimos y qué pasó
@@ -27,6 +28,7 @@ Ganarle al mercado de fútbol con un modelo pre-partido. No alcanza con "predeci
 | XI confirmado (SportsAPIPro, 50 partidos) | 100% cobertura; valor del XI correlaciona 0,96 con el mercado | El XI bruto ya está priceado; no aporta |
 | Bajas/rotación (señal parcial) | Correlación parcial −0,25 con el mercado | Señal débil; ampliar muestra |
 | Modelo sin XI en LaLiga 2025-26 | 0,9345 vs cierre 0,9484; CLV −1,51%; yield +6,32% (IC incluye 0) | No es edge monetizable |
+| Paper agent multi-mercado (28–30 nov) | 9 partidos: 3 Over 2.5 con cuota real, 6 vetos | Pendiente de cierre/CLV |
 | Gate de producción | 0,96554 vs 0,96322; yield −5,34% | Rechazado |
 
 Ninguna prueba dio una ventaja estable. Las que parecían positivas se cayeron al ampliar la muestra.
@@ -49,12 +51,10 @@ Una liga sirve para reducir variables y poder auditar: un fixture, un conjunto d
 
 ## 6. Próximo paso concreto
 
-Segunda fase, solo si se decide seguir:
-
-1. Ampliar a 200–300 partidos de LaLiga el análisis de **bajas/rotación** (la señal parcial −0,25) con controles y validación temporal. Son 2–3 días de requests al plan Free.
-2. En paralelo, juntar 50 partidos **forward** con cuotas T-1h y XI confirmado para medir **CLV real**.
-3. Si no mejora log-loss/CLV, se descarta y no se apuesta.
-4. El gate sigue cerrado.
+1. Cerrar el primer lote del paper agent el 30/11 y medir **CLV/yield**.
+2. Si el CLV es positivo, ampliar la muestra forward; si no, se para.
+3. En paralelo, si se quiere, ampliar el análisis de **bajas/rotación** a 200–300 partidos.
+4. El gate sigue cerrado y no se apuesta dinero real.
 
 ## 7. Qué no vamos a hacer
 
