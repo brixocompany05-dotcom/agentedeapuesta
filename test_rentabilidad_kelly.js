@@ -767,3 +767,116 @@ test('15. FotMob parser (árbitro/tarjetas, bajas previas y xG en vivo), extraer
     assert.equal(dossier.insights.length, 2);
     assert.equal(dossier.bajas.totalBajasL, 2);
 });
+
+test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/aprobadas, thinking final, cierre real y memoria en prompt', async () => {
+    const { DatabaseSync } = require('node:sqlite');
+    const AUD_IA = VIVO.auditoriaIA;
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const dbMem = new DatabaseSync(':memory:');
+    AUD_IA.asegurarTablaDecisionesIA(dbMem);
+
+    const mkCandOp = (id, liga, clave, cuota, ev) => ({
+        info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `Loc_${id}`, goles: 0 }, visitante: { nombre: `Vis_${id}`, goles: 0 }, cuotas: { H: 2.0, D: 3.3, A: 3.6 } },
+        base: { lambdaBaseL: 1.5, lambdaBaseV: 1.1 },
+        formaL: { pj: 8, gfMedio: 1.5, gcMedio: 1.0 },
+        formaV: { pj: 8, gfMedio: 1.1, gcMedio: 1.3 },
+        estado: { lambdaBaseL: 1.5, lambdaBaseV: 1.1 },
+        seleccion: {
+            operar: true,
+            decision: 'JUGADA PRE-PARTIDO',
+            scoreInterno: 0.72,
+            jugada: { clave, tipo: 'MERC', jugadaLimpia: `${clave}_${id}`, prob: 0.58, cuotaMercado: cuota, ev },
+            candidatosTop: [
+                { clave, tipo: 'MERC', jugadaLimpia: `${clave}_${id}`, prob: 0.58, cuotaMercado: cuota, ev },
+                { clave: 'DNB_L', tipo: 'DNB', jugadaLimpia: `Loc_${id} DNB`, prob: 0.65, cuotaMercado: 1.62, ev: 0.053 }
+            ],
+            motivos: []
+        }
+    });
+
+    // Propuesta 2: Pasada 1 rápida (sinThinking: true) + Pasada 2 profunda (sinThinking: false) sobre finalistas
+    const llamadas = [];
+    const opA = mkCandOp('M1', 'esp.1', 'OVER_2.5', 1.90, 0.09); // Pasada 1 cambia a DNB_L; Pasada 2 confirma DNB_L con thinking=1
+    const opB = mkCandOp('M2', 'ita.1', 'BTTS_SI', 1.85, 0.07);  // Pasada 1 aprueba; Pasada 2 veta tras pensar profundo!
+    const opC = mkCandOp('M3', 'ger.1', 'OVER_2.5', 1.80, 0.05); // Pasada 1 veta directo (sinThinking=true)
+
+    const finales = await IA_TR.auditarBatchPrevia([opA, opB, opC], {
+        dbOverride: dbMem,
+        registrarOficial: true,
+        memoriaOverride: null,
+        responderOverride: async (prompt, opts) => {
+            llamadas.push({ sinThinking: opts.sinThinking, maxTokens: opts.maxTokens, prompt });
+            if (opts.sinThinking) {
+                return {
+                    ok: true,
+                    texto: JSON.stringify({
+                        decisiones: [
+                            { id: 'M1', operar: true, claveElegida: 'DNB_L', razon: 'Pasada rápida cambia a DNB local.' },
+                            { id: 'M2', operar: true, claveElegida: 'BTTS_SI', razon: 'Pasada rápida aprueba BTTS.' },
+                            { id: 'M3', operar: false, claveElegida: null, razon: 'Sin producción ofensiva para Over.' }
+                        ]
+                    })
+                };
+            }
+            return {
+                ok: true,
+                texto: JSON.stringify({
+                    decisiones: [
+                        { id: 'M1', operar: true, claveElegida: 'DNB_L', razon: 'Thinking profundo confirma DNB local.' },
+                        { id: 'M2', operar: false, claveElegida: null, razon: 'Thinking profundo detecta trampa BTTS por bajas clave.' }
+                    ]
+                })
+            };
+        }
+    });
+
+    assert.equal(llamadas.length, 2, 'Debe hacer pasada rápida + pasada thinking profundo');
+    assert.equal(llamadas[0].sinThinking, true);
+    assert.equal(llamadas[1].sinThinking, false);
+    assert.equal(llamadas[1].maxTokens, 4096);
+    assert.equal(finales.length, 1);
+    assert.equal(finales[0].info.partidoId, 'M1');
+    assert.equal(finales[0].seleccion.jugada.clave, 'DNB_L', 'M1 conservó cambio a DNB_L tras thinking profundo');
+    assert.equal(finales[0].seleccion.thinkingActivo, true);
+
+    // Propuesta 1: Cierre real -> M1 (2-0: DNB_L ganó +0.62u vs OVER_2.5 perdió -1.0u => CAMBIO acertado +1.62u),
+    // M2 (1-0: BTTS_SI vetado perdió => VETO acertado +1.0u), M3 (2-2: OVER_2.5 vetado ganó => VETO fallado -0.80u)
+    assert.equal(AUD_IA.cerrarDecisionesPartido({ partidoId: 'M1', gL: 2, gV: 0 }, dbMem), 1);
+    assert.equal(AUD_IA.cerrarDecisionesPartido({ partidoId: 'M2', gL: 1, gV: 0 }, dbMem), 1);
+    assert.equal(AUD_IA.cerrarDecisionesPartido({ partidoId: 'M3', gL: 2, gV: 2 }, dbMem), 1);
+
+    // Añadir 4 decisiones más cerradas sobre OVER_2.5 para superar minGlobal=5 y minPatron=5 en Propuesta 3
+    for (let i = 4; i <= 7; i++) {
+        const opExtra = mkCandOp(`M${i}`, 'eng.1', 'OVER_2.5', 2.00, 0.08);
+        const decE = { id: `M${i}`, operar: false, claveElegida: null, razon: 'Veto defensivo' };
+        IA_TR.aplicarDecisionIA(opExtra, decE, false);
+        AUD_IA.registrarDecisionIA(opExtra, { clave: 'OVER_2.5', jugadaLimpia: 'Más de 2.5', cuotaMercado: 2.00, prob: 0.55 }, decE, {
+            esEnVivo: false, thinkingActivo: false, registrarOficial: true, dbOverride: dbMem
+        });
+        AUD_IA.cerrarDecisionesPartido({ partidoId: `M${i}`, gL: 1, gV: 0 }, dbMem);
+    }
+
+    const resAud = AUD_IA.obtenerResumenAuditoriaIA(dbMem);
+    assert.equal(resAud.vetos.resueltos, 6);
+    assert.equal(resAud.vetos.acertados, 5);
+    assert.equal(resAud.cambios.resueltos, 1);
+    assert.equal(resAud.cambios.acertados, 1);
+    assert.ok(resAud.vetos.unidadesSalvadas > 4.0, 'Unidades salvadas netas positivas');
+
+    // Propuesta 3: Memoria generada e inyectada en consultarVeredictoBatchIA
+    const mem = AUD_IA.generarMemoriaParaPrompt(dbMem, { minGlobal: 5, minPatron: 5 });
+    assert.ok(mem && mem.vetos && mem.patronesConMuestra.length >= 1);
+
+    let promptConMemoria = '';
+    await IA_TR.evaluarPartidoIndividualIA(mkCandOp('M7', 'esp.1', 'OVER_2.5', 1.95, 0.08), {
+        esEnVivo: false,
+        memoriaOverride: mem,
+        registrarOficial: false,
+        responderOverride: async (prompt, opts) => {
+            promptConMemoria = prompt;
+            assert.equal(opts.sinThinking, false, 'Individual pre-partido debe activar thinking profundo');
+            return { ok: true, texto: JSON.stringify({ decisiones: [{ id: 'M7', operar: true, claveElegida: 'OVER_2.5', razon: 'Aprobado.' }] }) };
+        }
+    });
+    assert.ok(promptConMemoria.includes('"memoriaIA"'), 'Debe inyectar memoriaIA en el payload de MiMo');
+});

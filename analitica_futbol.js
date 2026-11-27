@@ -183,6 +183,12 @@ async function procesarConsulta(mensaje, partidos = []) {
         return `ℹ️ <b>MODO BAJO DEMANDA ACTIVO</b>\nEl radar y las alertas en segundo plano fueron eliminados.\nUsa <b>/radar</b>, <b>/hoy</b> o <b>/ticket</b> cuando quieras consultar.`;
     }
 
+    if (/^\/?(vetos|ia|auditoriaia)$/i.test(texto)) {
+        await cerrarRapidoSinBloquear(6, 2500);
+        const AUD_IA = require('./ia/auditoria_ia');
+        return AUD_IA.formatearAuditoriaIATexto(AUD_IA.obtenerResumenAuditoriaIA());
+    }
+
     if (/^(aprendizaje|conocimiento|lecciones|errores|memoria|\/aprendizaje|\/conocimiento|\/lecciones)$/i.test(texto)) {
         await cerrarRapidoSinBloquear(6, 2500);
         return require('./ia/conocimiento_vivo').formatearResumenAprendizaje();

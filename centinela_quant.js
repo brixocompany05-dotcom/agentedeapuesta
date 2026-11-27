@@ -66,7 +66,7 @@ function obtenerConfigTelegram() {
 }
 
 // Comandos locales de consulta directa
-const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|aprendizaje|conocimiento|historial|historialdoc|historialcsv|encurso|en\s+curso|pendientes|activas|paper|pronosticos|aciertos|alertas|banca|bankroll|bank|\/start|\/aprendizaje|\/conocimiento|\/lecciones|\/historial|\/historialdoc|\/historialcsv|\/encurso|\/pendientes|\/activas|\/paper|\/pronosticos|\/aciertos|\/alertas|\/banca|\/bankroll|\/bank)\b/i;
+const COMANDOS_DE_ESTADO = /^(hola|buenas|saludos|aprendizaje|conocimiento|vetos|ia|auditoriaia|historial|historialdoc|historialcsv|encurso|en\s+curso|pendientes|activas|paper|pronosticos|aciertos|alertas|banca|bankroll|bank|\/start|\/aprendizaje|\/conocimiento|\/lecciones|\/vetos|\/ia|\/historial|\/historialdoc|\/historialcsv|\/encurso|\/pendientes|\/activas|\/paper|\/pronosticos|\/aciertos|\/alertas|\/banca|\/bankroll|\/bank)\b/i;
 
 /**
  * Motor único EN VIVO: busca cualquier partido/equipo del mundo jugándose AHORA
@@ -426,7 +426,9 @@ function iniciarServidorHTTP() {
         if (req.url === '/status') {
             const mc = MEMORIA_CASOS.resumenObservaciones();
             let calVivo = null;
+            let iaAud = null;
             try { calVivo = require('./ia/calibrador_vivo').cargarCalibracionArchivo(); } catch (e) {}
+            try { iaAud = require('./ia/auditoria_ia').obtenerResumenAuditoriaIA(); } catch (e) {}
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
                 status: 'OK',
@@ -440,7 +442,11 @@ function iniciarServidorHTTP() {
                 mlTipo: mc.modeloWalkForward?.tipoGolGanador || null,
                 mlLogLoss: mc.modeloWalkForward?.logLossOutOfSample ?? null,
                 calibradorValidado: Boolean(calVivo?.validadoWalkForward),
-                calibradorScore: calVivo?.metricasOutOfSample?.calibrado?.scoreCompuesto ?? null
+                calibradorScore: calVivo?.metricasOutOfSample?.calibrado?.scoreCompuesto ?? null,
+                iaVetosCerrados: iaAud?.vetos?.resueltos ?? 0,
+                iaVetosAciertoPct: iaAud?.vetos?.pctAcierto ?? null,
+                iaUnidadesSalvadas: iaAud?.vetos?.unidadesSalvadas ?? 0,
+                iaPendientes: iaAud?.pendientes ?? 0
             }));
         }
 
@@ -567,8 +573,10 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
     try {
         const AA = require('./ia/auto_alimentacion');
         const PREV_AP = require('./ia/previa_aprendizaje');
+        const AUD_IA = require('./ia/auditoria_ia');
         const db = require('./base_datos_quant').obtenerDB();
         try { PREV_AP.asegurarTablaPrevia(db); } catch (_) {}
+        try { AUD_IA.asegurarTablaDecisionesIA(db); } catch (_) {}
         const pendientes = db.prepare(`
             SELECT partido_id FROM (
                 SELECT partido_id,
@@ -580,6 +588,11 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                 UNION ALL
                 SELECT partido_id, 1 AS prio, MAX(creado_el) AS ult
                 FROM predicciones_previa
+                WHERE cerrado = 0 AND partido_id IS NOT NULL AND partido_id <> ''
+                GROUP BY partido_id
+                UNION ALL
+                SELECT partido_id, 1 AS prio, MAX(creado_el) AS ult
+                FROM decisiones_ia
                 WHERE cerrado = 0 AND partido_id IS NOT NULL AND partido_id <> ''
                 GROUP BY partido_id
                 UNION ALL
@@ -652,6 +665,19 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                 });
                 if (prevRes && prevRes.cerrado === 1 && !(r && r.ok && !r.yaProcesado && !r.sinPrediccion)) {
                     cerrados++;
+                }
+            } catch (_) {}
+            try {
+                const decCerr = AUD_IA.cerrarDecisionesPartido({
+                    partidoId: info.partidoId,
+                    gL, gV, gL_HT, gV_HT,
+                    statsL: info.statsL || null,
+                    statsV: info.statsV || null,
+                    rojasL: info.local?.rojas || 0,
+                    rojasV: info.visitante?.rojas || 0
+                }, db);
+                if (decCerr > 0 && !(r && r.ok && !r.yaProcesado && !r.sinPrediccion)) {
+                    cerrados += decCerr;
                 }
             } catch (_) {}
         }

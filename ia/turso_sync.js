@@ -28,6 +28,7 @@ const TABLAS_SQLITE = [
     { tabla: 'observaciones_vivo', idCol: 'id' },
     { tabla: 'predicciones_ia', idCol: 'id' },
     { tabla: 'predicciones_previa', idCol: 'partido_id' },
+    { tabla: 'decisiones_ia', idCol: 'id' },
     { tabla: 'tickets_historial', idCol: 'id' },
     { tabla: 'calibracion_algoritmo', idCol: 'liga_id' },
     { tabla: 'eventos_aprendizaje', idCol: 'id' },
@@ -190,6 +191,7 @@ function obtenerSqliteLocal() {
     try { require('./auto_alimentacion').asegurarTablas(); } catch (e) {}
     try { require('./memoria_casos').asegurarTablaObservaciones(dbSqlite); } catch (e) {}
     try { require('./previa_aprendizaje').asegurarTablaPrevia(dbSqlite); } catch (e) {}
+    try { require('./auditoria_ia').asegurarTablaDecisionesIA(dbSqlite); } catch (e) {}
     return dbSqlite;
 }
 

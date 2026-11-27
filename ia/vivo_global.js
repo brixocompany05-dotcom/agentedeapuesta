@@ -16,6 +16,7 @@ const fiveDollar = require('./vivo/five_dollar_cliente');
 const banca = require('./vivo/banca_kelly');
 const armadorTickets = require('./vivo/armador_tickets');
 const fotmob = require('./vivo/fotmob_cliente');
+const auditoriaIA = require('./auditoria_ia');
 const plantillaXG = require('./vivo/plantilla_xg');
 const modelo = require('./vivo/modelo_estado');
 const selVivo = require('./vivo/selector_vivo');
@@ -27,6 +28,7 @@ module.exports = {
     plantillaXG,
     fiveDollar,
     fotmob,
+    auditoriaIA,
     banca,
     armadorTickets,
     combinarCuotasConFiveDollar: espn.combinarCuotasConFiveDollar,

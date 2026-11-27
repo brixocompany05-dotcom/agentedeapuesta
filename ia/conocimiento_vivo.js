@@ -1120,6 +1120,12 @@ function formatearResumenAprendizaje() {
         if (cfg.activo && cfg.apiKey) estadoLLM = `Léxico evolutivo + Xiaomi MiMo (${cfg.model})`;
     } catch (e) {}
 
+    let bloqueIA = '';
+    try {
+        const AUD_IA = require('./auditoria_ia');
+        bloqueIA = AUD_IA.formatearAuditoriaIATexto(AUD_IA.obtenerResumenAuditoriaIA());
+    } catch (_) {}
+
     const mw = mc?.modeloWalkForward;
     const rep = mc?.reporteWalkForward;
     const estadoML = mw
@@ -1133,7 +1139,7 @@ function formatearResumenAprendizaje() {
         `🏁 <b>Partidos cerrados con resultado real:</b> ${Math.max(c.partidosCerrados || 0, mc?.partidosCerrados || 0)} (BD global: ${aa?.predicciones ?? 0})\n` +
         `🤖 <b>Modelo ML Walk-Forward:</b> ${estadoML}\n` +
         `⚙️ <b>Pesos calibrados en cancha:</b> Tiros al arco ${c.pesosAprendidos.pesoSot} · Tiros ${c.pesosAprendidos.pesoShots} · Córners ${c.pesosAprendidos.pesoCorners}\n` +
-        `🗣️ <b>Vocabulario y redacción:</b> ${estadoLLM}${bloqueAuditoria ? `\n${bloqueAuditoria}` : ''}\n\n` +
+        `🗣️ <b>Vocabulario y redacción:</b> ${estadoLLM}${bloqueAuditoria ? `\n${bloqueAuditoria}` : ''}${bloqueIA ? `\n\n${bloqueIA}` : ''}\n\n` +
         `📊 <b>Rendimiento por tipo de jugada:</b>\n${textoMercados}\n\n` +
         `💡 <b>Patrones aprendidos:</b>\n${textoLecciones}`;
 }
