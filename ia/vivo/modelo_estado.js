@@ -301,8 +301,13 @@ function estimarFuerzaBase({ ligaId, local, visita, formaL, formaV, cuotas = nul
     const lambdaTotal = U.clamp(lambdaBaseL + lambdaBaseV, 1.85, 3.85);
     const mkt = shareDesdeCuotasMercado(cuotas, lambdaTotal, rho);
     if (mkt) {
+        // Evita copiar ciegamente cuotas trampa cuando hay base fundamental real (MLE + xG histórico + forma)
         const esMegaFav = (cuotas?.H > 1.01 && cuotas.H <= 1.35) || (cuotas?.A > 1.01 && cuotas.A <= 1.35);
-        const wMkt = usaMLE ? (esMegaFav ? 0.68 : 0.55) : (esMegaFav ? 0.86 : 0.72);
+        const tieneForma = (formaL?.pj || 0) >= 6 && (formaV?.pj || 0) >= 6;
+        let wMkt = esMegaFav ? 0.84 : 0.72;
+        if (usaMLE && usaXGHistorico) wMkt = esMegaFav ? 0.48 : 0.40;
+        else if (usaMLE || usaXGHistorico) wMkt = esMegaFav ? 0.56 : 0.46;
+        else if (tieneForma) wMkt = esMegaFav ? 0.68 : 0.56;
         lambdaBaseL = U.clamp((1 - wMkt) * lambdaBaseL + wMkt * mkt.lambdaMktL, 0.25, 3.6);
         lambdaBaseV = U.clamp((1 - wMkt) * lambdaBaseV + wMkt * mkt.lambdaMktV, 0.25, 3.6);
     }
@@ -1073,15 +1078,20 @@ function calibrarLambdasPreviaConTotales(base, cuotas, ctx = {}) {
         }
         const lambdaTotMkt = (lo + hi) / 2;
         const sumBase = Math.max(lamL + lamV, 0.5);
-        const lambdaTotal = U.clamp(0.40 * sumBase + 0.60 * lambdaTotMkt, 1.35, 4.40);
+        const lambdaTotal = U.clamp(0.45 * sumBase + 0.55 * lambdaTotMkt, 1.35, 4.40);
+        const factor = lambdaTotal / sumBase;
+        const lamFundL = U.clamp(lamL * factor, 0.30, 3.5);
+        const lamFundV = U.clamp(lamV * factor, 0.30, 3.5);
         const mkt = shareDesdeCuotasMercado(cuotas, lambdaTotal, rho);
         if (mkt) {
-            lamL = mkt.lambdaMktL;
-            lamV = mkt.lambdaMktV;
+            const origenTxt = String(base.origenFuerza || '');
+            const tieneBaseFuerte = origenTxt.includes('MLE') || origenTxt.includes('xG');
+            const wSplitMkt = tieneBaseFuerte ? 0.45 : 0.62;
+            lamL = U.clamp((1 - wSplitMkt) * lamFundL + wSplitMkt * mkt.lambdaMktL, 0.30, 3.5);
+            lamV = U.clamp((1 - wSplitMkt) * lamFundV + wSplitMkt * mkt.lambdaMktV, 0.30, 3.5);
         } else {
-            const factor = lambdaTotal / sumBase;
-            lamL = U.clamp(lamL * factor, 0.35, 3.3);
-            lamV = U.clamp(lamV * factor, 0.35, 3.3);
+            lamL = U.clamp(lamFundL, 0.35, 3.3);
+            lamV = U.clamp(lamFundV, 0.35, 3.3);
         }
     } else if (!cuotas?.H || !cuotas?.A) {
         // Sin cuotas de mercado pre-partido: regresión a la media de liga para evitar inflación de goles

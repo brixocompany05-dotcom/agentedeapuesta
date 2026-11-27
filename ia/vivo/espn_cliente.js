@@ -1100,14 +1100,20 @@ function combinarCuotasConFiveDollar(base, c5) {
         Under25: base.Under25 || c5.Under25,
         Over35: base.Over35 || c5.Over35,
         Under35: base.Under35 || c5.Under35,
-        totalesPorLinea: base.totalesPorLinea || c5.totalesPorLinea,
+        totalesPorLinea: (base.totalesPorLinea || c5.totalesPorLinea)
+            ? { ...(c5.totalesPorLinea || {}), ...(base.totalesPorLinea || {}) }
+            : null,
         bttsSi: base.bttsSi || c5.bttsSi,
         bttsNo: base.bttsNo || c5.bttsNo,
         spreadLinea: base.spreadLinea ?? c5.spreadLinea,
         spreadLocal: base.spreadLocal || c5.spreadLocal,
         spreadVisita: base.spreadVisita || c5.spreadVisita,
-        apertura: (base.apertura?.H ? base.apertura : c5.apertura) || base.apertura || c5.apertura,
-        cierre: (base.cierre?.H ? base.cierre : c5.cierre) || base.cierre || c5.cierre,
+        apertura: (base.apertura || c5.apertura)
+            ? { ...(c5.apertura || {}), ...(base.apertura || {}) }
+            : null,
+        cierre: (base.cierre || c5.cierre)
+            ? { ...(c5.cierre || {}), ...(base.cierre || {}) }
+            : null,
         movimientoPp: base.movimientoPp || c5.movimientoPp
     };
     if (c5.live) {

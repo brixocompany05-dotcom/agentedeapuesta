@@ -103,11 +103,39 @@ function detectarMovimientoCuotaContra(clave, cuotas) {
     const c = String(clave).toUpperCase();
     let cOpen = null, cNow = null, etiq = '';
 
-    if (['L', '1X', 'DNB_L', 'GOL_L_0.5', 'HT_L'].includes(c)) {
+    if (c.startsWith('AH_L_')) {
+        const mismaLinea = ap.spreadLinea !== null && cuotas.spreadLinea !== null &&
+            Math.abs(Number(ap.spreadLinea) - Number(cuotas.spreadLinea)) < 0.05;
+        if (mismaLinea && Number(ap.spreadLocal) > 1.05 && Number(cuotas.spreadLocal) > 1.05) {
+            cOpen = Number(ap.spreadLocal); cNow = Number(cuotas.spreadLocal); etiq = 'AH Local';
+        } else {
+            cOpen = Number(ap.H); cNow = Number(cuotas.H); etiq = 'Local';
+        }
+    } else if (c.startsWith('AH_V_')) {
+        const mismaLinea = ap.spreadLinea !== null && cuotas.spreadLinea !== null &&
+            Math.abs(Number(ap.spreadLinea) - Number(cuotas.spreadLinea)) < 0.05;
+        if (mismaLinea && Number(ap.spreadVisita) > 1.05 && Number(cuotas.spreadVisita) > 1.05) {
+            cOpen = Number(ap.spreadVisita); cNow = Number(cuotas.spreadVisita); etiq = 'AH Visita';
+        } else {
+            cOpen = Number(ap.A); cNow = Number(cuotas.A); etiq = 'Visita';
+        }
+    } else if (['L', '1X', 'DNB_L', 'GOL_L_0.5', 'HT_L'].includes(c)) {
         cOpen = Number(ap.H); cNow = Number(cuotas.H); etiq = 'Local';
     } else if (['V', 'X2', 'DNB_V', 'GOL_V_0.5', 'HT_V'].includes(c)) {
         cOpen = Number(ap.A); cNow = Number(cuotas.A); etiq = 'Visita';
-    } else if (c.startsWith('OVER_') || c === 'BTTS_SI') {
+    } else if (c === 'BTTS_SI') {
+        if (Number(ap.bttsSi) > 1.05 && Number(cuotas.bttsSi) > 1.05) {
+            cOpen = Number(ap.bttsSi); cNow = Number(cuotas.bttsSi); etiq = 'BTTS Sí';
+        } else {
+            cOpen = Number(ap.Over); cNow = Number(cuotas.Over); etiq = 'Over';
+        }
+    } else if (c === 'BTTS_NO') {
+        if (Number(ap.bttsNo) > 1.05 && Number(cuotas.bttsNo) > 1.05) {
+            cOpen = Number(ap.bttsNo); cNow = Number(cuotas.bttsNo); etiq = 'BTTS No';
+        } else {
+            cOpen = Number(ap.Under); cNow = Number(cuotas.Under); etiq = 'Under';
+        }
+    } else if (c.startsWith('OVER_')) {
         cOpen = Number(ap.Over); cNow = Number(cuotas.Over); etiq = 'Over';
     } else if (c.startsWith('UNDER_')) {
         cOpen = Number(ap.Under); cNow = Number(cuotas.Under); etiq = 'Under';
@@ -279,9 +307,35 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
                 : +(pCal * cNum - 1).toFixed(4);
             // Exigir ventaja esperada positiva real (>= +2%): nunca operar con EV negativo
             if (ev < 0.02) return;
+            // Anti-trampa cuota baja frágil: cuotas 1.45-1.60 necesitan margen >= +3.5% para resistir varianza
+            if (cNum <= 1.60 && ev < 0.035 && !String(cand.clave || '').startsWith('GOL_')) return;
+            // Guardia ante divergencia extrema (> +24 pp sobre consenso sharp) típica de noticia oculta ya descontada
+            let pMktNV = null;
+            const clU = String(cand.clave || '').toUpperCase();
+            if (clU === 'L' && c?.H > 1.01 && c?.D > 1.01 && c?.A > 1.01) {
+                const s = (1 / c.H) + (1 / c.D) + (1 / c.A);
+                pMktNV = (1 / c.H) / s;
+            } else if (clU === 'V' && c?.H > 1.01 && c?.D > 1.01 && c?.A > 1.01) {
+                const s = (1 / c.H) + (1 / c.D) + (1 / c.A);
+                pMktNV = (1 / c.A) / s;
+            } else if (clU === 'BTTS_SI' && c?.bttsSi > 1.01 && c?.bttsNo > 1.01) {
+                pMktNV = BANCA.probsSinVigPar(c.bttsSi, c.bttsNo)?.pA ?? null;
+            } else if (clU === 'BTTS_NO' && c?.bttsSi > 1.01 && c?.bttsNo > 1.01) {
+                pMktNV = BANCA.probsSinVigPar(c.bttsSi, c.bttsNo)?.pB ?? null;
+            }
+            if (pMktNV !== null && (pCal - pMktNV) > 0.24 && ev > 0.25) {
+                bloqueosPrevia.push(`Divergencia sospechosa vs sharp en ${cand.jugadaLimpia}.`);
+                return;
+            }
             ajusteValor += U.clamp(0.65 * ev, 0, 0.24);
-            // Bono suave para el rango dulce de cuotas rentables (1.55 - 2.45)
-            if (cNum >= 1.55 && cNum <= 2.45) ajusteValor += 0.035;
+            // Priorizar tasa real de acierto (>= 57%) con cuota sólida sobre volados 50/50
+            if (pCal >= 0.57 && !String(cand.clave || '').startsWith('GOL_')) {
+                ajusteValor += U.clamp(0.20 * (pCal - 0.54), 0, 0.036);
+            } else if (pCal < 0.54) {
+                ajusteValor -= 0.035;
+            }
+            // Bono suave para el rango dulce de cuotas rentables (1.55 - 2.35)
+            if (cNum >= 1.55 && cNum <= 2.35) ajusteValor += 0.030;
         } else {
             const evEst = +(pCal * cuotaRef - 1).toFixed(4);
             ajusteValor += U.clamp(0.25 * (lift + evEst), -0.04, 0.08);

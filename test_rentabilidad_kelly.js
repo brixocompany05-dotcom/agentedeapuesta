@@ -461,3 +461,45 @@ test('8. Expansión MLE 15 ligas ($0) y detección temprana de bajas en noticias
     assert.equal(emparejarMLE('Borussia Mönchengladbach', { "M'gladbach": 0.2 }, { "M'gladbach": 0.1 }), "M'gladbach");
     assert.equal(emparejarMLE('Caykur Rizespor', { Rizespor: -0.1 }, { Rizespor: -0.2 }), 'Rizespor');
 });
+
+test('11. Blindaje anti-trampa de cuotas y prioridad por tasa real de acierto +EV', () => {
+    // 1) calibrarLambdasPreviaConTotales conserva ventaja fundamental (MLE + xG + forma) ante 1X2 trampa
+    const trampaCal = VIVO.calibrarLambdasPreviaConTotales(
+        { lambdaBaseL: 2.05, lambdaBaseV: 0.85, rho: -0.04, origenFuerza: 'MLE histórico + xG histórico ESPN' },
+        { H: 2.35, D: 3.30, A: 2.95, lineaTotales: 2.5, Over: 1.90, Under: 1.90 }
+    );
+    assert.ok(
+        trampaCal.lambdaBaseL - trampaCal.lambdaBaseV >= 0.35,
+        `No debe copiar 100 pct la cuota 1X2 trampa: diff=${(trampaCal.lambdaBaseL - trampaCal.lambdaBaseV).toFixed(3)}`
+    );
+
+    // 2) detectarMovimientoCuotaContra cubre Hándicap Asiático (AH_L / AH_V) y BTTS_NO
+    const movAh = VIVO.detectarMovimientoCuotaContra('AH_L_-0.5', {
+        H: 1.85, A: 4.10, spreadLinea: -0.5, spreadLocal: 1.92,
+        apertura: { H: 1.80, A: 4.20, spreadLinea: -0.5, spreadLocal: 1.62, spreadVisita: 2.25 }
+    });
+    assert.equal(movAh.contra, true, 'Subida brusca de cuota AH_L (-0.5) desde apertura debe vetar trampa');
+
+    const movBttsNo = VIVO.detectarMovimientoCuotaContra('BTTS_NO', {
+        bttsSi: 1.72, bttsNo: 2.15,
+        apertura: { bttsSi: 2.05, bttsNo: 1.78 }
+    });
+    assert.equal(movBttsNo.contra, true, 'Subida brusca de BTTS_NO desde apertura debe vetar trampa');
+
+    // 3) armador_tickets prioriza patas sólidas >= 58% en Ticket 1 sobre volados de 50-53%
+    const mkP = (id, liga, clave, prob, cuota, ev) => ({
+        info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `L_${id}` }, visitante: { nombre: `V_${id}` } },
+        seleccion: { operar: true, scoreInterno: +(0.60 + ev).toFixed(4), jugada: { clave, jugadaLimpia: `${clave}_${id}`, prob, cuotaMercado: cuota, ev } }
+    });
+    const tks = VIVO.construirTicketsPrevia([
+        mkP('COIN_50', 'eng.1', 'OVER_2.5', 0.50, 2.10, 0.05),
+        mkP('VOL_53', 'ger.1', 'OVER_2.75', 0.53, 2.00, 0.06),
+        mkP('SOL_62', 'esp.1', 'DNB_L', 0.62, 1.72, 0.066),
+        mkP('SOL_60', 'ita.1', 'L', 0.60, 1.78, 0.068)
+    ]);
+    assert.ok(tks.length >= 1);
+    const idsT1 = tks[0].patas.map(p => p.info.partidoId);
+    assert.equal(idsT1.includes('COIN_50'), false, 'Pata prob 0.50 (< 0.52) no debe entrar al ticket');
+    assert.equal(idsT1.includes('VOL_53'), false, 'Ticket 1 debe preferir patas sólidas >= 58% sobre volado de 53%');
+    assert.deepEqual(idsT1.sort(), ['SOL_60', 'SOL_62']);
+});

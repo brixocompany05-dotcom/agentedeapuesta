@@ -16,7 +16,7 @@ const BANCA = require('./banca_kelly');
 
 const EV_MIN_PATA = 0.02;
 const EV_MIN_COMBO = 0.025;
-const PROB_MIN_PATA = 0.48;
+const PROB_MIN_PATA = 0.52;
 const CUOTA_MIN_PATA = 1.45;
 
 function extraerCuotaPata(a) {
@@ -62,7 +62,9 @@ function scorePataCombo(a) {
     const c = extraerCuotaPata(a) || 1.70;
     const p = Number(j.prob ?? j.probModelo) || (c > 1.01 ? U.clamp((1 + ev) / c, 0.35, 0.90) : 0.55);
     const cl = String(j.clave || '').toUpperCase();
-    const bonoAcierto = (p >= 0.56 && c >= 1.48 && c <= 1.98 ? 0.04 : 0) +
+    const bonoAcierto = (p >= 0.56 && c >= 1.48 && c <= 2.05 ? 0.04 : 0) +
+        (p >= 0.57 && !cl.startsWith('GOL_') ? Math.min(0.028, 0.28 * (p - 0.57) * Math.min(1, Math.max(0, ev) / 0.05)) : 0) +
+        (p < 0.55 ? -0.035 : 0) +
         ((cl.startsWith('DNB_') || cl.startsWith('AH_')) ? 0.02 : 0);
     return ev + bonoAcierto;
 }
@@ -194,15 +196,30 @@ function construirTickets(oportunidades = [], opts = {}) {
         return [resumirTicketCombo('🥇 SELECCIÓN DE VALOR', 'VALOR', aptos.slice(0, 1), opts)];
     }
 
-    const solidos = aptos.filter(a => Number(a.seleccion?.jugada?.prob ?? a.seleccion?.jugada?.probModelo) >= 0.55);
-    const poolT1 = solidos.length >= 2 ? solidos : aptos;
-    const t1 = armarCombinadoPorRango(poolT1, {
-        minPatas: 2,
-        maxPatas: 3,
-        minCuota: opts.minCuotaT1 || 3.0,
-        maxCuota: opts.maxCuotaT1 || 4.5,
-        prioridadLigaFn
-    });
+    const minT1 = opts.minCuotaT1 || 3.0;
+    const maxT1 = opts.maxCuotaT1 || 4.5;
+    const prodT = (listaP) => listaP.reduce((acc, a) => acc * (extraerCuotaPata(a) || 1), 1);
+
+    const solidos58 = aptos.filter(a => Number(a.seleccion?.jugada?.prob ?? a.seleccion?.jugada?.probModelo) >= 0.58);
+    const solidos55 = aptos.filter(a => Number(a.seleccion?.jugada?.prob ?? a.seleccion?.jugada?.probModelo) >= 0.55);
+    let t1 = [];
+    if (solidos58.length >= 2) {
+        const cand58 = armarCombinadoPorRango(solidos58, {
+            minPatas: 2, maxPatas: 3, minCuota: minT1, maxCuota: maxT1, prioridadLigaFn
+        });
+        if (cand58.length >= 2 && prodT(cand58) >= minT1 * 0.96) t1 = cand58;
+    }
+    if (!t1.length && solidos55.length >= 2) {
+        const cand55 = armarCombinadoPorRango(solidos55, {
+            minPatas: 2, maxPatas: 3, minCuota: minT1, maxCuota: maxT1, prioridadLigaFn
+        });
+        if (cand55.length >= 2 && prodT(cand55) >= minT1 * 0.96) t1 = cand55;
+    }
+    if (!t1.length) {
+        t1 = armarCombinadoPorRango(aptos, {
+            minPatas: 2, maxPatas: 3, minCuota: minT1, maxCuota: maxT1, prioridadLigaFn
+        });
+    }
     if (!t1.length) return [];
 
     const tk1 = resumirTicketCombo(

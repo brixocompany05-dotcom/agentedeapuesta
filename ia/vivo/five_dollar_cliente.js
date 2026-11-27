@@ -305,7 +305,12 @@ function normalizarCuotasFiveDollar(oddsData) {
                 D: numValido(open1x2.draw),
                 A: numValido(open1x2.away),
                 Over: numValido(glOpen.over),
-                Under: numValido(glOpen.under)
+                Under: numValido(glOpen.under),
+                bttsSi: numValido(o.btts?.opening?.yes),
+                bttsNo: numValido(o.btts?.opening?.no),
+                spreadLinea: Number.isFinite(Number(o.asian_handicap?.opening?.line)) ? Number(o.asian_handicap.opening.line) : null,
+                spreadLocal: numValido(o.asian_handicap?.opening?.home),
+                spreadVisita: numValido(o.asian_handicap?.opening?.away)
             },
             cierre: {
                 H: numValido(close1x2.home),
@@ -441,13 +446,13 @@ async function obtenerCuotasMatch(local, visita, { esEnVivo = false, soloCache =
     const id = String(fix.id);
     const ttl = esEnVivo ? TTL_ODDS_LIVE_MS : TTL_ODDS_PRE_MS;
     const cached = cacheOdds.get(id);
-    if (cached && (Date.now() - cached.ts) < ttl) return cached.data;
+    if (cached && cached.esEnVivo === Boolean(esEnVivo) && (Date.now() - cached.ts) < ttl) return cached.data;
     if (soloCache) return null;
 
     const raw = await fetchFiveDollar(`/fixtures/${id}/odds`, opts);
     if (!raw) return null;
     const norm = normalizarCuotasFiveDollar(raw);
-    if (norm) cacheOdds.set(id, { ts: Date.now(), data: norm });
+    if (norm) cacheOdds.set(id, { ts: Date.now(), esEnVivo: Boolean(esEnVivo), data: norm });
     return norm;
 }
 
