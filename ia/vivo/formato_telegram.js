@@ -286,12 +286,22 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, resp
     }
 
     const radar = radarOverride || await escanearRadarEnVivo(40, { tanda: 6, omitirYaMostrados: false });
+    try {
+        const REG = require('../paper_registro');
+        for (const op of (radar.oportunidades || [])) REG.registrarLive(op, { origen: 'TICKET' });
+    } catch (_) {}
     const opsVivo = radar.oportunidades || [];
     let ops = opsVivo.slice();
     let esMixto = false;
 
     if (!radarOverride && ops.length < 2) {
         const prev = await escanearPreviaHoy(8).catch(() => null);
+        try {
+            const REG = require('../paper_registro');
+            for (const op of (prev?.oportunidades || [])) {
+                if (op.seleccion?.iaAplicada) REG.registrarPre(op, { origen: 'TICKET' });
+            }
+        } catch (_) {}
         const opsPrev = (prev?.oportunidades || []).filter(op => op.seleccion?.operar && op.seleccion?.jugada);
         if (opsPrev.length) {
             const idsVivo = new Set(ops.map(op => String(op.info?.partidoId || '')));
@@ -636,6 +646,12 @@ async function analizarPartidoSeleccionado(partido, { esEnVivo = null, responder
             await revalidarCuotasPostThinkingVivo([analisis], { responderOverride });
         }
         aplicarCoherenciaTesisActiva(analisis);
+        try {
+            require('../paper_registro').registrarLive(
+                { info: analisis.info, seleccion: analisis.seleccion },
+                { origen: 'PARTIDOS_VIVO' }
+            );
+        } catch (_) {}
         ultimoContextoVivo.partidoNombre = nombre;
         ultimoContextoVivo.partidoId = analisis.info?.partidoId || partido.id;
         ultimoContextoVivo.ultimoAnalisis = analisis;
@@ -647,6 +663,9 @@ async function analizarPartidoSeleccionado(partido, { esEnVivo = null, responder
 
     const analisis = await analizarPartidoPrevia(partido);
     await IA_TR.evaluarPartidoIndividualIA(analisis, { esEnVivo: false, responderOverride });
+    try {
+        require('../paper_registro').registrarPre(analisis, { origen: 'PARTIDOS' });
+    } catch (_) {}
     ultimoContextoVivo.partidoNombre = nombre;
     ultimoContextoVivo.partidoId = analisis.info?.partidoId || partido.id;
     ultimoContextoVivo.ultimoAnalisis = analisis;
@@ -673,6 +692,12 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
 
     if (pidePreviaHoy) {
         const prev = await escanearPreviaHoy(8);
+        try {
+            const REG = require('../paper_registro');
+            for (const op of (prev.oportunidades || [])) {
+                if (op.seleccion?.iaAplicada) REG.registrarPre(op, { origen: 'HOY' });
+            }
+        } catch (_) {}
         if (prev.oportunidades[0]?.info) {
             ultimoContextoVivo.partidoNombre = `${prev.oportunidades[0].info.local.nombre} vs ${prev.oportunidades[0].info.visitante.nombre}`;
             ultimoContextoVivo.partidoId = prev.oportunidades[0].info.partidoId;
@@ -712,6 +737,10 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
     if (pideRadarDirecto) {
         const radar = await escanearRadarEnVivo(40, { tanda: 3 });
         (radar.oportunidades || []).forEach(op => aplicarCoherenciaTesisActiva(op));
+        try {
+            const REG = require('../paper_registro');
+            for (const op of (radar.oportunidades || [])) REG.registrarLive(op, { origen: 'RADAR' });
+        } catch (_) {}
         ultimoContextoVivo.listaAnalisisRadar = (radar.oportunidades || []).slice(0, 3);
         if (radar.oportunidades[0]?.info) {
             ultimoContextoVivo.partidoNombre = `${radar.oportunidades[0].info.local.nombre} vs ${radar.oportunidades[0].info.visitante.nombre}`;
@@ -815,6 +844,9 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
         if (busq.esProgramado && busq.partido) {
             const analisisPrev = await analizarPartidoPrevia(busq.partido);
             await IA_TR.evaluarPartidoIndividualIA(analisisPrev, { esEnVivo: false, responderOverride: opts.responderOverride });
+            try {
+                require('../paper_registro').registrarPre(analisisPrev, { origen: 'CONSULTA' });
+            } catch (_) {}
             ultimoContextoVivo.partidoNombre = `${analisisPrev.info.local.nombre} vs ${analisisPrev.info.visitante.nombre}`;
             ultimoContextoVivo.partidoId = analisisPrev.info.partidoId;
             ultimoContextoVivo.ultimoAnalisis = analisisPrev;
@@ -832,6 +864,12 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
         await revalidarCuotasPostThinkingVivo([analisis], opts);
     }
     aplicarCoherenciaTesisActiva(analisis);
+    try {
+        require('../paper_registro').registrarLive(
+            { info: analisis.info, seleccion: analisis.seleccion },
+            { origen: 'CONSULTA_VIVO' }
+        );
+    } catch (_) {}
     ultimoContextoVivo.partidoNombre = `${analisis.info.local.nombre} vs ${analisis.info.visitante.nombre}`;
     ultimoContextoVivo.partidoId = analisis.info.partidoId;
     ultimoContextoVivo.ultimoAnalisis = analisis;

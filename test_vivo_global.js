@@ -175,7 +175,7 @@ test('procesarConsulta bloquea próximos partidos y responde /start y /aprendiza
 
     const rStart = await AF.procesarConsulta('/start', []);
     assert.equal(/\/anotar|\/confirmar|\/tickets|\/bankroll|\/monto/i.test(rStart), false);
-    assert.match(rStart, /\/radar/);
+    assert.match(rStart, /\/paper/);
     assert.match(rStart, /\/ticket/);
 
     const rApr = await AF.procesarConsulta('/aprendizaje', []);
@@ -953,7 +953,7 @@ test('19. Historial de pronósticos (todas las jugadas ✅/❌), comandos mínim
     assert.match(rHist, /HISTORIAL DE PRONÓSTICOS/);
     assert.equal(rHist.includes('%'), false);
     const rStart = await AF.procesarConsulta('/start', []);
-    assert.match(rStart, /\/radar/);
+    assert.match(rStart, /\/paper/);
     assert.match(rStart, /\/historial/);
     assert.match(rStart, /\/ticket/);
     assert.match(rStart, /\/partidos/);
@@ -1627,8 +1627,8 @@ test('32. Pronóstico pre-partido real (/hoy y previa): quién gana FT, ambos ma
     assert.match(sinDatos.decision, /SIN DATOS PREVIOS/);
 
     const rStart = await AF.procesarConsulta('/start', []);
-    assert.match(rStart, /\/hoy/);
-    assert.match(rStart, /\/radar/);
+    assert.match(rStart, /\/partidos/);
+    assert.match(rStart, /\/vivo/);
 });
 
 test('33. Coherencia FT vs marcador y respaldo por estudio previo en copas sin cuotas/telemetría ESPN (Levante vs Eibar)', () => {

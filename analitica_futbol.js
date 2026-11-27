@@ -184,7 +184,7 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
 
     if (/^(\/clear|\/new|\/limpiar|\/reset|limpiar|reiniciar|nueva consulta|empezar de nuevo)$/i.test(texto)) {
         require('./historial').limpiarHistorial();
-        return `<b>MEMORIA REINICIADA</b>\nComandos: /radar · /hoy · /ticket · /banca · /historial`;
+        return `<b>MEMORIA REINICIADA</b>\nComandos: /partidos · /vivo · /paper · /ticket · /banca · /historial`;
     }
 
     if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|que tal|como estas|que haces|saludos|\/start|\/ayuda|menu)$/i.test(texto)) {
@@ -194,8 +194,6 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
                `-----------+---------------------------\n` +
                `/partidos  | Lista pre-partido (número)\n` +
                `/vivo      | Lista en vivo (número)\n` +
-               `/hoy       | Análisis automático previo\n` +
-               `/radar     | Análisis automático vivo\n` +
                `/ticket    | Ticket en vivo (3-7)\n` +
                `/paper     | Paper multi-mercado\n` +
                `/banca     | Tu capital y stake\n` +
@@ -211,7 +209,7 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
     }
 
     if (/^\/?alertas(?:\s+.+)?$/i.test(texto)) {
-        return `ℹ️ <b>MODO BAJO DEMANDA ACTIVO</b>\nEl radar y las alertas en segundo plano fueron eliminados.\nUsa <b>/radar</b>, <b>/hoy</b> o <b>/ticket</b> cuando quieras consultar.`;
+        return `ℹ️ <b>MODO BAJO DEMANDA ACTIVO</b>\nEl radar y las alertas en segundo plano fueron eliminados.\nUsa <b>/partidos</b>, <b>/vivo</b> o <b>/paper</b> cuando quieras consultar.`;
     }
 
     if (/^\/?(vetos|ia|auditoriaia)$/i.test(texto)) {
@@ -298,7 +296,7 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
 
     if (/^\/proximos$/i.test(mensaje.trim()) || /\b(manana|semana|fin de semana|calendario)\b/i.test(texto)) {
         return `⛔ <b>SOLO ANALIZO PARTIDOS EN VIVO</b> (y agenda de hoy)\n\n` +
-               `Usa <b>/hoy</b> para tickets pre-partido, <b>/radar</b> para partidos en vivo, o escribe un partido directo.`;
+               `Usa <b>/partidos</b> para pre-partido, <b>/vivo</b> para partidos en vivo, o escribe un partido directo.`;
     }
 
     const { resolverConsultaEnVivo } = require('./ia/vivo_global');

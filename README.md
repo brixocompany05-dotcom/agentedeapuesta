@@ -35,7 +35,8 @@ Para evitar racionalizar resultados a posteriori, los umbrales están fijados an
 
 ## Comandos principales (Telegram y diagnóstico)
 
-- **Telegram:** `/partidos` (lista pre-partido numerada), `/vivo` (lista en vivo numerada), `/paper` (paper trading multi-mercado), `/hoy` (análisis automático pre-partido), `/radar` (análisis automático en vivo), `/ticket` (combinado automático o revisión manual de patas con cuotas), `/encurso`, `/historial`, `/historialdoc` (exporta HTML/CSV por día o mes), `/vetos` / `/ia` (scorecard real de vetos, cambios, ROI y CLV), `/aprendizaje`, `/banca`.
+- **Telegram:** `/partidos` (lista pre-partido numerada), `/vivo` (lista en vivo numerada), `/paper` (paper trading multi-mercado), `/ticket` (combinado automático o revisión manual de patas con cuotas), `/encurso`, `/historial`, `/historialdoc` (exporta HTML/CSV por día o mes), `/vetos` / `/ia` (scorecard real de vetos, cambios, ROI y CLV), `/aprendizaje`, `/banca`.
+- **Legacy:** `/hoy` y `/radar` siguen funcionando, pero ya no se muestran en el menú principal. El flujo recomendado es `/partidos`/`/vivo` + `/paper`.
 
 ### Selección por número
 
@@ -55,6 +56,8 @@ Igual con `/vivo` para partidos en curso. La lista queda guardada por chat 15 mi
 - `/paper cierre` — liquida resultados, profit y CLV.
 - `/paper radar` — corre el radar live en paper.
 - `/paper radar cierre` — liquida el live por resultado final (sin CLV).
+
+Las jugadas finales de `/partidos`, `/vivo`, `/radar` y `/ticket` se registran **automáticamente** en paper (deduplicado por partido). Los análisis sin revisión de IA no se mezclan. `/paper run` y `/paper radar` sirven para forzar una corrida.
 
 La IA en modo cambios se activa **solo durante esa corrida** y se restaura al terminar; producción sigue en modo veto. No hay dinero real.
 - **Automatización (`0` tokens IA):** [recolector_ml.yml](.github/workflows/recolector_ml.yml) llama cada 20 min a `/collect` en Render para capturar telemetría en vivo (`observaciones_vivo`) y cerrar partidos/vetos en Turso.

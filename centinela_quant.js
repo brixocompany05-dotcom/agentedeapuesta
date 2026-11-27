@@ -230,7 +230,7 @@ async function procesarUpdateTelegram(item, conf) {
     const esComandoEstado = COMANDOS_DE_ESTADO.test(texto) || COMANDOS_DE_ESTADO.test(textoOriginal);
 
     if (esCortesia) {
-        respuesta = 'Listo. Escribe un partido o usa /radar o /hoy.';
+        respuesta = 'Listo. Escribe un partido o usa /partidos, /vivo o /paper.';
     } else {
         const BT = require('./ia/backtest_roi');
         const solDoc = BT.parsearSolicitudDocumentoHistorial(textoOriginal);
@@ -258,7 +258,7 @@ async function procesarUpdateTelegram(item, conf) {
                 respuesta = `Error al resolver comando: ${e.message}`;
             }
         } else if (/^\//.test(textoOriginal) && !/^\/(vivo|partidos|paper|radar|ticket|hoy|previa|alertas|historial|historialdoc|historialcsv|encurso|pendientes|activas)\b/i.test(textoOriginal)) {
-            respuesta = `<b>Comandos:</b>\n/vivo — Lista en vivo (elegís número)\n/partidos — Lista pre-partido (elegís número)\n/paper — Paper multi-mercado (sin dinero real)\n/radar — Análisis automático en vivo\n/hoy — Análisis automático pre-partido\n/ticket — Ticket combinado (3-7)\n/encurso — Jugadas activas\n/historial — Mis aciertos y fallos\n/historialdoc — Descargar historial (hoy, mes, YYYY-MM-DD, YYYY-MM)`;
+            respuesta = `<b>Comandos:</b>\n/vivo — Lista en vivo (elegís número)\n/partidos — Lista pre-partido (elegís número)\n/paper — Paper multi-mercado (sin dinero real)\n/ticket — Ticket combinado (3-7)\n/encurso — Jugadas activas\n/historial — Mis aciertos y fallos\n/historialdoc — Descargar historial (hoy, mes, YYYY-MM-DD, YYYY-MM)`;
         } else {
             // Sin límite de tiempo: /radar, /ticket y combinadas esperan SIEMPRE a MiMo (thinking).
             // Fase 9: avisar al usuario que MiMo está analizando; mantener "escribiendo..." cada 4 s y
@@ -320,7 +320,7 @@ async function procesarUpdateTelegram(item, conf) {
     }
 
     if (!yaEditadoMensaje) {
-        const respLimpia = String(respuesta || '').replace(/={10,}/g, '').trim() || 'Sin datos para esa consulta. Usa /radar o /hoy.';
+        const respLimpia = String(respuesta || '').replace(/={10,}/g, '').trim() || 'Sin datos para esa consulta. Usa /partidos, /vivo o /paper.';
         try {
             await enviarMensajeTelegram(conf, msg.chat.id, respLimpia);
         } catch (errEnv) {
@@ -590,7 +590,7 @@ function iniciarServidorHTTP() {
                 <div class="card">
                     <div class="badge"><span class="dot"></span> Bot Bajo Demanda (sin tareas en segundo plano)</div>
                     <h1>⚽ Agente Deportivo</h1>
-                    <p>Consultas bajo demanda vía Telegram (/radar, /hoy, /ticket).</p>
+                    <p>Consultas bajo demanda vía Telegram (/partidos, /vivo, /paper, /ticket).</p>
                     <div class="grid">
                         <div class="box">
                             <div class="lbl">Observaciones en Vivo</div>
