@@ -30,7 +30,9 @@ function fbSync() { if (!FB) { try { FB = require('./firebase_sync'); } catch (e
 
 /** Div de football-data.co.uk <-> id de liga ESPN. */
 const MAPA = {
-    'eng.1': 'E0', 'esp.1': 'SP1', 'ita.1': 'I1', 'ger.1': 'D1', 'fra.1': 'F1'
+    'eng.1': 'E0', 'esp.1': 'SP1', 'ita.1': 'I1', 'ger.1': 'D1', 'fra.1': 'F1',
+    'mex.1': 'MEX', 'bra.1': 'BRA', 'arg.1': 'ARG', 'usa.1': 'USA',
+    'ned.1': 'N1', 'por.1': 'P1', 'eng.2': 'E1', 'bel.1': 'B1', 'tur.1': 'T1', 'sco.1': 'SC0'
 };
 const INVERSO = Object.fromEntries(Object.entries(MAPA).map(([a, b]) => [b, a]));
 const divDe = ligaId => MAPA[ligaId] || ligaId;

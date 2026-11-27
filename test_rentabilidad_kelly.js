@@ -405,3 +405,44 @@ test('7. Selección en vivo realista por +EV: escala shots con minuto, evalúa �
     const bMega = VIVO.calibrarLambdasPreviaConTotales(bMegaCruda, { H: 1.174, D: 8.0, A: 13.0, lineaTotales: 3.5, Over: 1.769, Under: 1.952 }, { ligaId: 'sau.1' });
     assert.ok(bMega.lambdaBaseL >= 2.70 && bMega.lambdaBaseV <= 0.78, `Mega-favorito debe conservar fuerza real (${bMega.lambdaBaseL} vs ${bMega.lambdaBaseV})`);
 });
+
+test('8. Expansión MLE 15 ligas ($0) y detección temprana de bajas en noticias/injuries ESPN pre-XI', () => {
+    // 1) Ligas extra (Liga MX, Brasileirão, Eredivisie, Portugal) deben tener parámetros MLE activos
+    const baseMex = VIVO.estimarFuerzaBase({
+        ligaId: 'mex.1',
+        local: 'Pachuca',
+        visita: 'Guadalajara',
+        formaL: { pj: 10, gfMedio: 1.6, gcMedio: 1.1 },
+        formaV: { pj: 10, gfMedio: 1.4, gcMedio: 1.0 }
+    });
+    assert.match(baseMex.origenFuerza, /MLE histórico/, `mex.1 debe usar MLE histórico (${baseMex.origenFuerza})`);
+
+    // 2) Extractor de bajas desde noticias/injuries ESPN detecta estrella lesionada y no confunde jugador que vuelve
+    const PXG = require('./ia/vivo/plantilla_xg');
+    const plL = {
+        equipo: 'Liverpool',
+        pj: 15,
+        jugadores: [
+            { nombre: 'Cody Gakpo', pos: 'F', peso: 0.90, esEstrella: true, esArqueroTitular: false, contribGol: 0.35 },
+            { nombre: 'Alisson Becker', pos: 'G', peso: 0.95, esEstrella: false, esArqueroTitular: true, contribGol: 0 }
+        ]
+    };
+    const plV = {
+        equipo: 'Everton',
+        pj: 15,
+        jugadores: [
+            { nombre: 'Dominic Calvert-Lewin', pos: 'F', peso: 0.85, esEstrella: true, esArqueroTitular: false, contribGol: 0.32 }
+        ]
+    };
+    const imp = PXG.extraerBajasDesdeNoticiasESPN({
+        news: {
+            articles: [
+                { headline: 'Liverpool vs Everton: Cody Gakpo ruled out with knee injury', description: 'Dominic Calvert-Lewin is available and fit again for Everton.' }
+            ]
+        }
+    }, plL, plV, { localNombre: 'Liverpool', visitaNombre: 'Everton' });
+    assert.ok(imp && imp.bajasL.length === 1 && imp.bajasL[0].nombre === 'Cody Gakpo');
+    assert.equal(imp.bajasV.length, 0, 'No debe marcar como baja a jugador disponible/recuperado');
+    assert.equal(imp.bajaCriticaL, true);
+    assert.ok(imp.L.factorAtaque < 1.0);
+});

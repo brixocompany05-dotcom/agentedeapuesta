@@ -334,6 +334,108 @@ function detectarAusenciasClaveEnXI(alineaciones, plantillaL = null, plantillaV 
     return impacto ? { ...impacto, origen: 'XI_ESPN' } : null;
 }
 
+const RE_BAJA_CONFIRMADA = /\b(out|ruled out|sidelined|miss(?:es|ing)?|set to miss|will miss|suspended|suspension|banned?|injur(?:ed|y)|surgery|hamstring|knee|ankle|thigh|calf|groin|illness|unavailable|lesionad[oa]|baja|descartad[oa]|suspendid[oa]|sancionad[oa]|ausente)\b/i;
+const RE_BAJA_NEGADA = /\b(returns?|back in|back from|available|fit again|recovered|cleared|ready to play|not injured|extend(?:ed|sion)|new contract|signs?|vuelve|disponible|recuperad[oa])\b/i;
+const RE_DUDA_SUAVE = /\b(doubt|doubtful|questionable|late fitness|monitor|en duda|duda)\b/i;
+
+function matchJugadorEnClausula(clausulaNorm, jugador, permitirApellidoSolo = false) {
+    const nom = normNombreJugador(jugador?.nombre || '');
+    if (!nom) return false;
+    if (clausulaNorm.includes(nom)) return true;
+    const toks = nom.split(' ').filter(Boolean);
+    const ap = toks[toks.length - 1] || '';
+    if (permitirApellidoSolo && ap.length >= 5 && new RegExp(`\\b${ap}\\b`).test(clausulaNorm)) {
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Extrae bajas confirmadas ANTES del XI oficial ($0) cruzando:
+ *  1) `summary.injuries` si ESPN publica arreglo estructurado por equipo
+ *  2) `summary.news.articles` contra los jugadores reales de `plantillaL` y `plantillaV`
+ */
+function extraerBajasDesdeNoticiasESPN(summaryData, plantillaL = null, plantillaV = null, opts = {}) {
+    if (!summaryData) return null;
+    const bajasL = [];
+    const bajasV = [];
+    const dudasL = [];
+    const dudasV = [];
+    const vistosL = new Set();
+    const vistosV = new Set();
+
+    const pushUnico = (lista, vistos, nombre, razon) => {
+        const k = normNombreJugador(nombre);
+        if (!k || vistos.has(k)) return;
+        vistos.add(k);
+        lista.push({ nombre, razon });
+    };
+
+    const injRaw = Array.isArray(summaryData.injuries) ? summaryData.injuries : [];
+    const nomLocNorm = normNombreJugador(opts.localNombre || plantillaL?.equipo || '');
+    const nomVisNorm = normNombreJugador(opts.visitaNombre || plantillaV?.equipo || '');
+    for (const grp of injRaw) {
+        const eqNorm = normNombreJugador(grp?.team?.displayName || grp?.team?.name || '');
+        const esL = Boolean(nomLocNorm && eqNorm && (eqNorm.includes(nomLocNorm) || nomLocNorm.includes(eqNorm)));
+        const esV = Boolean(nomVisNorm && eqNorm && (eqNorm.includes(nomVisNorm) || nomVisNorm.includes(eqNorm)));
+        for (const it of (grp?.injuries || grp?.items || [])) {
+            const st = String(it?.status || it?.type?.description || '').toLowerCase();
+            if (!/\b(out|ruled out|suspended|injured|doubtful)\b/.test(st)) continue;
+            const nom = it?.athlete?.displayName || it?.athlete?.fullName || it?.name || '';
+            if (!nom) continue;
+            const esDuda = /doubtful|questionable/.test(st);
+            if (esL) pushUnico(esDuda ? dudasL : bajasL, esDuda ? new Set() : vistosL, nom, st || 'ESPN injury');
+            else if (esV) pushUnico(esDuda ? dudasV : bajasV, esDuda ? new Set() : vistosV, nom, st || 'ESPN injury');
+        }
+    }
+
+    const articles = Array.isArray(summaryData?.news?.articles) ? summaryData.news.articles : [];
+    const jugL = Array.isArray(plantillaL?.jugadores) ? plantillaL.jugadores : [];
+    const jugV = Array.isArray(plantillaV?.jugadores) ? plantillaV.jugadores : [];
+
+    for (const art of articles) {
+        const textoFull = `${art?.headline || ''}. ${art?.description || ''}`;
+        const textoNorm = normNombreJugador(textoFull);
+        const nombraL = Boolean(nomLocNorm && textoNorm.includes(nomLocNorm));
+        const nombraV = Boolean(nomVisNorm && textoNorm.includes(nomVisNorm));
+
+        const clausulas = textoFull.split(/[.!?;]+/).map(s => s.trim()).filter(Boolean);
+        for (const cl of clausulas) {
+            const clNorm = normNombreJugador(cl);
+            if (!clNorm || RE_BAJA_NEGADA.test(cl)) continue;
+            const esConfirmada = RE_BAJA_CONFIRMADA.test(cl);
+            const esDuda = !esConfirmada && RE_DUDA_SUAVE.test(cl);
+            if (!esConfirmada && !esDuda) continue;
+
+            for (const j of jugL) {
+                if (matchJugadorEnClausula(clNorm, j, nombraL)) {
+                    if (esConfirmada) pushUnico(bajasL, vistosL, j.nombre, cl.slice(0, 90));
+                    else pushUnico(dudasL, new Set(), j.nombre, cl.slice(0, 90));
+                }
+            }
+            for (const j of jugV) {
+                if (matchJugadorEnClausula(clNorm, j, nombraV)) {
+                    if (esConfirmada) pushUnico(bajasV, vistosV, j.nombre, cl.slice(0, 90));
+                    else pushUnico(dudasV, new Set(), j.nombre, cl.slice(0, 90));
+                }
+            }
+        }
+    }
+
+    if (!bajasL.length && !bajasV.length && !dudasL.length && !dudasV.length) return null;
+    const impacto = evaluarImpactoLesiones({ bajasL, bajasV }, plantillaL, plantillaV);
+    return {
+        ...(impacto || {}),
+        bajasL,
+        bajasV,
+        dudasL,
+        dudasV,
+        bajasMasivasL: bajasL.length >= 3,
+        bajasMasivasV: bajasV.length >= 3,
+        origen: 'NEWS_ESPN'
+    };
+}
+
 /**
  * Descarga y cachea (12h) la plantilla y xG histórico de un equipo desde ESPN ($0).
  */
@@ -369,5 +471,6 @@ module.exports = {
     parsearPlantillaXGESPN,
     evaluarImpactoLesiones,
     detectarAusenciasClaveEnXI,
+    extraerBajasDesdeNoticiasESPN,
     obtenerPlantillaXGESPN
 };

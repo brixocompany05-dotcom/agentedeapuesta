@@ -84,7 +84,11 @@ function promover() {
 }
 
 /** Div de football-data.co.uk <- id de liga ESPN (los params se ajustan por Div). */
-const DIV = { 'eng.1': 'E0', 'esp.1': 'SP1', 'ita.1': 'I1', 'ger.1': 'D1', 'fra.1': 'F1' };
+const DIV = {
+    'eng.1': 'E0', 'esp.1': 'SP1', 'ita.1': 'I1', 'ger.1': 'D1', 'fra.1': 'F1',
+    'mex.1': 'MEX', 'bra.1': 'BRA', 'arg.1': 'ARG', 'usa.1': 'USA',
+    'ned.1': 'N1', 'por.1': 'P1', 'eng.2': 'E1', 'bel.1': 'B1', 'tur.1': 'T1', 'sco.1': 'SC0'
+};
 
 /** Parámetros estimados de una liga (o null si no se ha entrenado). */
 function obtenerParametrosLiga(ligaId) {

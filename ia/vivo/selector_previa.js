@@ -603,7 +603,8 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
  */
 async function analizarPartidoPrevia(partidoBase, opts = {}) {
     const ligaBase = partidoBase.ligaId || '';
-    const [formaL, formaV, resumen, plantillaL, plantillaV] = await Promise.all([
+    const esSlugCortoLiga = s => /^[a-z]{2,6}\.[a-z0-9._-]+$/i.test(String(s || ''));
+    let [formaL, formaV, resumen, plantillaL, plantillaV] = await Promise.all([
         obtenerFormaEquipoESPN(partidoBase.local?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
         obtenerFormaEquipoESPN(partidoBase.visitante?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
         (!partidoBase.esPreviaDirecta && partidoBase.id)
@@ -613,13 +614,27 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
                 soloFiveDollarCache: Boolean(opts.soloFiveDollarCache)
             }).catch(() => null)
             : Promise.resolve(null),
-        (ligaBase && partidoBase.local?.id)
+        (esSlugCortoLiga(ligaBase) && partidoBase.local?.id)
             ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaBase, partidoBase.local.id).catch(() => null)
             : Promise.resolve(null),
-        (ligaBase && partidoBase.visitante?.id)
+        (esSlugCortoLiga(ligaBase) && partidoBase.visitante?.id)
             ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaBase, partidoBase.visitante.id).catch(() => null)
             : Promise.resolve(null)
     ]);
+
+    const ligaResuelta = resumen?.ligaId || ligaBase;
+    if (esSlugCortoLiga(ligaResuelta) && ligaResuelta !== ligaBase) {
+        const [pL2, pV2] = await Promise.all([
+            (!plantillaL && (resumen?.local?.id || partidoBase.local?.id))
+                ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaResuelta, resumen?.local?.id || partidoBase.local?.id).catch(() => null)
+                : Promise.resolve(plantillaL),
+            (!plantillaV && (resumen?.visitante?.id || partidoBase.visitante?.id))
+                ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaResuelta, resumen?.visitante?.id || partidoBase.visitante?.id).catch(() => null)
+                : Promise.resolve(plantillaV)
+        ]);
+        plantillaL = pL2 || plantillaL;
+        plantillaV = pV2 || plantillaV;
+    }
 
     const info = {
         partidoId: String(partidoBase.id),
@@ -640,6 +655,8 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         tabla: resumen?.tabla || null,
         ultimos5: resumen?.ultimos5 || null,
         sede: resumen?.sede || null,
+        news: resumen?.news || null,
+        injuriesRaw: resumen?.injuriesRaw || null,
         xgHistorico: (plantillaL || plantillaV) ? {
             xGFL: plantillaL?.xGF ?? null,
             xGAL: plantillaL?.xGA ?? null,
@@ -661,7 +678,15 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
     });
     const base = calibrarLambdasPreviaConTotales(baseCruda, info.cuotas, { ligaId: info.ligaId, ligaNombre: info.ligaNombre });
 
-    // Ajuste real por rotación fuerte confirmada (>= 5 cambios) y ausencia de estrella/arquero en el XI confirmado ($0 ESPN)
+    const aplicarImpactoLesiones = (imp) => {
+        if (!imp) return;
+        const multL = (imp.L?.factorAtaque || 1) * (imp.V?.factorDefensaRival || 1);
+        const multV = (imp.V?.factorAtaque || 1) * (imp.L?.factorDefensaRival || 1);
+        base.lambdaBaseL = +U.clamp(base.lambdaBaseL * multL, 0.35, 3.6).toFixed(3);
+        base.lambdaBaseV = +U.clamp(base.lambdaBaseV * multV, 0.35, 3.6).toFixed(3);
+    };
+
+    // Ajuste real por rotación fuerte confirmada (>= 5 cambios) y ausencia de estrella/arquero en el XI confirmado o noticias previas ($0 ESPN)
     if (info.alineaciones?.disponible) {
         if (info.alineaciones.rotacionFuerteL && !info.alineaciones.rotacionFuerteV) {
             base.lambdaBaseL = +(base.lambdaBaseL * 0.88).toFixed(3);
@@ -673,10 +698,28 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         const impactoXI = PLANTILLA_XG.detectarAusenciasClaveEnXI(info.alineaciones, plantillaL, plantillaV);
         if (impactoXI) {
             info.impactoLesiones = impactoXI;
-            const multL = (impactoXI.L?.factorAtaque || 1) * (impactoXI.V?.factorDefensaRival || 1);
-            const multV = (impactoXI.V?.factorAtaque || 1) * (impactoXI.L?.factorDefensaRival || 1);
-            base.lambdaBaseL = +U.clamp(base.lambdaBaseL * multL, 0.35, 3.4).toFixed(3);
-            base.lambdaBaseV = +U.clamp(base.lambdaBaseV * multV, 0.35, 3.4).toFixed(3);
+            aplicarImpactoLesiones(impactoXI);
+        }
+    } else if ((info.news?.length || info.injuriesRaw?.length) && typeof PLANTILLA_XG.extraerBajasDesdeNoticiasESPN === 'function') {
+        const impactoNews = PLANTILLA_XG.extraerBajasDesdeNoticiasESPN(
+            { news: { articles: info.news }, injuries: info.injuriesRaw },
+            plantillaL,
+            plantillaV,
+            { localNombre: info.local.nombre, visitaNombre: info.visitante.nombre }
+        );
+        if (impactoNews) {
+            info.lesionesPrevia = {
+                bajasL: impactoNews.bajasL || [],
+                bajasV: impactoNews.bajasV || [],
+                bajasMasivasL: Boolean(impactoNews.bajasMasivasL),
+                bajasMasivasV: Boolean(impactoNews.bajasMasivasV),
+                dudasL: impactoNews.dudasL || [],
+                dudasV: impactoNews.dudasV || []
+            };
+            if ((impactoNews.bajasL?.length || 0) > 0 || (impactoNews.bajasV?.length || 0) > 0) {
+                info.impactoLesiones = impactoNews;
+                aplicarImpactoLesiones(impactoNews);
+            }
         }
     }
 

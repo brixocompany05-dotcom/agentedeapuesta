@@ -1527,7 +1527,11 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
             local: extraerUltimos5(idLocal, nombreLocal),
             visita: extraerUltimos5(idVisita, nombreVisita)
         },
-        eventosClave
+        eventosClave,
+        news: Array.isArray(data.news?.articles)
+            ? data.news.articles.slice(0, 8).map(a => ({ headline: a?.headline || '', description: a?.description || '' }))
+            : [],
+        injuriesRaw: Array.isArray(data.injuries) ? data.injuries : null
     };
 }
 
