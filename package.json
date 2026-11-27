@@ -11,8 +11,6 @@
     "backup": "node ia/backup_sqlite.js",
     "ablation": "node ia/ablation_previa.js",
     "experimento:contexto": "node ia/experimento_contexto.js",
-    "backfill:fotmob": "node ia/backfill_fotmob.js",
-    "experimento:xg": "node ia/experimento_xg.js",
     "diagnostico:ligas": "node ia/diagnostico_ligas.js",
     "validar": "node ia/validar.js",
     "analizar": "node ia/analisis_calibracion.js",

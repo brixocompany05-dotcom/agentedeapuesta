@@ -63,8 +63,6 @@ async function obtenerPartidosDiaFotMob(fecha = null, opts = {}) {
             lista.push({
                 id: String(m.id),
                 liga: l.name || '',
-                leagueId: l.id !== undefined && l.id !== null ? String(l.id) : (l.primaryId !== undefined ? String(l.primaryId) : ''),
-                country: l.ccode || l.country?.ccode || l.countryCode || '',
                 home: m.home?.name || '',
                 away: m.away?.name || '',
                 started: Boolean(m.status?.started),

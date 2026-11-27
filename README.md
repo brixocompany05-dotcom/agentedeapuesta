@@ -50,25 +50,11 @@ npm run scorecard
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
 - **`/status` observable:** incluye frescura de datos, estado del circuito IA, sync de Turso, conteos de `decisiones_ia`, `decisiones_ia_log`, predicciones y tickets, gate y `apuestasPermitidas`.
 
-## Fase 0: contexto + xG (gratis)
+## Fase 0: contexto y foco en una liga (gratis)
 
 `npm run experimento:contexto` agrega H2H, casa/fuera, tabla y congestión. Resultado en 9.360 filas walk-forward: el contexto **no mejoró** el log-loss (ML base 0,97107; con contexto 0,97632; mercado cierre 0,96591) y se descartó.
 
-Para xG se backfillearon 2.455 partidos de las 5 ligas con FotMob (`npm run backfill:fotmob`), gratis. `npm run experimento:xg` usó 1.524 partidos de entrenamiento y 385 de la 2026-27:
-
-| Política | Log-loss |
-|---|---:|
-| DC fundamental | 0,96006 |
-| Mercado apertura | 0,94326 |
-| ML base | 0,96647 |
-| ML + contexto | 0,96497 |
-| ML + contexto + xG core (sin bajas/árbitro) | 0,96210 |
-| ML + contexto + xG completo | 0,96166 |
-| Placebo (bajas/árbitro barajados) | 0,96548 |
-| ML xG + mercado 50/50 | 0,94496 |
-| Mercado cierre Pinnacle | **0,94115** |
-
-El xG **sí aporta al modelo** (−0,0044 de log-loss) y el placebo confirma que no es solo ruido. Pero **no alcanza para ganarle al mercado**: la mejor mezcla queda 0,0038 por detrás del cierre. La señal de 0,93629 que habíamos visto con 377 partidos era muestra chica; al ampliar el entrenamiento desapareció.
+El xG histórico se probó con un backfill temporal de FotMob y **se descartó**: no cerró el gap contra el cierre de Pinnacle. Se borraron los datos descargados y los scripts de backfill para no arrastrar complejidad; no queda ninguna dependencia de esa rama.
 
 ### Diagnóstico por liga (holdout 2425–2627, misma metodología)
 
@@ -80,7 +66,7 @@ El xG **sí aporta al modelo** (−0,0044 de log-loss) y el placebo confirma que
 | Bundesliga | 612 | 0,98379 | 0,96602 | 0,97167 | +0,00565 |
 | Ligue 1 | 612 | 0,98010 | 0,95643 | 0,96593 | +0,00950 |
 
-Serie A es la única donde la mezcla batió al cierre, y por solo 0,0015 (dentro del ruido). No hay edge estable en ninguna liga. **Conclusión operativa:** dejar de repartir esfuerzo en 5 ligas. Foco en **Serie A** y en información que el mercado tarda en precio (alineaciones confirmadas, movimiento de cuotas), no en más volumen de xG. Understat/FBref bloquean scraping; FotMob y SportsAPIPro Free sí funcionan.
+Serie A es la única donde la mezcla batió al cierre, y por solo 0,0015 (dentro del ruido). No hay edge estable en ninguna liga. **Conclusión operativa:** dejar de repartir esfuerzo en 5 ligas. Foco en **Serie A** y en información que el mercado tarda en precio (alineaciones confirmadas, movimiento de cuotas). No se vuelve a invertir en backfill de xG.
 
 ## Seguridad operativa
 
