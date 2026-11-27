@@ -30,6 +30,7 @@ const {
     resolverCuotaRealParaMercado,
     evaluarHandicapAsiatico,
     evaluarTotalAsiatico,
+    evaluarEVJugada,
     obtenerProbTesis,
     evaluarRiesgoYSugerencia
 } = require('./modelo_estado');
@@ -1485,6 +1486,87 @@ function formatearTarjetaAlertaOro(op) {
     ).replace(/%/g, ' pct').replace(/@(\d)/g, '$1').replace(/1\.er/gi, '1er');
 }
 
+async function revalidarCuotasPostThinkingVivo(oportunidades, opts = {}) {
+    if (!Array.isArray(oportunidades) || !oportunidades.length) return [];
+    if (process.env.NODE_TEST_CONTEXT && typeof opts.resumenRevalidacionFn !== 'function') {
+        return oportunidades;
+    }
+
+    const revisar = oportunidades.slice(0, 4);
+    await Promise.all(revisar.map(async (op) => {
+        const j = op?.seleccion?.jugada;
+        if (!op?.seleccion?.operar || !j || !j.cuotaEsLive || !(Number(j.cuotaMercado) > 1.01)) return;
+        const pid = op.info?.partidoId;
+        if (!pid) return;
+
+        try {
+            const resFresco = typeof opts.resumenRevalidacionFn === 'function'
+                ? await opts.resumenRevalidacionFn(pid, op)
+                : await obtenerResumenEnVivoESPN(pid, {
+                    usarFiveDollar: true,
+                    usarFotMob: false,
+                    omitirExtrasLentos: true
+                }).catch(() => null);
+            if (!resFresco) return;
+
+            const golesL = Number(resFresco.local?.goles ?? 0);
+            const golesV = Number(resFresco.visitante?.goles ?? 0);
+            if (!resFresco.esEnVivo || resFresco.esFinal) {
+                op.seleccion.operar = false;
+                op.seleccion.decision = 'PARTIDO FINALIZADO TRAS ANÁLISIS IA';
+                op.seleccion.jugada = null;
+                return;
+            }
+            if (golesL !== (Number(op.info?.local?.goles) || 0) || golesV !== (Number(op.info?.visitante?.goles) || 0)) {
+                op.seleccion.operar = false;
+                op.seleccion.decision = `MARCADOR MOVIDO EN VIVO (${golesL}-${golesV}) TRAS ANÁLISIS IA`;
+                op.seleccion.motivos = [op.seleccion.decision, ...(op.seleccion.motivos || [])];
+                op.seleccion.jugada = null;
+                return;
+            }
+
+            const det = resolverCuotaDetalleParaMercado(j, resFresco.cuotas, {
+                minuto: resFresco.minuto ?? op.estado?.minuto,
+                golesActuales: golesL + golesV
+            });
+            const cuotaAntes = Number(j.cuotaMercado);
+            if (!det || !det.esLive || !(det.cuota >= 1.45)) {
+                op.seleccion.operar = false;
+                op.seleccion.decision = 'PRECIO MOVIDO EN VIVO (<1.45 O CERRADO)';
+                op.seleccion.motivos = [op.seleccion.decision, ...(op.seleccion.motivos || [])];
+                op.seleccion.jugada = null;
+                return;
+            }
+            const deltaProb = (1 / det.cuota) - (1 / cuotaAntes);
+            if (deltaProb >= 0.08 || det.cuota < cuotaAntes * 0.90) {
+                op.seleccion.operar = false;
+                op.seleccion.decision = 'PRECIO MOVIDO TRAS ANÁLISIS IA';
+                op.seleccion.motivos = [`Precio movido en vivo (${cuotaAntes.toFixed(2)} -> ${det.cuota.toFixed(2)}) tras thinking IA.`, ...(op.seleccion.motivos || [])];
+                op.seleccion.jugada = null;
+                return;
+            }
+            if (det.cuota !== cuotaAntes) {
+                const evEval = evaluarEVJugada(j, op.estado, resFresco.cuotas);
+                const probRef = j.probBruta ?? j.probModelo ?? evEval?.probModelo ?? null;
+                const evNuevo = evEval && Number.isFinite(evEval.ev)
+                    ? evEval.ev
+                    : (Number.isFinite(probRef) ? +(probRef * det.cuota - 1).toFixed(4) : j.ev);
+                if (Number.isFinite(evNuevo) && evNuevo < 0.02) {
+                    op.seleccion.operar = false;
+                    op.seleccion.decision = 'EV AGOTADO TRAS MOVIMIENTO EN VIVO';
+                    op.seleccion.motivos = [`Cuota bajó (${cuotaAntes.toFixed(2)} -> ${det.cuota.toFixed(2)}) y perdió EV.`, ...(op.seleccion.motivos || [])];
+                    op.seleccion.jugada = null;
+                    return;
+                }
+                j.cuotaMercado = det.cuota;
+                if (Number.isFinite(evNuevo)) j.ev = evNuevo;
+            }
+        } catch (_) {}
+    }));
+
+    return oportunidades.filter(op => op?.seleccion?.operar && op?.seleccion?.jugada);
+}
+
 /**
  * Escanea partidos EN VIVO en todas las ligas ESPN y entrega una tanda limpia de
  * hasta 3 pronósticos claros (1 solo pronóstico oficial por partido, sin "Otros en juego"
@@ -1607,10 +1689,12 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
         const bonoXG = r.estado?.usaXGReal ? 0.02 : (r.estado?.usaXGComentario ? 0.015 : 0);
         return (r.seleccion?.scoreInterno || 0) + bonoCalidad + bonoXG - (margen >= 2 ? 0.25 : 0);
     };
+
     const oportunidadesBase = resultados
         .filter(r => r.seleccion?.operar && r.seleccion?.jugada && !omitidos.has(String(r.info?.partidoId)))
         .sort((a, b) => scoreOrden(b) - scoreOrden(a));
-    const oportunidades = await IA_TR.auditarBatchVivo(oportunidadesBase, opts);
+    const oportunidadesAuditadas = await IA_TR.auditarBatchVivo(oportunidadesBase, opts);
+    const oportunidades = await revalidarCuotasPostThinkingVivo(oportunidadesAuditadas, opts);
 
     if (!oportunidades.length) {
         const omitTxt = omitidosCount > 0 ? ` · ${omitidosCount} ya entregados` : '';
@@ -1639,13 +1723,17 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
         const notaFallos = fallidos.length > 0
             ? `\n\n⚠️ <i>${fallidos.length} partido(s) en vivo sin telemetría estable en este instante (reintentados sin éxito${detFallos ? ` · ${detFallos}` : ''}).</i>`
             : '';
+        const falloIA = resultados.find(r => r?.seleccion?.iaFallo);
+        const notaSinIA = falloIA
+            ? `\n\n⚠️ <i>Respondido sin auditoría IA MiMo (${falloIA.seleccion.iaFalloMotivo || 'no disponible'}).</i>`
+            : '';
         if (analizarFnSeguro) { /* noop */ }
         return {
             totalEnVivo: vivos.length,
             oportunidades: [],
             omitidosCount,
             fallidosCount: fallidos.length,
-            texto: `<b>RADAR EN VIVO (${vivos.length} en juego${omitTxt})</b>\nNo hay partidos nuevos con pronóstico claro en este momento.${bloqueRev}${notaFallos}\n\n<i>Cuando otro partido cumpla el criterio aparecerá aquí o en la próxima tanda.</i>`
+            texto: `<b>RADAR EN VIVO (${vivos.length} en juego${omitTxt})</b>\nNo hay partidos nuevos con pronóstico claro en este momento.${bloqueRev}${notaFallos}${notaSinIA}\n\n<i>Cuando otro partido cumpla el criterio aparecerá aquí o en la próxima tanda.</i>`
         };
     }
 
@@ -1688,6 +1776,11 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
             `<b>${info.local.nombre} ${info.local.goles}-${info.visitante.goles} ${info.visitante.nombre}</b> · ${info.estado || info.minuto + "'"} · ${ligaVis}\n` +
             `🎯 <b>Jugada:</b> ${jR.jugadaLimpia} · Riesgo ${riesgoR}${stakeLinea}${tabla}${incLinea}\n\n`;
     });
+
+    const falloIARad = top.find(r => r?.seleccion?.iaFallo);
+    if (falloIARad) {
+        msg += `⚠️ <i>Respondido sin auditoría IA MiMo (${falloIARad.seleccion.iaFalloMotivo || 'no disponible'}); filtrado solo por modelo matemático.</i>\n`;
+    }
 
     return {
         totalEnVivo: vivos.length,
@@ -1795,6 +1888,7 @@ module.exports = {
     construirTablaCanchaVivo,
     formatearTarjetaAlertaOro,
     escanearRadarEnVivo,
+    revalidarCuotasPostThinkingVivo,
     limpiarTesisActivas,
     grupoMercadoTesis,
     esMercadoOpuestoTesis,

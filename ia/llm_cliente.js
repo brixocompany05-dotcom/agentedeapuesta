@@ -165,6 +165,9 @@ function circuitoAbierto() {
     if (!ultimos.length) return false;
     const ultimo = ultimos[ultimos.length - 1];
     if (ultimo && ultimo.ok === true) return false;
+    if (ultimo && ultimo.status === 429 && Number(ultimo.cooldownHastaMs) > Date.now()) {
+        return true;
+    }
     return ultimos.some(x => x && x.ok === false && (x.status === 402 || x.status === 401));
 }
 
@@ -213,8 +216,20 @@ async function responder(textoUsuario, opciones = {}) {
         clearTimeout(timer);
         const comun = { proveedor: 'mimo', modelo: body.model, ms: Date.now() - inicio };
         if (!res.ok) {
+            if (res.status === 429) {
+                const retryHeader = Number(res.headers?.get?.('retry-after'));
+                const retryMs = Number.isFinite(retryHeader) && retryHeader > 0
+                    ? Math.min(180000, Math.max(5000, retryHeader * 1000))
+                    : 60000;
+                const cooldownHastaMs = Date.now() + retryMs;
+                registrarConsumo({ ...comun, evento: 'ERROR_RATE_LIMIT', status: 429, retryAfterMs: retryMs, cooldownHastaMs, ok: false });
+                return {
+                    ok: false, status: 429, retryAfterMs: retryMs, tokens: 0, texto: null,
+                    motivo: `HTTP 429 rate-limit de mimo (cooldown ${Math.round(retryMs / 1000)}s)`
+                };
+            }
             registrarConsumo({ ...comun, evento: 'ERROR_HTTP', status: res.status, ok: false });
-            return { ok: false, tokens: 0, texto: null, motivo: `HTTP ${res.status} de mimo: ${raw.slice(0, 300)}` };
+            return { ok: false, status: res.status, tokens: 0, texto: null, motivo: `HTTP ${res.status} de mimo: ${raw.slice(0, 300)}` };
         }
         let data;
         try { data = JSON.parse(raw); } catch (e) {

@@ -1232,6 +1232,8 @@ function formatearAnalisisPrevia(analisis) {
         }
         if (seleccion.razonIA) {
             msg += `<b>IA MiMo en tiempo real:</b> ${seleccion.razonIA}\n`;
+        } else if (seleccion.iaFallo) {
+            msg += `⚠️ <i>Respondido sin auditoría IA (${seleccion.iaFalloMotivo || 'no disponible'}).</i>\n`;
         }
     } else if (seleccion?.inclinacion) {
         const inc = seleccion.inclinacion;
@@ -1590,10 +1592,14 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
         }
     }
 
+    const falloIAOp = oportunidadesIA.find(o => o?.seleccion?.iaFallo);
+    const notaSinIA = falloIAOp
+        ? `\n\n⚠️ <i>Respondido sin auditoría IA MiMo (${falloIAOp.seleccion.iaFalloMotivo || 'no disponible'}); validado solo por modelo matemático.</i>`
+        : '';
     const notaFallosPrevia = fallosPreviaLista.length > 0
         ? `\n\n⚠️ <i>${fallosPreviaLista.length} partido(s) programado(s) fallaron en ESPN tras reintento (${fallosPreviaLista.slice(0, 2).join(' | ')}).</i>`
         : '';
-    const texto = formatearTicketsPrevia(tickets, programados.length, analizadosPool.length) + notaFallosPrevia;
+    const texto = formatearTicketsPrevia(tickets, programados.length, analizadosPool.length) + notaSinIA + notaFallosPrevia;
 
     return {
         totalProgramados: programados.length,

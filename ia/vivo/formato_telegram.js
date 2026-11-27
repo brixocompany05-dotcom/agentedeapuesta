@@ -32,6 +32,7 @@ const {
 const {
     analizarPartidoEnVivo,
     escanearRadarEnVivo,
+    revalidarCuotasPostThinkingVivo,
     aplicarCoherenciaTesisActiva
 } = require('./selector_vivo');
 const {
@@ -109,8 +110,9 @@ function formatearAnalisisEnVivo(analisis) {
         ? `JUGADA OFICIAL (fijada min ${j.minutoOriginal ?? '-'}'${j.marcadorOriginal ? `, ${j.marcadorOriginal}` : ''})`
         : 'PRONÓSTICO';
     const notaAlerta = seleccion.cambioTesisNota ? `\n${seleccion.cambioTesisNota}` : '';
+    const notaSinIA = seleccion.iaFallo ? `\n⚠️ Respondido sin auditoría IA (${seleccion.iaFalloMotivo || 'no disponible'}).` : '';
 
-    return `${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${stakeLinea}${alt}${lineaPorQue}${notaAlerta}${lineaIncidencias}${datosCancha}`
+    return `${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${stakeLinea}${alt}${lineaPorQue}${notaAlerta}${notaSinIA}${lineaIncidencias}${datosCancha}`
         .replace(/1\.er/gi, '1er')
         .replace(/%/g, ' pct')
         .replace(/@(\d)/g, '$1');
@@ -213,12 +215,16 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, resp
                     : (ev >= 0.02 ? (analisis.seleccion?.razonIA || 'tiene valor matemático positivo') : 'cuota por debajo del valor real (EV negativo)')
             });
         }
+        const falloManual = validosManual.find(e => e.analisis?.seleccion?.iaFallo);
+        const notaManualSinIA = falloManual
+            ? `\n\n⚠️ <i>Respondido sin auditoría IA MiMo (${falloManual.analisis.seleccion.iaFalloMotivo || 'no disponible'}).</i>`
+            : '';
         const aprobadas = patasEvaluadas.filter(p => p.ok);
         if (!aprobadas.length) {
             const det = patasEvaluadas.map(p => `- ${p.partido || p.texto}: ${p.motivo}`).join('\n');
             return {
                 tipo: 'ticket',
-                texto: `<b>REVISIÓN DE TICKET</b>\nNinguna selección tiene valor positivo:\n${det || '- Partido no identificado en vivo.'}`,
+                texto: `<b>REVISIÓN DE TICKET</b>\nNinguna selección tiene valor positivo:\n${det || '- Partido no identificado en vivo.'}${notaManualSinIA}`,
                 analisis: null
             };
         }
@@ -230,7 +236,7 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, resp
             tipo: 'ticket',
             texto: `<b>TICKET ARMADO (${aprobadas.length})</b>\n\n${lineas.join('\n')}` +
                 (desc ? `\n\n<b>Descartadas:</b>\n${desc}` : '') +
-                `\n\n<b>Cuota combinada:</b> ${cuotaTotal.toFixed(2)}\n${BANCA.formatearStakeTexto(stakeManual)}`,
+                `\n\n<b>Cuota combinada:</b> ${cuotaTotal.toFixed(2)}\n${BANCA.formatearStakeTexto(stakeManual)}${notaManualSinIA}`,
             analisis: null
         };
     }
@@ -740,6 +746,9 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
 
     const analisis = await analizarPartidoEnVivo(busq.partido, { guardarSnapshot: true });
     await IA_TR.evaluarPartidoIndividualIA(analisis, { esEnVivo: true, responderOverride: opts.responderOverride });
+    if (analisis.seleccion?.operar && analisis.seleccion?.jugada?.cuotaEsLive) {
+        await revalidarCuotasPostThinkingVivo([analisis], opts);
+    }
     aplicarCoherenciaTesisActiva(analisis);
     ultimoContextoVivo.partidoNombre = `${analisis.info.local.nombre} vs ${analisis.info.visitante.nombre}`;
     ultimoContextoVivo.partidoId = analisis.info.partidoId;

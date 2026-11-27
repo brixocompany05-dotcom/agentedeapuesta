@@ -64,13 +64,66 @@ function asegurarTablaDecisionesIA(dbOverride = null) {
             roi_original REAL,
             roi_elegida REAL,
             causa_fallo TEXT,
+            cuota_cierre_original REAL,
+            clv_original_pct REAL,
+            cuota_cierre_elegida REAL,
+            clv_elegida_pct REAL,
             creado_el TEXT,
             cerrado_el TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_dec_ia_cerrado ON decisiones_ia(cerrado, creado_el);
         CREATE INDEX IF NOT EXISTS idx_dec_ia_partido ON decisiones_ia(partido_id, cerrado);
     `);
+    for (const col of [
+        'cuota_cierre_original REAL',
+        'clv_original_pct REAL',
+        'cuota_cierre_elegida REAL',
+        'clv_elegida_pct REAL'
+    ]) {
+        try { db.exec(`ALTER TABLE decisiones_ia ADD COLUMN ${col}`); } catch (_) {}
+    }
     return db;
+}
+
+const CRITERIO_DECISION_IA = Object.freeze({
+    minVetosEvaluar: 50,
+    minGlobalDecisivo: 100,
+    minAciertoVetoPct: 45,
+    minAciertoVetoFuertePct: 55
+});
+
+function evaluarCriterioIA(res) {
+    const v = res?.vetos || {};
+    const c = res?.cambios || {};
+    const vetosN = Number(v.resueltos) || 0;
+    const totalN = (Number(res?.totalCerradas) || 0);
+    const uNetas = +(Number(v.unidadesSalvadas || 0) + Number(c.unidadesDelta || 0)).toFixed(2);
+    if (vetosN < CRITERIO_DECISION_IA.minVetosEvaluar && totalN < CRITERIO_DECISION_IA.minGlobalDecisivo) {
+        return {
+            estado: 'RECOLECTANDO_MUESTRA',
+            etiqueta: `Recolectando muestra (${vetosN}/${CRITERIO_DECISION_IA.minVetosEvaluar} vetos · ${totalN}/${CRITERIO_DECISION_IA.minGlobalDecisivo} decisiones)`,
+            reglaFija: `Regla fija: con >=${CRITERIO_DECISION_IA.minVetosEvaluar} vetos o >=${CRITERIO_DECISION_IA.minGlobalDecisivo} decisiones, si acierto vetos <${CRITERIO_DECISION_IA.minAciertoVetoPct} pct o unidades netas < 0, quitar/aflojar capa IA.`
+        };
+    }
+    if ((v.pctAcierto !== null && v.pctAcierto < CRITERIO_DECISION_IA.minAciertoVetoPct) || uNetas < 0) {
+        return {
+            estado: 'QUITAR_O_AFLOJAR_IA',
+            etiqueta: `ALERTA CRITERIO FIJO: vetos ${v.pctAcierto ?? '-'} pct / ${uNetas >= 0 ? '+' : ''}${uNetas}u — aflojar o retirar veto IA`,
+            reglaFija: `Umbral incumplido (<${CRITERIO_DECISION_IA.minAciertoVetoPct} pct o <0u).`
+        };
+    }
+    if (v.pctAcierto !== null && v.pctAcierto >= CRITERIO_DECISION_IA.minAciertoVetoFuertePct && uNetas > 0) {
+        return {
+            estado: 'MANTENER_CAPA_IA',
+            etiqueta: `VALIDADO POSITIVO: vetos ${v.pctAcierto} pct y ${uNetas >= 0 ? '+' : ''}${uNetas}u — mantener capa IA`,
+            reglaFija: `Supera umbral >=${CRITERIO_DECISION_IA.minAciertoVetoFuertePct} pct y balance positivo.`
+        };
+    }
+    return {
+        estado: 'NEUTRAL_SEGUIMIENTO',
+        etiqueta: `NEUTRAL (${v.pctAcierto ?? '-'} pct vetos · ${uNetas >= 0 ? '+' : ''}${uNetas}u) — seguir acumulando hasta n>=${CRITERIO_DECISION_IA.minGlobalDecisivo}`,
+        reglaFija: `Zona intermedia (${CRITERIO_DECISION_IA.minAciertoVetoPct}-${CRITERIO_DECISION_IA.minAciertoVetoFuertePct} pct).`
+    };
 }
 
 function bucketMercadoIA(clave) {
@@ -213,7 +266,8 @@ function cerrarDecisionesPartido({
     statsV = null,
     rojasL = 0,
     rojasV = 0,
-    proximoGolScorer = null
+    proximoGolScorer = null,
+    cuotasCierre = null
 }, dbOverride = null) {
     if (!partidoId || !Number.isFinite(Number(gL)) || !Number.isFinite(Number(gV))) return 0;
     try {
@@ -236,7 +290,9 @@ function cerrarDecisionesPartido({
             UPDATE decisiones_ia
             SET cerrado = 1, goles_l = ?, goles_v = ?, goles_l_ht = ?, goles_v_ht = ?,
                 outcome_original = ?, outcome_elegida = ?, veto_acertado = ?,
-                roi_original = ?, roi_elegida = ?, causa_fallo = ?, cerrado_el = ?
+                roi_original = ?, roi_elegida = ?, causa_fallo = ?,
+                cuota_cierre_original = ?, clv_original_pct = ?,
+                cuota_cierre_elegida = ?, clv_elegida_pct = ?, cerrado_el = ?
             WHERE id = ?
         `);
 
@@ -297,10 +353,27 @@ function cerrarDecisionesPartido({
                 statsL, statsV, rojasL, rojasV
             });
 
+            const cierreOrig = typeof PREV_AP.resolverCuotaCierreParaClave === 'function'
+                ? PREV_AP.resolverCuotaCierreParaClave(r.clave_original, cuotasCierre)
+                : null;
+            const cOrig = Number(r.cuota_original);
+            const clvOrigPct = (cOrig > 1.01 && Number(cierreOrig) > 1.01)
+                ? +(((cOrig / Number(cierreOrig)) - 1) * 100).toFixed(2)
+                : null;
+
+            const cierreEleg = (r.clave_elegida && typeof PREV_AP.resolverCuotaCierreParaClave === 'function')
+                ? PREV_AP.resolverCuotaCierreParaClave(r.clave_elegida, cuotasCierre)
+                : null;
+            const cEleg = Number(r.cuota_elegida);
+            const clvElegPct = (cEleg > 1.01 && Number(cierreEleg) > 1.01)
+                ? +(((cEleg / Number(cierreEleg)) - 1) * 100).toFixed(2)
+                : null;
+
             updStmt.run(
                 gl, gv, glHT, gvHT,
                 outOrig, outEleg, vetoAcertado,
-                roiOrig, roiEleg, causa?.tipo || null, ahora, r.id
+                roiOrig, roiEleg, causa?.tipo || null,
+                cierreOrig, clvOrigPct, cierreEleg, clvElegPct, ahora, r.id
             );
             actualizadas.push(db.prepare(`SELECT * FROM decisiones_ia WHERE id = ?`).get(r.id));
         }
@@ -318,9 +391,9 @@ function cerrarDecisionesPartido({
 function resumirGrupoDecisiones(rows = []) {
     const out = {
         totalCerradas: rows.length,
-        vetos: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, unidadesSalvadas: 0, nConCuota: 0 },
-        cambios: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, unidadesDelta: 0, nConCuota: 0 },
-        aprobadas: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, roiUnidades: 0, nConCuota: 0 }
+        vetos: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, unidadesSalvadas: 0, nConCuota: 0, clvSum: 0, clvN: 0, clvAvg: null },
+        cambios: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, unidadesDelta: 0, nConCuota: 0, clvSum: 0, clvN: 0, clvAvg: null },
+        aprobadas: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, roiUnidades: 0, nConCuota: 0, clvSum: 0, clvN: 0, clvAvg: null }
     };
     for (const r of rows) {
         if (r.tipo === 'VETO') {
@@ -334,6 +407,10 @@ function resumirGrupoDecisiones(rows = []) {
                 out.vetos.nConCuota++;
                 out.vetos.unidadesSalvadas += -Number(r.roi_original);
             }
+            if (Number.isFinite(Number(r.clv_original_pct))) {
+                out.vetos.clvN++;
+                out.vetos.clvSum += Number(r.clv_original_pct);
+            }
         } else if (r.tipo === 'CAMBIO') {
             out.cambios.total++;
             if (r.veto_acertado === 1 || r.veto_acertado === 0) {
@@ -344,6 +421,10 @@ function resumirGrupoDecisiones(rows = []) {
             if (Number.isFinite(Number(r.roi_elegida)) && Number.isFinite(Number(r.roi_original))) {
                 out.cambios.nConCuota++;
                 out.cambios.unidadesDelta += (Number(r.roi_elegida) - Number(r.roi_original));
+            }
+            if (Number.isFinite(Number(r.clv_elegida_pct))) {
+                out.cambios.clvN++;
+                out.cambios.clvSum += Number(r.clv_elegida_pct);
             }
         } else {
             out.aprobadas.total++;
@@ -356,11 +437,17 @@ function resumirGrupoDecisiones(rows = []) {
                 out.aprobadas.nConCuota++;
                 out.aprobadas.roiUnidades += Number(r.roi_elegida);
             }
+            if (Number.isFinite(Number(r.clv_elegida_pct))) {
+                out.aprobadas.clvN++;
+                out.aprobadas.clvSum += Number(r.clv_elegida_pct);
+            }
         }
     }
     const fmt = (g, uKey) => {
         g.pctAcierto = g.resueltos > 0 ? +((g.acertados / g.resueltos) * 100).toFixed(1) : null;
         g[uKey] = +Number(g[uKey] || 0).toFixed(2);
+        g.clvAvg = g.clvN > 0 ? +(g.clvSum / g.clvN).toFixed(2) : null;
+        delete g.clvSum;
     };
     fmt(out.vetos, 'unidadesSalvadas');
     fmt(out.cambios, 'unidadesDelta');
@@ -392,17 +479,21 @@ function obtenerResumenAuditoriaIA(dbOverride = null, { excluirRuidoRoja = false
             .map(g => ({ fase: g.fase, bucket: g.bucket, ...resumirGrupoDecisiones(g.rows) }))
             .sort((a, b) => b.totalCerradas - a.totalCerradas);
 
+        const criterio = evaluarCriterioIA(global);
         return {
             pendientes: pend,
             ...global,
+            criterio,
             porModo: { thinking, rapido },
             porPatron,
             ultimasVetadas: rows.filter(r => r.tipo === 'VETO').slice(0, 5)
         };
     } catch (_) {
+        const vacio = resumirGrupoDecisiones([]);
         return {
             pendientes: 0,
-            ...resumirGrupoDecisiones([]),
+            ...vacio,
+            criterio: evaluarCriterioIA(vacio),
             porModo: { thinking: resumirGrupoDecisiones([]), rapido: resumirGrupoDecisiones([]) },
             porPatron: [],
             ultimasVetadas: []
@@ -460,13 +551,17 @@ function formatearAuditoriaIATexto(res) {
 
     const fmtPct = (g) => g.pctAcierto !== null ? `${g.pctAcierto}%` : '-';
     const fmtU = (u, n) => n > 0 ? ` (${u >= 0 ? '+' : ''}${u.toFixed(2)}u)` : '';
+    const fmtClv = (g) => g.clvN > 0 ? ` · CLV ${g.clvAvg >= 0 ? '+' : ''}${g.clvAvg}%` : '';
     const lineas = [
         `🤖 <b>AUDITORÍA REAL IA (XIAOMI MIMO)</b> · pendientes: ${res.pendientes || 0}`,
-        `• <b>Vetos:</b> ${v.acertados}/${v.resueltos} salvados (${fmtPct(v)})${fmtU(v.unidadesSalvadas, v.nConCuota)}`,
-        `• <b>Cambios de mercado:</b> ${c.acertados}/${c.resueltos} mejores${fmtU(c.unidadesDelta, c.nConCuota)}`,
-        `• <b>Aprobadas:</b> ${a.acertados}/${a.resueltos} (${fmtPct(a)})${fmtU(a.roiUnidades, a.nConCuota)}`
+        `• <b>Vetos:</b> ${v.acertados}/${v.resueltos} salvados (${fmtPct(v)})${fmtU(v.unidadesSalvadas, v.nConCuota)}${fmtClv(v)}`,
+        `• <b>Cambios de mercado:</b> ${c.acertados}/${c.resueltos} mejores${fmtU(c.unidadesDelta, c.nConCuota)}${fmtClv(c)}`,
+        `• <b>Aprobadas:</b> ${a.acertados}/${a.resueltos} (${fmtPct(a)})${fmtU(a.roiUnidades, a.nConCuota)}${fmtClv(a)}`
     ];
 
+    if (res.criterio?.etiqueta) {
+        lineas.push(`• <b>Criterio pre-registrado:</b> ${res.criterio.etiqueta}`);
+    }
     const th = res.porModo?.thinking;
     const rp = res.porModo?.rapido;
     if ((th?.totalCerradas || 0) > 0 && (rp?.totalCerradas || 0) > 0) {
@@ -476,9 +571,11 @@ function formatearAuditoriaIATexto(res) {
 }
 
 module.exports = {
+    CRITERIO_DECISION_IA,
     asegurarTablaDecisionesIA,
     bucketMercadoIA,
     calcularRetornoUnidad,
+    evaluarCriterioIA,
     registrarDecisionIA,
     cerrarDecisionesPartido,
     obtenerResumenAuditoriaIA,

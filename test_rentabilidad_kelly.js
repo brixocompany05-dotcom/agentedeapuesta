@@ -905,3 +905,87 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
     assert.ok(ticketTimeoutVisto >= 70000, '/ticket manual no debe estar capado a 9000ms');
     assert.equal(opRetry.seleccion.operar, false);
 });
+
+test('17. CLV en decisiones_ia, criterio pre-registrado, HTTP 429 cooldown, guard post-thinking vivo y aviso fallo IA', async () => {
+    const fs = require('fs');
+    const path = require('path');
+    const { DatabaseSync } = require('node:sqlite');
+    const AUD_IA = VIVO.auditoriaIA;
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+    const SEL_VIVO = require('./ia/vivo/selector_vivo');
+    const LLM = require('./ia/llm_cliente');
+
+    const dbMem = new DatabaseSync(':memory:');
+    AUD_IA.asegurarTablaDecisionesIA(dbMem);
+
+    // 1) CLV en decisiones_ia al cerrar partido con cuotasCierre
+    const opClv = {
+        info: { partidoId: 'CLV1', ligaId: 'esp.1', ligaNombre: 'LaLiga', local: { nombre: 'Getafe', goles: 0 }, visitante: { nombre: 'Osasuna', goles: 0 }, cuotas: { H: 2.0 } },
+        estado: { minuto: 0 },
+        seleccion: { operar: true, jugada: { clave: 'OVER_2.5', jugadaLimpia: 'Más de 2.5', prob: 0.56, cuotaMercado: 1.95, ev: 0.092 } }
+    };
+    AUD_IA.registrarDecisionIA(opClv, opClv.seleccion.jugada, { id: 'CLV1', operar: true, claveElegida: 'OVER_2.5', razon: 'Valor real.' }, {
+        esEnVivo: false, thinkingActivo: true, registrarOficial: true, dbOverride: dbMem
+    });
+    const cerr = AUD_IA.cerrarDecisionesPartido({
+        partidoId: 'CLV1', gL: 2, gV: 1,
+        cuotasCierre: { lineaTotales: 2.5, Over: 1.75, Under: 2.15 }
+    }, dbMem);
+    assert.equal(cerr, 1);
+    const resClv = AUD_IA.obtenerResumenAuditoriaIA(dbMem);
+    assert.ok(resClv.aprobadas.clvAvg > 10, 'CLV de cuota 1.95 vs cierre 1.75 debe ser > +10%');
+    assert.equal(resClv.criterio.estado, 'RECOLECTANDO_MUESTRA');
+
+    // Criterio pre-registrado: retiro <45% o unidades<0 con n>=50 vs validación >=55% y u>0
+    assert.equal(AUD_IA.evaluarCriterioIA({ totalCerradas: 55, vetos: { resueltos: 55, pctAcierto: 41.8, unidadesSalvadas: -4.2 }, cambios: { unidadesDelta: 0 } }).estado, 'QUITAR_O_AFLOJAR_IA');
+    assert.equal(AUD_IA.evaluarCriterioIA({ totalCerradas: 60, vetos: { resueltos: 52, pctAcierto: 61.5, unidadesSalvadas: 6.4 }, cambios: { unidadesDelta: 0.5 } }).estado, 'MANTENER_CAPA_IA');
+
+    // 2) Guard post-thinking vivo: invalida si precio cae >10% o cambia marcador; preserva si variación mínima
+    const mkVivo = (id, cuota) => ({
+        info: { partidoId: id, local: { nombre: 'L', goles: 1 }, visitante: { nombre: 'V', goles: 0 } },
+        estado: { minuto: 65, golesActuales: 1, probs: { alMenosUnGolMas: 0.72, over15: 0.72, under15: 0.28 } },
+        seleccion: { operar: true, decision: 'JUGADA EN VIVO', motivos: [], jugada: { clave: 'OVER_1.5', probBruta: 0.72, cuotaMercado: cuota, cuotaEsLive: true, ev: 0.25 } }
+    });
+    const opCrash = mkVivo('VG1', 1.90);
+    const opGol = mkVivo('VG2', 1.85);
+    const opOk = mkVivo('VG3', 1.85);
+    const filtradas = await SEL_VIVO.revalidarCuotasPostThinkingVivo([opCrash, opGol, opOk], {
+        resumenRevalidacionFn: async (pid) => {
+            if (pid === 'VG1') return { esEnVivo: true, esFinal: false, minuto: 66, local: { goles: 1 }, visitante: { goles: 0 }, cuotas: { live: { lineaTotales: 1.5, Over: 1.48, Under: 2.60 } } };
+            if (pid === 'VG2') return { esEnVivo: true, esFinal: false, minuto: 66, local: { goles: 2 }, visitante: { goles: 0 }, cuotas: { live: { lineaTotales: 2.5, Over: 1.90, Under: 1.90 } } };
+            return { esEnVivo: true, esFinal: false, minuto: 66, local: { goles: 1 }, visitante: { goles: 0 }, cuotas: { live: { lineaTotales: 1.5, Over: 1.80, Under: 2.00 } } };
+        }
+    });
+    assert.equal(opCrash.seleccion.operar, false, 'Debe invalidar caída >10% de cuota');
+    assert.equal(opGol.seleccion.operar, false, 'Debe invalidar si cayó gol tras thinking');
+    assert.equal(filtradas.length, 1);
+    assert.equal(filtradas[0].info.partidoId, 'VG3');
+    assert.equal(filtradas[0].seleccion.jugada.cuotaMercado, 1.80);
+
+    // 3) Aviso iaFallo cuando MiMo falla tras reintento
+    const opFallo = {
+        info: { partidoId: 'FAIL1', ligaId: 'esp.1', ligaNombre: 'LaLiga', local: { nombre: 'A' }, visitante: { nombre: 'B' }, cuotas: { H: 2.1, D: 3.3, A: 3.4 } },
+        base: { lambdaBaseL: 1.4, lambdaBaseV: 1.0 }, formaL: { pj: 8 }, formaV: { pj: 8 }, estado: { lambdaBaseL: 1.4, lambdaBaseV: 1.0 },
+        seleccion: { operar: true, jugada: { clave: 'OVER_2.5', jugadaLimpia: 'Más de 2.5', prob: 0.56, cuotaMercado: 1.90, ev: 0.064 }, candidatosTop: [{ clave: 'OVER_2.5', jugadaLimpia: 'Más de 2.5', prob: 0.56, cuotaMercado: 1.90, ev: 0.064 }] }
+    };
+    await IA_TR.auditarBatchPrevia([opFallo], {
+        registrarOficial: false,
+        memoriaOverride: null,
+        responderOverride: async () => ({ ok: false, motivo: 'HTTP 429 rate-limit de mimo (cooldown 60s)' })
+    });
+    assert.equal(opFallo.seleccion.iaFallo, true, 'Debe marcar iaFallo para avisar al usuario');
+    assert.ok(/429/.test(opFallo.seleccion.iaFalloMotivo));
+
+    // 4) Circuito 429 temporal en llm_cliente.js (restaurando ledger original)
+    const ledgerPath = path.join(__dirname, 'ia', 'consumo_tokens.json');
+    const prevLedger = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : null;
+    try {
+        LLM.registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_RATE_LIMIT', status: 429, cooldownHastaMs: Date.now() + 30000, ok: false });
+        assert.equal(LLM.circuitoAbierto(), true, 'Debe abrir circuito temporal ante HTTP 429 vigente');
+        LLM.registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_RATE_LIMIT', status: 429, cooldownHastaMs: Date.now() - 1000, ok: false });
+        assert.equal(LLM.circuitoAbierto(), false, 'Debe cerrar circuito cuando expira cooldown 429');
+    } finally {
+        if (prevLedger === null) { try { fs.unlinkSync(ledgerPath); } catch (_) {} }
+        else fs.writeFileSync(ledgerPath, prevLedger, 'utf8');
+    }
+});

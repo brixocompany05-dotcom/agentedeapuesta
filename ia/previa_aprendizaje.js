@@ -696,6 +696,7 @@ function obtenerCalibracionPreviaActiva(dbOverride = null) {
 module.exports = {
     asegurarTablaPrevia,
     bucketMercadoPrevia,
+    resolverCuotaCierreParaClave,
     clasificarCausaFallo,
     obtenerPronosticoPreviaOficial,
     registrarPronosticoPrevia,

@@ -446,6 +446,8 @@ function iniciarServidorHTTP() {
                 iaVetosCerrados: iaAud?.vetos?.resueltos ?? 0,
                 iaVetosAciertoPct: iaAud?.vetos?.pctAcierto ?? null,
                 iaUnidadesSalvadas: iaAud?.vetos?.unidadesSalvadas ?? 0,
+                iaClvAprobadasPct: iaAud?.aprobadas?.clvAvg ?? null,
+                iaCriterioEstado: iaAud?.criterio?.estado ?? null,
                 iaPendientes: iaAud?.pendientes ?? 0
             }));
         }
@@ -674,7 +676,8 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                     statsL: info.statsL || null,
                     statsV: info.statsV || null,
                     rojasL: info.local?.rojas || 0,
-                    rojasV: info.visitante?.rojas || 0
+                    rojasV: info.visitante?.rojas || 0,
+                    cuotasCierre: info.cuotas || null
                 }, db);
                 if (decCerr > 0 && !(r && r.ok && !r.yaProcesado && !r.sinPrediccion)) {
                     cerrados += decCerr;

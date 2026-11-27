@@ -205,13 +205,13 @@ async function consultarVeredictoBatchIA(analisisLista, {
     timeoutMs = null,
     maxTokens = null
 } = {}) {
-    if (!Array.isArray(analisisLista) || !analisisLista.length) return { usado: false, decisiones: new Map(), thinkingActivo: !sinThinking };
-    if (!iaDisponible({ responderOverride })) return { usado: false, decisiones: new Map(), thinkingActivo: !sinThinking };
+    if (!Array.isArray(analisisLista) || !analisisLista.length) return { usado: false, iaIntentada: false, decisiones: new Map(), thinkingActivo: !sinThinking };
+    if (!iaDisponible({ responderOverride })) return { usado: false, iaIntentada: false, decisiones: new Map(), thinkingActivo: !sinThinking };
 
     const dossiers = analisisLista
         .map(a => construirDossierTiempoReal(a, esEnVivo))
         .filter(d => d && d.id && Array.isArray(d.candidatos) && d.candidatos.length > 0);
-    if (!dossiers.length) return { usado: false, decisiones: new Map(), thinkingActivo: !sinThinking };
+    if (!dossiers.length) return { usado: false, iaIntentada: false, decisiones: new Map(), thinkingActivo: !sinThinking };
 
     const memoriaPropia = memoriaOverride !== undefined
         ? memoriaOverride
@@ -251,7 +251,7 @@ async function consultarVeredictoBatchIA(analisisLista, {
             });
             if (!resp || !resp.ok || !resp.texto) {
                 ultimoMotivo = resp?.motivo || 'sin respuesta IA';
-                if (/401|402|circuito/i.test(ultimoMotivo)) break;
+                if (/401|402|429|rate.?limit|circuito/i.test(ultimoMotivo)) break;
             } else {
                 const arr = parsearJsonDecisiones(resp.texto);
                 if (arr && arr.length) {
@@ -265,7 +265,7 @@ async function consultarVeredictoBatchIA(analisisLista, {
                             razon: sanitizarRazonIA(item.razon)
                         });
                     }
-                    if (mapa.size > 0) return { usado: true, decisiones: mapa, thinkingActivo: !sinThinking };
+                    if (mapa.size > 0) return { usado: true, iaIntentada: true, decisiones: mapa, thinkingActivo: !sinThinking };
                 }
                 ultimoMotivo = 'JSON IA inválido';
             }
@@ -276,7 +276,7 @@ async function consultarVeredictoBatchIA(analisisLista, {
             await new Promise(r => setTimeout(r, 600));
         }
     }
-    return { usado: false, decisiones: new Map(), thinkingActivo: !sinThinking, motivo: ultimoMotivo };
+    return { usado: false, iaIntentada: true, decisiones: new Map(), thinkingActivo: !sinThinking, motivo: ultimoMotivo };
 }
 
 /**
@@ -354,7 +354,17 @@ async function auditarBatchPrevia(oportunidades, opts = {}) {
         memoriaOverride: opts.memoriaOverride,
         timeoutMs: opts.timeoutMs || 75000
     });
-    if (!res.usado) return oportunidades;
+    if (!res.usado) {
+        if (res.iaIntentada) {
+            for (const op of oportunidades) {
+                if (op?.seleccion) {
+                    op.seleccion.iaFallo = true;
+                    op.seleccion.iaFalloMotivo = res.motivo || 'IA no disponible';
+                }
+            }
+        }
+        return oportunidades;
+    }
 
     const filtradas = [];
     for (const op of oportunidades) {
@@ -395,7 +405,17 @@ async function auditarBatchVivo(oportunidades, opts = {}) {
         memoriaOverride: opts.memoriaOverride,
         timeoutMs: opts.timeoutMs || 70000
     });
-    if (!res.usado) return oportunidades;
+    if (!res.usado) {
+        if (res.iaIntentada) {
+            for (const op of oportunidades) {
+                if (op?.seleccion) {
+                    op.seleccion.iaFallo = true;
+                    op.seleccion.iaFalloMotivo = res.motivo || 'IA no disponible';
+                }
+            }
+        }
+        return oportunidades;
+    }
 
     const filtradas = [];
     for (const op of oportunidades) {
@@ -437,7 +457,13 @@ async function evaluarPartidoIndividualIA(analisis, {
         memoriaOverride,
         timeoutMs: timeoutMs || 75000
     });
-    if (!res.usado) return analisis;
+    if (!res.usado) {
+        if (res.iaIntentada && analisis.seleccion) {
+            analisis.seleccion.iaFallo = true;
+            analisis.seleccion.iaFalloMotivo = res.motivo || 'IA no disponible';
+        }
+        return analisis;
+    }
     const dec = res.decisiones.get(String(analisis.info?.partidoId || ''));
     if (dec) {
         aplicarDecisionIA(analisis, dec, esEnVivo);
@@ -473,7 +499,17 @@ async function auditarTicketManual(entradas = [], opts = {}) {
         responderOverride: opts.responderOverride,
         memoriaOverride: opts.memoriaOverride
     });
-    if (!resBatch?.usado) return false;
+    if (!resBatch?.usado) {
+        if (resBatch?.iaIntentada) {
+            for (const e of entradas) {
+                if (e?.analisis?.seleccion) {
+                    e.analisis.seleccion.iaFallo = true;
+                    e.analisis.seleccion.iaFalloMotivo = resBatch.motivo || 'IA no disponible';
+                }
+            }
+        }
+        return false;
+    }
 
     for (const e of entradas) {
         const pid = String(e.analisis?.info?.partidoId || '');
