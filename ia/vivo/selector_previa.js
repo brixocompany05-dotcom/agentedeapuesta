@@ -252,6 +252,140 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
     if (copaCercaL) bloqueosPrevia.push(`Riesgo de rotación en ${local}: juega ${copaCercaL.liga} en ${copaCercaL.dias} días.`);
     if (copaCercaV) bloqueosPrevia.push(`Riesgo de rotación en ${visita}: juega ${copaCercaV.liga} en ${copaCercaV.dias} días.`);
 
+    // Estudio contextual completo: cruza sede (Local en casa / Visita fuera), rachas de goles, H2H y fatiga
+    const ctxL = formaL?.splitCasa?.pj >= 4 ? formaL.splitCasa : formaL;
+    const ctxV = formaV?.splitFuera?.pj >= 4 ? formaV.splitFuera : formaV;
+    const gfEstL = Number.isFinite(ctxL?.gf) ? ctxL.gf : (Number.isFinite(formaL?.gfMedio) ? formaL.gfMedio : null);
+    const gcEstL = Number.isFinite(ctxL?.gc) ? ctxL.gc : (Number.isFinite(formaL?.gcMedio) ? formaL.gcMedio : null);
+    const gfEstV = Number.isFinite(ctxV?.gf) ? ctxV.gf : (Number.isFinite(formaV?.gfMedio) ? formaV.gfMedio : null);
+    const gcEstV = Number.isFinite(ctxV?.gc) ? ctxV.gc : (Number.isFinite(formaV?.gcMedio) ? formaV.gcMedio : null);
+    const gfEspCtx = (gfEstL !== null && gcEstV !== null && gfEstV !== null && gcEstL !== null)
+        ? +(0.5 * (gfEstL + gcEstV) + 0.5 * (gfEstV + gcEstL)).toFixed(2)
+        : null;
+    const ratePair = (k) => {
+        const a = Number.isFinite(ctxL?.[k]) ? ctxL[k] : (Number.isFinite(formaL?.[k]) ? formaL[k] : null);
+        const b = Number.isFinite(ctxV?.[k]) ? ctxV[k] : (Number.isFinite(formaV?.[k]) ? formaV[k] : null);
+        return { a, b, avg: (a !== null && b !== null) ? +((a + b) / 2).toFixed(2) : null };
+    };
+    const rO25 = ratePair('tasaOver25');
+    const rO35 = ratePair('tasaOver35');
+    const rBttsCtx = ratePair('tasaBtts');
+    const rAnote = ratePair('tasaAnote');
+    const rArcoCero = ratePair('tasaArcoCero');
+    const h2hMatch = info?.h2h || null;
+
+    const evaluarEstudioCoherenciaPrevia = (clave, evVal) => {
+        const clU = String(clave || '').toUpperCase();
+        const tieneMuestra = (formaL?.pj || 0) >= 6 && (formaV?.pj || 0) >= 6;
+        let ajuste = 0;
+        let resumen = null;
+
+        if (clU.startsWith('OVER_')) {
+            const lin = Number(clU.slice(5));
+            const gfDirectSum = (gfEstL !== null && gfEstV !== null) ? +(gfEstL + gfEstV).toFixed(2) : null;
+            if (tieneMuestra && Number.isFinite(lin) && lin >= 2.20) {
+                // Dos ataques sin gol (< 1.85 GF combinados y ninguno >= 1.25 GF) no justifican Over >= 2.25
+                if (gfDirectSum !== null && gfDirectSum < 1.85 && Math.max(gfEstL || 0, gfEstV || 0) < 1.25) {
+                    return { coherente: false, ajuste: 0, razon: `Ataques insuficientes para Over ${lin} (${gfEstL}+${gfEstV}=${gfDirectSum} GF propios).` };
+                }
+            }
+            if (tieneMuestra && Number.isFinite(lin) && lin >= 3.0) {
+                if ((rO25.avg !== null && rO25.avg < 0.52) ||
+                    (rO35.avg !== null && rO35.avg < 0.25 && (rO25.avg ?? 0.55) < 0.65) ||
+                    (gfEspCtx !== null && gfEspCtx < 2.65) ||
+                    (gfDirectSum !== null && gfDirectSum < 2.40) ||
+                    (rAnote.a !== null && rAnote.b !== null && Math.min(rAnote.a, rAnote.b) < 0.45 && Math.max(gfEstL || 0, gfEstV || 0) < 2.10)) {
+                    return { coherente: false, ajuste: 0, razon: `Estudio previo insuficiente para Over ${lin} (ritmo real ${gfEspCtx ?? '-'} GF esp., Over 2.5 ${rO25.avg !== null ? Math.round(rO25.avg * 100) + ' pct' : '-'}).` };
+                }
+            } else if (tieneMuestra && Number.isFinite(lin) && lin >= 2.75) {
+                if ((rO25.avg !== null && rO25.avg < 0.52) ||
+                    (rO25.a !== null && rO25.b !== null && Math.min(rO25.a, rO25.b) < 0.42 && (rO35.avg ?? 0.40) < 0.36) ||
+                    (gfDirectSum !== null && gfDirectSum < 2.35 && (rO25.avg ?? 0.55) < 0.60) ||
+                    (gfEspCtx !== null && gfEspCtx < 2.55)) {
+                    return { coherente: false, ajuste: 0, razon: `Tendencia previa (${rO25.avg !== null ? Math.round(rO25.avg * 100) + ' pct' : '-'} Over 2.5, ${gfDirectSum ?? '-'} GF) no respalda Over ${lin}.` };
+                }
+            } else if (tieneMuestra && Number.isFinite(lin) && lin >= 2.45) {
+                if (rO25.avg !== null && rO25.avg < 0.42 && (gfEspCtx === null || gfEspCtx < 2.35)) {
+                    return { coherente: false, ajuste: 0, razon: `Partidos previos cerrados (${Math.round(rO25.avg * 100)} pct Over 2.5) contradicen Over ${lin}.` };
+                }
+            }
+            if ((rO25.avg ?? 0) >= 0.62 && (gfEspCtx ?? 0) >= 2.75 && Math.min(rAnote.a ?? 0.7, rAnote.b ?? 0.7) >= 0.60) {
+                ajuste += 0.024;
+                resumen = `Estudio goles: ${Math.round(rO25.avg * 100)} pct Over 2.5 en su sede y media combinada ${gfEspCtx} goles.`;
+            }
+        } else if (clU.startsWith('UNDER_')) {
+            const lin = Number(clU.slice(6));
+            if (tieneMuestra && Number.isFinite(lin) && lin <= 2.75) {
+                if (rO25.avg !== null && rO25.avg >= 0.65 && (gfEspCtx === null || gfEspCtx >= 2.85)) {
+                    return { coherente: false, ajuste: 0, razon: `Tendencia muy goleadora (${Math.round(rO25.avg * 100)} pct Over 2.5, ${gfEspCtx ?? '-'} GF esp.) vuelve riesgoso Under ${lin}.` };
+                }
+            }
+            if (rO25.avg !== null && rO25.avg <= 0.42 && (gfEspCtx === null || gfEspCtx <= 2.25)) {
+                ajuste += 0.022;
+                resumen = `Estudio Under: solo ${Math.round(rO25.avg * 100)} pct Over 2.5 previo y ${gfEspCtx ?? '-'} goles esperados por sede.`;
+            }
+        } else if (clU === 'BTTS_SI') {
+            if (tieneMuestra) {
+                if ((rBttsCtx.avg !== null && rBttsCtx.avg < 0.42) ||
+                    (rAnote.a !== null && rAnote.a < 0.50) ||
+                    (rAnote.b !== null && rAnote.b < 0.50)) {
+                    return { coherente: false, ajuste: 0, razon: `Estudio BTTS: falta consistencia de gol en ambos lados (${rAnote.a ?? '-'} / ${rAnote.b ?? '-'} anotando).` };
+                }
+            }
+            if ((rBttsCtx.avg ?? 0) >= 0.60 && (rAnote.a ?? 0) >= 0.65 && (rAnote.b ?? 0) >= 0.65) {
+                ajuste += 0.024;
+                resumen = `Estudio BTTS: ${Math.round(rBttsCtx.avg * 100)} pct Ambos Anotan previo en su condición.`;
+            }
+        } else if (clU === 'BTTS_NO') {
+            if (tieneMuestra && (rBttsCtx.avg ?? 0) >= 0.62 && (rAnote.a ?? 0.7) >= 0.70 && (rAnote.b ?? 0.7) >= 0.70) {
+                return { coherente: false, ajuste: 0, razon: `Ambos equipos anotan con demasiada frecuencia (${Math.round(rBttsCtx.avg * 100)} pct BTTS).` };
+            }
+            if (Math.max(rArcoCero.a ?? 0, rArcoCero.b ?? 0) >= 0.42) {
+                ajuste += 0.018;
+            }
+        } else if (['L', 'DNB_L'].includes(clU) || (clU.startsWith('AH_L_') && Number(clU.slice(5)) <= 0)) {
+            if (formaL?.splitCasa?.pj >= 4 && Number.isFinite(formaL.splitCasa.ppg) &&
+                formaL.splitCasa.gf < 1.0 && formaL.splitCasa.ppg < 1.25 &&
+                (formaV?.splitFuera?.ppg ?? 1.0) >= 1.35) {
+                return { coherente: false, ajuste: 0, razon: `${local} promedia poco en casa (${formaL.splitCasa.ppg} pts/PJ) frente a un visitante sólido fuera.` };
+            }
+            if (formaL?.fatigado && !formaV?.fatigado && Number(formaV?.diasDescanso) >= 5.0) {
+                if (evVal !== null && evVal < 0.045) {
+                    return { coherente: false, ajuste: 0, razon: `${local} llega fatigado (${formaL.diasDescanso}d descanso) con margen EV muy justo.` };
+                }
+                ajuste -= 0.022;
+            }
+            if (h2hMatch?.total >= 2) {
+                if (h2hMatch.victoriasV - h2hMatch.victoriasL >= 2) ajuste -= 0.020;
+                else if (h2hMatch.victoriasL - h2hMatch.victoriasV >= 2) {
+                    ajuste += 0.016;
+                    resumen = `Estudio sede + H2H (${h2hMatch.resumen || `${h2hMatch.victoriasL}-${h2hMatch.empates}-${h2hMatch.victoriasV}`}) respaldan a ${local}.`;
+                }
+            }
+        } else if (['V', 'DNB_V'].includes(clU) || (clU.startsWith('AH_V_') && Number(clU.slice(5)) <= 0)) {
+            if (formaV?.splitFuera?.pj >= 4 && Number.isFinite(formaV.splitFuera.ppg) &&
+                formaV.splitFuera.gf < 1.0 && formaV.splitFuera.ppg < 1.15 &&
+                (formaL?.splitCasa?.ppg ?? 1.2) >= 1.55) {
+                return { coherente: false, ajuste: 0, razon: `${visita} suma poco fuera (${formaV.splitFuera.ppg} pts/PJ) ante local fuerte en su estadio.` };
+            }
+            if (formaV?.fatigado && !formaL?.fatigado && Number(formaL?.diasDescanso) >= 5.0) {
+                if (evVal !== null && evVal < 0.045) {
+                    return { coherente: false, ajuste: 0, razon: `${visita} llega fatigado (${formaV.diasDescanso}d descanso) con margen EV muy justo.` };
+                }
+                ajuste -= 0.022;
+            }
+            if (h2hMatch?.total >= 2) {
+                if (h2hMatch.victoriasL - h2hMatch.victoriasV >= 2) ajuste -= 0.020;
+                else if (h2hMatch.victoriasV - h2hMatch.victoriasL >= 2) {
+                    ajuste += 0.016;
+                    resumen = `Estudio sede + H2H (${h2hMatch.resumen || `${h2hMatch.victoriasL}-${h2hMatch.empates}-${h2hMatch.victoriasV}`}) respaldan a ${visita}.`;
+                }
+            }
+        }
+
+        return { coherente: true, ajuste, resumen };
+    };
+
     const addCand = (cand, prob, cuotaDirecta = null, bonusUtilidad = 0, optsCand = {}) => {
         if (!Number.isFinite(prob) || prob <= 0) return;
         const cl = String(cand.clave || '').toUpperCase();
@@ -340,7 +474,13 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
             const evEst = +(pCal * cuotaRef - 1).toFixed(4);
             ajusteValor += U.clamp(0.25 * (lift + evEst), -0.04, 0.08);
         }
-        // Score por valor real (EV + ventaja sobre tasa base + rango de cuota rentable)
+        const coh = evaluarEstudioCoherenciaPrevia(cand.clave, ev);
+        if (!coh.coherente) {
+            if (coh.razon) bloqueosPrevia.push(coh.razon);
+            return;
+        }
+        ajusteValor += coh.ajuste;
+        // Score por valor real (EV + ventaja sobre tasa base + coherencia de estudio previo)
         const scoreUtilidad = 0.60 + 0.90 * lift + ajusteValor;
         candidatos.push({
             ...cand,
@@ -352,6 +492,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
             cuotaEstimada: tieneCuota ? null : cuotaRef,
             cuotaEsLive: false,
             ev,
+            razonEstudio: coh.resumen || null,
             score: +scoreUtilidad.toFixed(4)
         });
     };
@@ -647,6 +788,9 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
         const totTxt = (c.lineaTotales && c.Over) ? ` · Over ${c.lineaTotales} a ${c.Over}` : '';
         motivos.push(`Mercado previo (${c.proveedor || 'casa'}): ${local} ${c.H} · Empate ${c.D} · ${visita} ${c.A}${totTxt}.`);
     }
+    if (principal.razonEstudio) {
+        motivos.push(principal.razonEstudio);
+    }
     if (bloqueosPrevia.length) {
         motivos.push(`Filtro contextual: ${bloqueosPrevia[0]}`);
     }
@@ -816,19 +960,24 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
     estado.lambdaBaseV = base.lambdaBaseV;
     info.h2h = calcularH2HDesdeFormas(formaL, formaV, info.local?.id, info.visitante?.id, info.local?.nombre, info.visitante?.nombre);
 
-    // Mezclar 75% distribución Poisson/Dixon-Coles con 25% frecuencia empírica real de los últimos partidos de ambos clubes
+    // Mezclar 75% distribución Poisson/Dixon-Coles con 25% frecuencia empírica real (priorizando sede Casa/Visita si hay >=4 PJ)
     if (estado.probs && (formaL?.pj || 0) >= 5 && (formaV?.pj || 0) >= 5) {
-        if (Number.isFinite(formaL.tasaBtts) && Number.isFinite(formaV.tasaBtts) && Number.isFinite(estado.probs.btts)) {
-            const empBtts = 0.5 * (formaL.tasaBtts + formaV.tasaBtts);
+        const tasaMix = (k) => {
+            const lVal = (formaL?.splitCasa?.pj >= 4 && Number.isFinite(formaL.splitCasa[k])) ? 0.5 * formaL[k] + 0.5 * formaL.splitCasa[k] : formaL[k];
+            const vVal = (formaV?.splitFuera?.pj >= 4 && Number.isFinite(formaV.splitFuera[k])) ? 0.5 * formaV[k] + 0.5 * formaV.splitFuera[k] : formaV[k];
+            return (Number.isFinite(lVal) && Number.isFinite(vVal)) ? 0.5 * (lVal + vVal) : null;
+        };
+        const empBtts = tasaMix('tasaBtts');
+        if (empBtts !== null && Number.isFinite(estado.probs.btts)) {
             estado.probs.btts = +(0.75 * estado.probs.btts + 0.25 * empBtts).toFixed(4);
         }
-        if (Number.isFinite(formaL.tasaOver25) && Number.isFinite(formaV.tasaOver25) && Number.isFinite(estado.probs.over25)) {
-            const empO25 = 0.5 * (formaL.tasaOver25 + formaV.tasaOver25);
+        const empO25 = tasaMix('tasaOver25');
+        if (empO25 !== null && Number.isFinite(estado.probs.over25)) {
             estado.probs.over25 = +(0.75 * estado.probs.over25 + 0.25 * empO25).toFixed(4);
             estado.probs.under25 = +(1 - estado.probs.over25).toFixed(4);
         }
-        if (Number.isFinite(formaL.tasaOver15) && Number.isFinite(formaV.tasaOver15) && Number.isFinite(estado.probs.over15)) {
-            const empO15 = 0.5 * (formaL.tasaOver15 + formaV.tasaOver15);
+        const empO15 = tasaMix('tasaOver15');
+        if (empO15 !== null && Number.isFinite(estado.probs.over15)) {
             estado.probs.over15 = +(0.75 * estado.probs.over15 + 0.25 * empO15).toFixed(4);
             estado.probs.under15 = +(1 - estado.probs.over15).toFixed(4);
         }

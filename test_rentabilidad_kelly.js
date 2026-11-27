@@ -503,3 +503,59 @@ test('11. Blindaje anti-trampa de cuotas y prioridad por tasa real de acierto +E
     assert.equal(idsT1.includes('VOL_53'), false, 'Ticket 1 debe preferir patas sólidas >= 58% sobre volado de 53%');
     assert.deepEqual(idsT1.sort(), ['SOL_60', 'SOL_62']);
 });
+
+test('12. Estudio real de partidos previos y coherencia de cuota (previa y /radar en vivo)', () => {
+    // 1) OVER 3.25 rechazado si el historial real por sede no respalda festivales de 3-4+ goles
+    const selOver325Irreal = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'EST_O325_NO', ligaId: 'ger.2', ligaNombre: '2. Bundesliga',
+            local: { nombre: 'Club A' }, visitante: { nombre: 'Club B' },
+            cuotas: { H: 2.10, D: 3.40, A: 3.30, totalesPorLinea: { '3.25': { Over: 1.90, Under: 1.90 } } }
+        },
+        estado: {
+            lambdaBaseL: 2.05, lambdaBaseV: 1.75,
+            probs: { L: 0.45, E: 0.25, V: 0.30, '1X': 0.70, X2: 0.55, dnbL: 0.60, dnbV: 0.40, btts: 0.60, over15: 0.85, over25: 0.68, under25: 0.32 }
+        },
+        formaL: { pj: 10, gfMedio: 1.2, gcMedio: 1.1, tasaOver25: 0.40, tasaOver35: 0.10, tasaAnote: 0.70, splitCasa: { pj: 6, gf: 1.25, gc: 1.0, tasaOver25: 0.33, tasaOver35: 0.17, tasaAnote: 0.67 } },
+        formaV: { pj: 10, gfMedio: 1.1, gcMedio: 1.2, tasaOver25: 0.40, tasaOver35: 0.10, tasaAnote: 0.60, splitFuera: { pj: 6, gf: 1.0, gc: 1.2, tasaOver25: 0.33, tasaOver35: 0.17, tasaAnote: 0.50 } }
+    });
+    assert.notEqual(selOver325Irreal.jugada?.clave, 'OVER_3.25', 'OVER 3.25 no debe elegirse si los partidos previos promedian ~2.2 goles');
+
+    // 2) Visitante flojo fuera (0.75 GF / 0.85 PPG fuera) ante local sólido en casa (2.15 PPG) veta DNB_V / V
+    const selVisitaDebil = VIVO.seleccionarJugadaPrevia({
+        info: {
+            partidoId: 'EST_VIS_NO', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            local: { nombre: 'Local Solido' }, visitante: { nombre: 'Visita Irreal' },
+            cuotas: { H: 3.30, D: 3.30, A: 2.05 }
+        },
+        estado: {
+            lambdaBaseL: 1.00, lambdaBaseV: 1.65,
+            probs: { L: 0.24, E: 0.25, V: 0.51, '1X': 0.49, X2: 0.76, dnbL: 0.32, dnbV: 0.68, over15: 0.72, over25: 0.48, under25: 0.52, btts: 0.46 }
+        },
+        formaL: { pj: 10, gfMedio: 1.5, gcMedio: 0.8, splitCasa: { pj: 6, gf: 1.7, gc: 0.7, ppg: 2.17 } },
+        formaV: { pj: 10, gfMedio: 1.3, gcMedio: 1.2, splitFuera: { pj: 6, gf: 0.75, gc: 1.5, ppg: 0.83 } }
+    });
+    assert.notEqual(selVisitaDebil.jugada?.clave, 'V');
+    assert.notEqual(selVisitaDebil.jugada?.clave, 'DNB_V');
+
+    // 3) En vivo (/radar): bloquea BTTS_SI si el equipo con 0 goles apenas anota fuera (30 pct) y lleva < 3 tiros al arco
+    const estVivoBttsNo = VIVO.calcularEstadoEnVivo({
+        minuto: 52, golesLocal: 1, golesVisita: 0,
+        statsL: { shotsOnTarget: 4, totalShots: 10, wonCorners: 5, possessionPct: 58 },
+        statsV: { shotsOnTarget: 2, totalShots: 4, wonCorners: 2, possessionPct: 42 },
+        telemetriaDisponible: true, lambdaBaseL: 1.6, lambdaBaseV: 1.2, rho: -0.04
+    });
+    estVivoBttsNo.probs.btts = 0.62;
+    estVivoBttsNo.probs.alMenosUnGolMas = 0.60;
+    const selVivoBttsBloq = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'VIVO_COH_BTTS', ligaId: 'ita.1', ligaNombre: 'Serie A', minuto: 52, estado: "52'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true, calidadDatos: 'ALTA',
+            local: { nombre: 'Local A', goles: 1, rojas: 0 }, visitante: { nombre: 'Visita Seca', goles: 0, rojas: 0 }
+        },
+        estado: estVivoBttsNo,
+        formaL: { pj: 10, gfMedio: 1.6, gcMedio: 0.9, splitCasa: { pj: 6, tasaAnote: 0.83, tasaArcoCero: 0.50 } },
+        formaV: { pj: 10, gfMedio: 0.8, gcMedio: 1.3, splitFuera: { pj: 6, tasaAnote: 0.33, gf: 0.50 } }
+    });
+    assert.notEqual(selVivoBttsBloq.jugada?.clave, 'BTTS_SI', 'No debe recomendar BTTS_SI si la visita anota solo 33 pct fuera y suma <3 al arco');
+});

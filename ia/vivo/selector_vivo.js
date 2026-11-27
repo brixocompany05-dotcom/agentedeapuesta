@@ -769,9 +769,25 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             continue;
         }
         const probBruta = Number(cand.score) || 0;
-        if (detLive?.esLive && Number.isFinite(detLive.probMkt) && probBruta >= 0.72 && detLive.probMkt < 0.50 && (probBruta - detLive.probMkt) >= 0.22) {
-            bloqueos.push(`Consenso mercado live: el precio real en vivo (${detLive.cuota}) contradice fuertemente a ${cand.clave}; jugada vetada por seguridad.`);
-            continue;
+        if (formaL && formaV && String(cand.clave || '') === 'BTTS_SI' && (gL === 0 || gV === 0)) {
+            const ladoCero = gV === 0 ? formaV : formaL;
+            const splitCero = gV === 0 ? ladoCero.splitFuera : ladoCero.splitCasa;
+            const pjCero = splitCero?.pj >= 4 ? splitCero.pj : (ladoCero?.pj || 0);
+            const anoteCero = splitCero?.pj >= 4 && Number.isFinite(splitCero.tasaAnote) ? splitCero.tasaAnote : ladoCero?.tasaAnote;
+            const sotCero = gV === 0 ? (estado.sotV || 0) : (estado.sotL || 0);
+            if (pjCero >= 5 && Number.isFinite(anoteCero) && anoteCero < 0.40 && sotCero < 3) {
+                bloqueos.push(`Coherencia BTTS: equipo sin goles anota poco en esa condición (${Math.round(anoteCero * 100)} pct) y suma ${sotCero} al arco.`);
+                continue;
+            }
+        }
+        if (detLive?.esLive && Number.isFinite(detLive.probMkt)) {
+            const diffMkt = probBruta - detLive.probMkt;
+            const sinVentajaExtrema = estado.rojasL === estado.rojasV && Math.max(estado.sotL || 0, estado.sotV || 0) < 5;
+            if ((probBruta >= 0.72 && detLive.probMkt < 0.50 && diffMkt >= 0.22) ||
+                (sinVentajaExtrema && detLive.probMkt < 0.46 && diffMkt >= 0.22)) {
+                bloqueos.push(`Consenso mercado live: el precio real en vivo (${detLive.cuota}) contradice fuertemente a ${cand.clave}; jugada vetada por seguridad.`);
+                continue;
+            }
         }
         if (ag?.deltaUmbral > 0 && probBruta < 0.70 + ag.deltaUmbral) {
             continue;
@@ -984,8 +1000,9 @@ function construirMotivosTacticos({ info, estado, formaL, formaV, delta, casosSi
             : `${nom} s/d`;
         motivos.push(`Últimos juegos: ${fmtU(uL, local)} · ${fmtU(uV, visita)}.`);
     } else if (formaL?.pj || formaV?.pj) {
-        const fL = formaL?.pj ? `${local} (${formaL.pj} PJ: ${formaL.gfMedio} GF / ${formaL.gcMedio} GC)` : `${local} sin historial reciente`;
-        const fV = formaV?.pj ? `${visita} (${formaV.pj} PJ: ${formaV.gfMedio} GF / ${formaV.gcMedio} GC)` : `${visita} sin historial reciente`;
+        const pct = (v) => Number.isFinite(v) ? `, ${Math.round(v * 100)} pct O2.5` : '';
+        const fL = formaL?.pj ? `${local} (${formaL.pj} PJ: ${formaL.gfMedio} GF / ${formaL.gcMedio} GC${pct(formaL.tasaOver25)})` : `${local} sin historial reciente`;
+        const fV = formaV?.pj ? `${visita} (${formaV.pj} PJ: ${formaV.gfMedio} GF / ${formaV.gcMedio} GC${pct(formaV.tasaOver25)})` : `${visita} sin historial reciente`;
         motivos.push(`Forma real: ${fL} · ${fV}.`);
     }
 

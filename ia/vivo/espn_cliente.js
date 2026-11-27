@@ -511,7 +511,7 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
 
     let sumaW = 0, sumaGf = 0, sumaGc = 0;
     let victorias = 0, empates = 0, derrotas = 0;
-    let cntBtts = 0, cntOver15 = 0, cntOver25 = 0, cntAnote = 0, cntArcoCero = 0;
+    let cntBtts = 0, cntOver15 = 0, cntOver25 = 0, cntOver35 = 0, cntAnote = 0, cntArcoCero = 0;
     const halflifeMs = 60 * 86400000;
 
     for (const ev of finalizados) {
@@ -531,6 +531,7 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
         if (gf > 0 && gc > 0) cntBtts++;
         if ((gf + gc) >= 2) cntOver15++;
         if ((gf + gc) >= 3) cntOver25++;
+        if ((gf + gc) >= 4) cntOver35++;
         if (gf > 0) cntAnote++;
         if (gc === 0) cntArcoCero++;
     }
@@ -563,15 +564,33 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
     const calcSplit = (arr) => {
         const rec = arr.slice(-8);
         if (!rec.length) return { pj: 0, gf: null, gc: null };
-        let sGf = 0, sGc = 0;
+        let sGf = 0, sGc = 0, pts = 0, g = 0, e = 0, o15 = 0, o25 = 0, o35 = 0, btts = 0, an = 0, ac = 0;
         for (const m of rec) {
             sGf += m.gf > 4 ? 4 + (m.gf - 4) * 0.35 : m.gf;
             sGc += m.gc > 4 ? 4 + (m.gc - 4) * 0.35 : m.gc;
+            if (m.gf > m.gc) { pts += 3; g++; }
+            else if (m.gf === m.gc) { pts += 1; e++; }
+            if ((m.gf + m.gc) >= 2) o15++;
+            if ((m.gf + m.gc) >= 3) o25++;
+            if ((m.gf + m.gc) >= 4) o35++;
+            if (m.gf > 0 && m.gc > 0) btts++;
+            if (m.gf > 0) an++;
+            if (m.gc === 0) ac++;
         }
+        const nR = rec.length;
         return {
-            pj: rec.length,
-            gf: +(sGf / rec.length).toFixed(2),
-            gc: +(sGc / rec.length).toFixed(2)
+            pj: nR,
+            gf: +(sGf / nR).toFixed(2),
+            gc: +(sGc / nR).toFixed(2),
+            ppg: +(pts / nR).toFixed(2),
+            tasaGanados: +(g / nR).toFixed(2),
+            tasaEmpates: +(e / nR).toFixed(2),
+            tasaOver15: +(o15 / nR).toFixed(2),
+            tasaOver25: +(o25 / nR).toFixed(2),
+            tasaOver35: +(o35 / nR).toFixed(2),
+            tasaBtts: +(btts / nR).toFixed(2),
+            tasaAnote: +(an / nR).toFixed(2),
+            tasaArcoCero: +(ac / nR).toFixed(2)
         };
     };
     const splitCasa = calcSplit(juegosCasa);
@@ -601,14 +620,19 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
         pjCasa: splitCasa.pj,
         gfCasa: splitCasa.gf,
         gcCasa: splitCasa.gc,
+        splitCasa,
         pjFuera: splitFuera.pj,
         gfFuera: splitFuera.gf,
         gcFuera: splitFuera.gc,
+        splitFuera,
         tasaBtts: +(cntBtts / nFin).toFixed(2),
         tasaOver15: +(cntOver15 / nFin).toFixed(2),
         tasaOver25: +(cntOver25 / nFin).toFixed(2),
+        tasaOver35: +(cntOver35 / nFin).toFixed(2),
+        tasaUnder25: +((nFin - cntOver25) / nFin).toFixed(2),
         tasaAnote: +(cntAnote / nFin).toFixed(2),
         tasaArcoCero: +(cntArcoCero / nFin).toFixed(2),
+        ppgReciente: +((victorias * 3 + empates) / nFin).toFixed(2),
         pjTemporada: todosFinalizados.length,
         ppgTemporada: +(ptsTemp / nTemp).toFixed(2),
         dgMedioTemporada: +((gfTemp - gcTemp) / nTemp).toFixed(2),
