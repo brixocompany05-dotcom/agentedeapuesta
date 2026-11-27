@@ -1387,22 +1387,12 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     const idVisita = awayComp?.id ? String(awayComp.id) : (awayComp?.team?.id ? String(awayComp.team.id) : null);
     const nombreLocal = homeComp?.team?.displayName || 'Local';
     const nombreVisita = awayComp?.team?.displayName || 'Visitante';
-    const ligaSlug = data.header?.league?.slug || 'soccer';
-
-    if ((!cuotas || !cuotas.H) && typeof ODDS.obtenerCuotasTheOddsAPI === 'function') {
-        try {
-            // Modo ahorro: en consultas automáticas/vivo solo lee caché gratis; solo gasta créditos en previa bajo demanda
-            const soloCache = !opts?.usarTheOdds;
-            const cAlt = await ODDS.obtenerCuotasTheOddsAPI(ligaSlug, nombreLocal, nombreVisita, { soloCache });
-            if (cAlt) cuotas = cuotas ? { ...cAlt, ...cuotas, H: cuotas.H || cAlt.H, D: cuotas.D || cAlt.D, A: cuotas.A || cAlt.A, Over: cuotas.Over || cAlt.Over, Under: cuotas.Under || cAlt.Under, lineaTotales: cuotas.lineaTotales || cAlt.lineaTotales } : cAlt;
-        } catch (e) {}
-    }
 
     // Refuerzo 5DollarFootballAPI: aporta cuotas multi-mercado (BTTS, Over/Under 1.5/2.25/2.5/3.5) y cuotas live reales
     const usar5D = opts?.usarFiveDollar !== false;
     const faltaPrecioLive = esEnVivo && !cuotas?.esPrecioEnVivoVerificado;
     const faltaLiveMultiLinea = esEnVivo && !cuotas?.live?.totalesPorLinea;
-    const faltaMultiPre = !esEnVivo && (opts?.usarFiveDollar || opts?.usarTheOdds) && (!cuotas?.bttsSi || !cuotas?.totalesPorLinea || !cuotas?.H);
+    const faltaMultiPre = !esEnVivo && opts?.usarFiveDollar && (!cuotas?.bttsSi || !cuotas?.totalesPorLinea || !cuotas?.H);
     if (usar5D && (faltaPrecioLive || faltaLiveMultiLinea || faltaMultiPre)) {
         try {
             const c5 = await FIVE_DOLLAR.obtenerCuotasMatch(nombreLocal, nombreVisita, {

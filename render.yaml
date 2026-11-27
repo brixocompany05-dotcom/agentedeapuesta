@@ -21,8 +21,6 @@ services:
         sync: false
       - key: TURSO_AUTH_TOKEN
         sync: false
-      - key: THE_ODDS_API_KEY
-        sync: false
       - key: FIVE_DOLLAR_API_KEY
         sync: false
       - key: COLECTA_TOKEN

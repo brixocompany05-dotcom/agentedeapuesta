@@ -890,7 +890,6 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         obtenerFormaEquipoESPN(partidoBase.visitante?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
         (!partidoBase.esPreviaDirecta && partidoBase.id)
             ? obtenerResumenEnVivoESPN(partidoBase.id, {
-                usarTheOdds: opts.usarTheOdds ?? !opts.silencioso,
                 usarFiveDollar: opts.usarFiveDollar ?? !opts.silencioso,
                 usarFotMob: opts.usarFotMob ?? !opts.silencioso,
                 omitirExtrasLentos: Boolean(opts.silencioso),
@@ -1472,7 +1471,6 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
                 try {
                     const r = await analizarPartidoPrevia(p, {
                         silencioso: true,
-                        usarTheOdds: false,
                         usarFiveDollar: false,
                         omitirPlantillaEnPool: true,
                         modoTicket: true
@@ -1546,7 +1544,7 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
         }
     }
 
-    // Verificación final paralela sobre finalistas: xG histórico ESPN + tablas + FotMob (árbitro/bajas/insights) + Open-Meteo clima + 5Dollar + TheOddsAPI fallback
+    // Verificación final paralela sobre finalistas: xG histórico ESPN + tablas + FotMob (árbitro/bajas/insights) + Open-Meteo clima + 5Dollar
     const oportunidades = [];
     const esSlugFin = s => /^[a-z]{2,6}\.[a-z0-9._-]+$/i.test(String(s || ''));
     for (let i = 0; i < finalistasBase.length; i += 6) {
@@ -1583,18 +1581,10 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
                     ]);
                     if (climaRes) cand.info.clima = climaRes;
                     if (c5Res) cand.info.cuotas = combinarCuotasConFiveDollar(cand.info.cuotas, c5Res);
-                    // Fallback The Odds API (caché 4h/liga, tope 14 créditos/día) si sigue faltando 1X2, Over 2.5 o la cuota del mercado elegido
-                    let oddsRes = null;
-                    const faltaCuotaFin = !(cand.info?.cuotas?.H > 1.01 && cand.info?.cuotas?.Over25 > 1.01) ||
-                        Boolean(cand.seleccion?.jugada && !cand.seleccion.jugada.cuotaMercado);
-                    if (faltaCuotaFin && ODDS?.obtenerCuotasTheOddsAPI) {
-                        oddsRes = await ODDS.obtenerCuotasTheOddsAPI(ligaF, cand.info?.local?.nombre, cand.info?.visitante?.nombre).catch(() => null);
-                        if (oddsRes) cand.info.cuotas = combinarCuotasConFiveDollar(cand.info.cuotas, oddsRes);
-                    }
                     if (pLFin) cand.plantillaL = pLFin;
                     if (pVFin) cand.plantillaV = pVFin;
                     const impFM = aplicarContextoFotMobYTabla(cand.info, fmFin, tablaFin, cand.plantillaL, cand.plantillaV);
-                    const requiereRecalc = Boolean((pLFin || pVFin) && !cand.info.xgHistorico) || Boolean(impFM) || Boolean(tablaFin) || Boolean(oddsRes);
+                    const requiereRecalc = Boolean((pLFin || pVFin) && !cand.info.xgHistorico) || Boolean(impFM) || Boolean(tablaFin);
                     if (requiereRecalc) {
                         if (pLFin || pVFin) {
                             cand.info.xgHistorico = { xGFL: cand.plantillaL?.xGF ?? null, xGAL: cand.plantillaL?.xGA ?? null, xGFV: cand.plantillaV?.xGF ?? null, xGAV: cand.plantillaV?.xGA ?? null };
@@ -1620,7 +1610,7 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
                         cand.estado.lambdaBaseL = cand.base.lambdaBaseL;
                         cand.estado.lambdaBaseV = cand.base.lambdaBaseV;
                     }
-                    if (climaRes || c5Res || pLFin || pVFin || fmFin || tablaFin || oddsRes) {
+                    if (climaRes || c5Res || pLFin || pVFin || fmFin || tablaFin) {
                         cand.seleccion = seleccionarJugadaPrevia({
                             info: cand.info, estado: cand.estado, formaL: cand.formaL, formaV: cand.formaV, modoTicket: true
                         });

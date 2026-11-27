@@ -10,7 +10,6 @@
 | **ESPN** | Scoreboard, estadísticas, alineaciones, tablas, búsqueda de equipos | Gratis, sin key, no oficial | No |
 | **FotMob** | Árbitro, tarjetas, bajas/suspendidos, xG y toques en área en vivo | Gratis, sin key, no oficial | No |
 | **5DollarFootballAPI** | Cuotas multi-mercado pre y live, `dangerousAttacks`, stats | Plan Pro ~US$5/mes, 10 req/min (el cliente usa 9) | `FIVE_DOLLAR_API_KEY` |
-| **TheOddsAPI** | Cuotas Pinnacle/Betfair/Bet365 como respaldo | Free: 500 req/mes; el cliente limita a 14/día y cachea 4 h | `THE_ODDS_API_KEY` |
 | **Open-Meteo** | Clima del estadio: lluvia, viento, código meteorológico | Gratis, sin key | No |
 
 ## IA e infraestructura
@@ -43,6 +42,8 @@
 | **FBref** | Responde 403. Es gratis, pero no es accesible. | Descartada |
 
 No se compran APIs de pago para este proyecto.
+
+**TheOddsAPI** se eliminó el 2026-11-27 por redundante: solo era un fallback de cuotas y no aportaba al pronóstico.
 
 ## Política de APIs de pago
 

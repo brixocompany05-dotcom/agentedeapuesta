@@ -12,6 +12,7 @@ const path = require('node:path');
 process.env.MIMO_LEDGER_PATH = path.join(os.tmpdir(), `agente-test-ledger-${process.pid}.json`);
 
 const VIVO = require('./ia/vivo_global');
+const ODDS = require('./ia/odds_feed');
 const CON = require('./ia/conocimiento_vivo');
 const MC = require('./ia/memoria_casos');
 const AF = require('./analitica_futbol');
@@ -373,7 +374,6 @@ test('ancla fuerza base a cuotas reales, frena falsas señales 0-0 tempranas y v
 });
 
 test('odds_feed separa DraftKings pre-partido de DraftKings - Live Odds y calcula probImplicitaMercado', () => {
-    const ODDS = require('./ia/odds_feed');
     const summarySim = {
         odds: [
             {
@@ -1776,10 +1776,9 @@ test('35. Cero "ESPERAR SEÑAL CLARA": siempre entrega mejor lectura con Riesgo 
     assert.notEqual(sel25.jugada?.clave, 'OVER_2.5', 'No debe exigir 3er gol temprano en 2-0 cómodo sin respuesta rival');
 });
 
-test('36. Auditoría y auto-calibración pre-partido (/hoy), rotación en alineaciones y conector The Odds API', async () => {
+test('36. Auditor?a y auto-calibraci?n pre-partido (/hoy), rotaci?n en alineaciones', async () => {
     const { DatabaseSync } = require('node:sqlite');
     const PREV = require('./ia/previa_aprendizaje');
-    const ODDS = require('./ia/odds_feed');
 
     const dbMem = new DatabaseSync(':memory:');
     PREV.asegurarTablaPrevia(dbMem);
@@ -1809,11 +1808,6 @@ test('36. Auditoría y auto-calibración pre-partido (/hoy), rotación en alinea
     assert.equal(res.cerrados, 8);
     assert.equal(res.jugadaG, 6);
     assert.equal(res.jugadaP, 2);
-
-    // Conector The Odds API cubre ligas sudamericanas/europeas y se desactiva en node --test
-    assert.equal(ODDS.MAPA_LIGA_THE_ODDS['bra.1'], 'soccer_brazil_campeonato');
-    assert.equal(ODDS.MAPA_LIGA_THE_ODDS['conmebol.libertadores'], 'soccer_conmebol_copa_libertadores');
-    assert.equal(await ODDS.obtenerCuotasTheOddsAPI('bra.1', 'Flamengo', 'Palmeiras'), null);
 
     // Rotación fuerte confirmada aparece limpia en formatearAnalisisPrevia
     const htmlRot = VIVO.formatearAnalisisPrevia({
@@ -3937,25 +3931,8 @@ test('62. Explotacion total ESPN HTTP ($0): xG tiro-a-tiro, tiros en area, veto 
     assert.equal(selLejano.operar && /^OVER_/.test(selLejano.jugada?.clave || ''), false, '6 tiros lejanos con 0 dentro del área debe vetar OVER a $0');
 });
 
-test('63. Últimas 3 mejoras $0: consenso sharp Pinnacle/Betfair, baja de estrella/arquero en XI confirmado y xG 10-min en Hawkes/2T muerto', () => {
-    const ODDS = require('./ia/odds_feed');
+test('63. ?ltimas 2 mejoras $0: baja de estrella/arquero en XI confirmado y xG 10-min en Hawkes/2T muerto', () => {
     const PX = VIVO.plantillaXG;
-
-    // 1. Consenso sharp (Pinnacle x3 + Betfair x2.5 dominan sobre casa blanda atípica) y ligas ampliadas
-    assert.equal(ODDS.MAPA_LIGA_THE_ODDS['uefa.europa.conf'], 'soccer_uefa_europa_conference_league');
-    assert.equal(ODDS.MAPA_LIGA_THE_ODDS['tur.1'], 'soccer_turkey_super_league');
-    const consSharp = ODDS.agregarConsensoSharpBookmakers({
-        home_team: 'Arsenal',
-        away_team: 'Chelsea',
-        bookmakers: [
-            { key: 'softbook1', markets: [{ key: 'h2h', outcomes: [{ name: 'Arsenal', price: 2.30 }, { name: 'Draw', price: 3.20 }, { name: 'Chelsea', price: 3.10 }] }] },
-            { key: 'pinnacle', markets: [{ key: 'h2h', outcomes: [{ name: 'Arsenal', price: 1.72 }, { name: 'Draw', price: 3.80 }, { name: 'Chelsea', price: 4.90 }] }, { key: 'totals', outcomes: [{ name: 'Over', price: 1.85, point: 2.5 }, { name: 'Under', price: 2.02, point: 2.5 }] }] },
-            { key: 'betfair_ex_eu', markets: [{ key: 'h2h', outcomes: [{ name: 'Arsenal', price: 1.74 }, { name: 'Draw', price: 3.75 }, { name: 'Chelsea', price: 4.80 }] }] }
-        ]
-    });
-    assert.equal(consSharp.tieneSharp, true);
-    assert.match(consSharp.proveedor, /Pinnacle\/Sharp/);
-    assert.ok(consSharp.H < 1.82, `Pinnacle (1.72) + Betfair (1.74) deben anclar H cerca de 1.78, dio ${consSharp.H}`);
 
     // 2. Detección de estrella/arquero fuera del XI confirmado de ESPN ($0)
     const plantillaMock = {
@@ -4303,7 +4280,7 @@ test('67. Integración 5DollarFootballAPI: normalización de cuotas multi-mercad
     // Combinación con ESPN cuando ESPN no trajo live odds
     const espnBase = { H: 1.42, D: 4.25, A: 8.0, Over: 1.82, Under: 1.98, lineaTotales: 2.5, esPrecioEnVivoVerificado: false };
     const merged = VIVO.combinarCuotasConFiveDollar(espnBase, c5);
-    assert.equal(merged.H, 1.42, 'Mantiene cuota pre-partido sharp de ESPN/TheOdds si existe');
+    assert.equal(merged.H, 1.42, 'Mantiene cuota pre-partido de ESPN si existe');
     assert.equal(merged.bttsSi, 1.95, 'Completa BTTS desde 5DollarFootballAPI');
     assert.equal(merged.esPrecioEnVivoVerificado, true);
     assert.equal(merged.live.H, 1.85);
@@ -4910,12 +4887,4 @@ test('94. Combinados no repiten familia de mercado correlacionada', () => {
     assert.equal(ARM.familiaMercado('OVER_1.5'), 'TOTALES');
     assert.equal(ARM.familiaMercado('DNB_L'), 'RESULTADO');
 });
-
-
-
-
-
-
-
-
 

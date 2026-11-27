@@ -13,7 +13,7 @@ Ganarle al mercado de fútbol con un modelo pre-partido. No alcanza con "predeci
 - Backtest walk-forward y gate automático que bloquea apuestas.
 - Producción en Render/Telegram, con el gate cerrado.
 - Menú numerado `/partidos` y `/vivo`: el usuario elige el partido por número y la IA analiza solo ese partido.
-- Fuentes: ESPN y FotMob (gratis, no oficiales), 5Dollar (Pro ~US$5/mes), TheOddsAPI (free con tope), Open-Meteo (gratis) y SportsAPIPro Free (key local, aún no integrada). Inventario completo en [APIS.md](APIS.md).
+- Fuentes: ESPN y FotMob (gratis, no oficiales), 5Dollar (Pro ~US$5/mes), Open-Meteo (gratis) y SportsAPIPro Free (key local, aún no integrada). Inventario completo en [APIS.md](APIS.md).
 
 ## 3. Qué medimos y qué pasó
 

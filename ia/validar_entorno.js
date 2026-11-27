@@ -71,7 +71,6 @@ function estado() {
     } else {
         presentes.push('TURSO');
     }
-    if (!tieneEnv('THE_ODDS_API_KEY')) warnings.push('THE_ODDS_API_KEY ausente (fallback de cuotas limitado)');
     if (!tieneEnv('FIVE_DOLLAR_API_KEY')) warnings.push('FIVE_DOLLAR_API_KEY ausente (cuotas live limitadas)');
 
     return {
