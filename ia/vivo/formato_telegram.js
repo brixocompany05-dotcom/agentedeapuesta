@@ -158,22 +158,47 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, resp
 
     if (tieneCuotasUsuario) {
         const segmentos = t.replace(/^\/?ticket[:\s-]*/i, '').split(/[,;\n]+/).map(s => s.trim()).filter(Boolean);
-        const patasEvaluadas = [];
-        for (const seg of segmentos.slice(0, 5)) {
+        const segmentosLim = segmentos.slice(0, 5);
+        const entradas = await Promise.all(segmentosLim.map(async (seg) => {
             const mCuota = seg.match(/(?:cuota|a)?\s*(\d+\.\d{1,2})\s*$/i) || seg.match(/(\d+\.\d{1,2})/);
-            if (!mCuota) continue;
+            if (!mCuota) return null;
             const cuota = Number(mCuota[1]);
-            const busq = await buscarPartidoEnVivoGlobal(seg).catch(() => ({ encontrado: false }));
+            const equipoBusq = seg
+                .replace(/(?:cuota|a)\s*\d+(?:\.\d{1,2})?/gi, ' ')
+                .replace(/\b(over|under|mas\s+de|menos\s+de|btts|ambos(?:\s+equipos)?\s+(?:anotan|marcan)|dnb|sin\s+empate|doble\s+oportunidad|empate|gana|1x|x2|ha|handicap|h[aá]ndicap|si|no)\b.*$/gi, ' ')
+                .replace(/\d+(?:\.\d+)?/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim() || seg;
+            const busq = await buscarPartidoEnVivoGlobal(equipoBusq).catch(() => ({ encontrado: false }));
             if (!busq.encontrado || (!busq.esEnVivo && !(busq.esProgramado && busq.partido))) {
-                patasEvaluadas.push({ texto: seg, ok: false, motivo: 'no encontrado en ESPN hoy (ni en vivo ni programado)' });
-                continue;
+                return { error: { texto: seg, ok: false, motivo: 'no encontrado en ESPN hoy (ni en vivo ni programado)' } };
             }
             const esVivoPata = Boolean(busq.esEnVivo);
             const analisis = esVivoPata
                 ? await analizarPartidoEnVivo(busq.partido, { guardarSnapshot: false }).catch(() => null)
                 : await analizarPartidoPrevia(busq.partido, { modoTicket: true }).catch(() => null);
-            if (!analisis) continue;
-            await IA_TR.evaluarPartidoIndividualIA(analisis, { esEnVivo: esVivoPata, responderOverride }).catch(() => null);
+            return analisis ? { seg, cuota, esVivoPata, analisis } : null;
+        }));
+
+        const validosManual = entradas.filter(e => e && e.analisis);
+        if (validosManual.length) {
+            const resBatch = await IA_TR.consultarVeredictoBatchIA(
+                validosManual.map(e => e.analisis),
+                { esEnVivo: validosManual.some(e => e.esVivoPata), responderOverride, timeoutMs: 9000 }
+            ).catch(() => null);
+            if (resBatch?.usado) {
+                for (const e of validosManual) {
+                    const dec = resBatch.decisiones.get(String(e.analisis.info?.partidoId || ''));
+                    if (dec) IA_TR.aplicarDecisionIA(e.analisis, dec, e.esVivoPata);
+                }
+            }
+        }
+
+        const patasEvaluadas = [];
+        for (const item of entradas) {
+            if (!item) continue;
+            if (item.error) { patasEvaluadas.push(item.error); continue; }
+            const { seg, cuota, esVivoPata, analisis } = item;
             const inf = inferirProbMercadoUsuario(seg, analisis.estado);
             const claveFallback = analisis.seleccion?.jugada?.clave;
             const prob = inf ? inf.prob : (analisis.seleccion?.jugada?.prob ?? (claveFallback ? (analisis.estado.probs[claveFallback] || analisis.estado.probs.alMenosUnGolMas) : null));

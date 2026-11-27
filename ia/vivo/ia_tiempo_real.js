@@ -190,7 +190,7 @@ function iaDisponible(opts = {}) {
  * Consulta a Xiaomi MiMo en tiempo real sobre 1 o varios partidos (previa o en vivo)
  * y devuelve decisiones estructuradas sin jamás inventar candidatos externos.
  */
-async function consultarVeredictoBatchIA(analisisLista, { esEnVivo = false, responderOverride = null, timeoutMs = 14000 } = {}) {
+async function consultarVeredictoBatchIA(analisisLista, { esEnVivo = false, responderOverride = null, timeoutMs = 20000 } = {}) {
     if (!Array.isArray(analisisLista) || !analisisLista.length) return { usado: false, decisiones: new Map() };
     if (!iaDisponible({ responderOverride })) return { usado: false, decisiones: new Map() };
 
@@ -216,7 +216,9 @@ async function consultarVeredictoBatchIA(analisisLista, { esEnVivo = false, resp
         const resp = await llamarFn(prompt, {
             forzarTema: true,
             soloContextoDado: true,
-            temperatura: 0.25,
+            sinThinking: true,
+            maxTokens: 1200,
+            temperatura: 0.2,
             timeoutMs,
             systemPrompt
         });

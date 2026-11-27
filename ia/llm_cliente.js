@@ -128,6 +128,9 @@ function construirPayload(textoUsuario, contextoExtra = '', cfg = cargarConfig()
         max_completion_tokens: Number(opciones.maxTokens) > 0 ? Number(opciones.maxTokens) : cfg.maxTokens
     };
 
+    if (opciones.sinThinking || cfg.sinThinking) {
+        body.thinking = { type: 'disabled' };
+    }
     const temp = Number.isFinite(Number(opciones.temperatura))
         ? Number(opciones.temperatura)
         : (Number.isFinite(Number(cfg.temperatura)) ? Number(cfg.temperatura) : null);
@@ -206,8 +209,8 @@ async function responder(textoUsuario, opciones = {}) {
             body: JSON.stringify(body),
             signal: ctrl.signal
         });
-        clearTimeout(timer);
         const raw = await res.text();
+        clearTimeout(timer);
         const comun = { proveedor: 'mimo', modelo: body.model, ms: Date.now() - inicio };
         if (!res.ok) {
             registrarConsumo({ ...comun, evento: 'ERROR_HTTP', status: res.status, ok: false });

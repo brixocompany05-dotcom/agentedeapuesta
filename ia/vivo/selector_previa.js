@@ -814,6 +814,7 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
 async function analizarPartidoPrevia(partidoBase, opts = {}) {
     const ligaBase = partidoBase.ligaId || '';
     const esSlugCortoLiga = s => /^[a-z]{2,6}\.[a-z0-9._-]+$/i.test(String(s || ''));
+    const cargarPlantilla = !opts.omitirPlantillaEnPool;
     let [formaL, formaV, resumen, plantillaL, plantillaV] = await Promise.all([
         obtenerFormaEquipoESPN(partidoBase.local?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
         obtenerFormaEquipoESPN(partidoBase.visitante?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
@@ -824,16 +825,16 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
                 soloFiveDollarCache: Boolean(opts.soloFiveDollarCache)
             }).catch(() => null)
             : Promise.resolve(null),
-        (esSlugCortoLiga(ligaBase) && partidoBase.local?.id)
+        (cargarPlantilla && esSlugCortoLiga(ligaBase) && partidoBase.local?.id)
             ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaBase, partidoBase.local.id).catch(() => null)
             : Promise.resolve(null),
-        (esSlugCortoLiga(ligaBase) && partidoBase.visitante?.id)
+        (cargarPlantilla && esSlugCortoLiga(ligaBase) && partidoBase.visitante?.id)
             ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaBase, partidoBase.visitante.id).catch(() => null)
             : Promise.resolve(null)
     ]);
 
     const ligaResuelta = resumen?.ligaId || ligaBase;
-    if (esSlugCortoLiga(ligaResuelta) && ligaResuelta !== ligaBase) {
+    if (cargarPlantilla && esSlugCortoLiga(ligaResuelta) && ligaResuelta !== ligaBase) {
         const [pL2, pV2] = await Promise.all([
             (!plantillaL && (resumen?.local?.id || partidoBase.local?.id))
                 ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaResuelta, resumen?.local?.id || partidoBase.local?.id).catch(() => null)
@@ -1329,18 +1330,24 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
         await FIVE_DOLLAR.obtenerFixturesHoy({ soloEnVivo: false }).catch(() => []);
     }
 
-    const poolSize = Math.min(programados.length, Math.max(maxAnalizar * 6, 48));
+    const poolSize = Math.min(programados.length, Math.max(maxAnalizar * 4, 48));
     const objetivos = programados.slice(0, poolSize);
     const analizadosPool = [];
     const fallosPreviaLista = [];
-    const batchSize = 8;
+    const batchSize = 12;
     for (let i = 0; i < objetivos.length; i += batchSize) {
         const lote = objetivos.slice(i, i + batchSize);
         const resLote = await Promise.all(lote.map(async (p) => {
             let errUlt = null;
             for (let t = 0; t < 2; t++) {
                 try {
-                    const r = await analizarPartidoPrevia(p, { silencioso: true, usarTheOdds: t === 0, usarFiveDollar: false, modoTicket: true });
+                    const r = await analizarPartidoPrevia(p, {
+                        silencioso: true,
+                        usarTheOdds: false,
+                        usarFiveDollar: false,
+                        omitirPlantillaEnPool: true,
+                        modoTicket: true
+                    });
                     if (r) return r;
                     errUlt = new Error('respuesta vacía');
                 } catch (e) {
@@ -1410,40 +1417,70 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
         }
     }
 
-    // Verificación final gratuita SOLO sobre los finalistas: Open-Meteo clima + 5DollarFootballAPI cuotas multi-mercado
+    // Verificación final paralela sobre finalistas: xG histórico ESPN + Open-Meteo clima + 5Dollar cuotas multi-mercado
     const oportunidades = [];
-    for (const cand of finalistasBase) {
-        if (!process.env.NODE_TEST_CONTEXT) {
-            try {
-                const tieneCobertura5D = Boolean(await FIVE_DOLLAR.buscarFixtureMatch(cand.info?.local?.nombre, cand.info?.visitante?.nombre, { soloCache: true }).catch(() => null));
-                const [climaRes, c5Res] = await Promise.all([
-                    cand.info?.sede?.ciudad
-                        ? CLIMA.obtenerClimaEstadio({
-                            ciudad: cand.info.sede.ciudad,
-                            pais: cand.info.sede.pais || '',
-                            fecha: cand.info.fecha
-                        }).catch(() => null)
-                        : Promise.resolve(null),
-                    tieneCobertura5D
-                        ? FIVE_DOLLAR.obtenerCuotasMatch(cand.info?.local?.nombre, cand.info?.visitante?.nombre, { esEnVivo: false }).catch(() => null)
-                        : Promise.resolve(null)
-                ]);
-                if (climaRes) cand.info.clima = climaRes;
-                if (c5Res) cand.info.cuotas = combinarCuotasConFiveDollar(cand.info.cuotas, c5Res);
-                if (climaRes || c5Res) {
-                    cand.seleccion = seleccionarJugadaPrevia({
-                        info: cand.info,
-                        estado: cand.estado,
-                        formaL: cand.formaL,
-                        formaV: cand.formaV,
-                        modoTicket: true
-                    });
-                }
-            } catch (_) {}
-        }
-        if (cand.seleccion?.operar && cand.seleccion?.jugada) {
-            oportunidades.push(cand);
-        }
+    const esSlugFin = s => /^[a-z]{2,6}\.[a-z0-9._-]+$/i.test(String(s || ''));
+    for (let i = 0; i < finalistasBase.length; i += 6) {
+        const loteFin = finalistasBase.slice(i, i + 6);
+        await Promise.all(loteFin.map(async (cand) => {
+            if (!process.env.NODE_TEST_CONTEXT) {
+                try {
+                    const ligaF = cand.info?.ligaId || '';
+                    const idLF = cand.info?.local?.id, idVF = cand.info?.visitante?.id;
+                    const tieneCobertura5D = Boolean(await FIVE_DOLLAR.buscarFixtureMatch(cand.info?.local?.nombre, cand.info?.visitante?.nombre, { soloCache: true }).catch(() => null));
+                    const [climaRes, c5Res, pLFin, pVFin] = await Promise.all([
+                        cand.info?.sede?.ciudad
+                            ? CLIMA.obtenerClimaEstadio({
+                                ciudad: cand.info.sede.ciudad,
+                                pais: cand.info.sede.pais || '',
+                                fecha: cand.info.fecha
+                            }).catch(() => null)
+                            : Promise.resolve(null),
+                        tieneCobertura5D
+                            ? FIVE_DOLLAR.obtenerCuotasMatch(cand.info?.local?.nombre, cand.info?.visitante?.nombre, { esEnVivo: false }).catch(() => null)
+                            : Promise.resolve(null),
+                        (!cand.plantillaL && esSlugFin(ligaF) && idLF)
+                            ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaF, idLF).catch(() => null)
+                            : Promise.resolve(cand.plantillaL || null),
+                        (!cand.plantillaV && esSlugFin(ligaF) && idVF)
+                            ? PLANTILLA_XG.obtenerPlantillaXGESPN(ligaF, idVF).catch(() => null)
+                            : Promise.resolve(cand.plantillaV || null)
+                    ]);
+                    if (climaRes) cand.info.clima = climaRes;
+                    if (c5Res) cand.info.cuotas = combinarCuotasConFiveDollar(cand.info.cuotas, c5Res);
+                    if (pLFin) cand.plantillaL = pLFin;
+                    if (pVFin) cand.plantillaV = pVFin;
+                    if ((pLFin || pVFin) && (!cand.info.xgHistorico)) {
+                        cand.info.xgHistorico = { xGFL: pLFin?.xGF ?? null, xGAL: pLFin?.xGA ?? null, xGFV: pVFin?.xGF ?? null, xGAV: pVFin?.xGA ?? null };
+                        cand.base = calibrarLambdasPreviaConTotales(
+                            estimarFuerzaBase({
+                                ligaId: cand.info.ligaId, local: cand.info.local.nombre, visita: cand.info.visitante.nombre,
+                                formaL: cand.formaL, formaV: cand.formaV, cuotas: cand.info.cuotas,
+                                tabla: cand.info.tabla || null, xgL: pLFin || null, xgV: pVFin || null
+                            }),
+                            cand.info.cuotas,
+                            { ligaId: cand.info.ligaId, ligaNombre: cand.info.ligaNombre }
+                        );
+                        cand.estado = calcularEstadoEnVivo({
+                            minuto: 0, golesLocal: 0, golesVisita: 0, telemetriaDisponible: false,
+                            lambdaBaseL: cand.base.lambdaBaseL, lambdaBaseV: cand.base.lambdaBaseV,
+                            rho: cand.base.rho, formaL: cand.formaL, formaV: cand.formaV,
+                            tabla: cand.info.tabla, cuotasPre: cand.info.cuotas
+                        });
+                        cand.estado.lambdaBaseL = cand.base.lambdaBaseL;
+                        cand.estado.lambdaBaseV = cand.base.lambdaBaseV;
+                    }
+                    if (climaRes || c5Res || pLFin || pVFin) {
+                        cand.seleccion = seleccionarJugadaPrevia({
+                            info: cand.info, estado: cand.estado, formaL: cand.formaL, formaV: cand.formaV, modoTicket: true
+                        });
+                    }
+                } catch (_) {}
+            }
+            if (cand.seleccion?.operar && cand.seleccion?.jugada) {
+                oportunidades.push(cand);
+            }
+        }));
     }
     const oportunidadesIA = await IA_TR.auditarBatchPrevia(oportunidades, opts);
     const tickets = construirTicketsPrevia(oportunidadesIA);
