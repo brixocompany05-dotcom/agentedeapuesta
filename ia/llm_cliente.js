@@ -335,6 +335,12 @@ async function responder(textoUsuario, opciones = {}) {
                     };
                 }
                 registrarConsumo({ ...comun, evento: 'ERROR_HTTP', status: res.status, ok: false });
+                if (res.status === 402) {
+                    return { ok: false, status: 402, tokens: 0, texto: null, motivo: 'HTTP 402 de MiMo: saldo insuficiente en la cuenta' };
+                }
+                if (res.status === 401) {
+                    return { ok: false, status: 401, tokens: 0, texto: null, motivo: 'HTTP 401 de MiMo: clave inválida o no autorizada' };
+                }
                 return { ok: false, status: res.status, tokens: 0, texto: null, motivo: `HTTP ${res.status} de mimo: ${String(raw || '').slice(0, 300)}` };
             }
             let data;
