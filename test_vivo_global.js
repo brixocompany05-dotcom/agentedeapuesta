@@ -5,6 +5,10 @@ process.env.PERMITIR_APUESTAS_SIN_GATE = '1';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const os = require('node:os');
+const path = require('node:path');
+// Ledger aislado: evita carreras con el archivo real y entre archivos de test.
+process.env.MIMO_LEDGER_PATH = path.join(os.tmpdir(), `agente-test-ledger-${process.pid}.json`);
 
 const VIVO = require('./ia/vivo_global');
 const CON = require('./ia/conocimiento_vivo');
@@ -4633,7 +4637,7 @@ test('79. Hueco 4: 429 con cooldown no degrada en la llamada directa (chat)', as
     const fs = require('fs');
     const path = require('path');
     const LLM = require('./ia/llm_cliente');
-    const ledgerPath = path.join(__dirname, 'ia', 'consumo_tokens.json');
+    const ledgerPath = process.env.MIMO_LEDGER_PATH || path.join(__dirname, 'ia', 'consumo_tokens.json');
     const prev = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : null;
     try {
         const cfg = LLM.cargarConfig();
@@ -4837,6 +4841,29 @@ test('91. Parser IA tolera fences/texto alrededor y arrays directos sin aflojar 
     assert.equal(IA_TR.extraerPrimerJson('xx {"a":1} yy'), '{"a":1}');
     const d = IA_TR.parsearJsonDecisiones('{"decisiones":[{"id":"D"}]}');
     assert.equal(IA_TR.normalizarDecisionIA(d[0]), null, 'sin operar sigue siendo inválido');
+});
+
+test('92. Infra: hash de modelos, validación de entorno y estado de Turso', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const REG = require('./ia/registro_modelos');
+    const ENV = require('./ia/validar_entorno');
+    const TURSO = require('./ia/turso_sync');
+    const tmp = path.join(os.tmpdir(), `modelo-test-${process.pid}.json`);
+    fs.writeFileSync(tmp, '{"modelo":"test"}', 'utf8');
+    const hash = REG.hashArchivo(tmp);
+    assert.match(hash, /^[0-9a-f]{64}$/);
+    const reg = REG.estado();
+    assert.equal(typeof reg.coincideCandidato, 'boolean');
+    assert.equal(typeof reg.coincideActivo, 'boolean');
+    const env = ENV.estado();
+    assert.equal(typeof env.ok, 'boolean');
+    assert.ok(Array.isArray(env.faltantes));
+    assert.ok(Array.isArray(env.warnings));
+    const sync = TURSO.estadoSync();
+    assert.equal(typeof sync.configurado, 'boolean');
+    fs.unlinkSync(tmp);
 });
 
 

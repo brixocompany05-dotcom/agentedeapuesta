@@ -501,6 +501,25 @@ function iniciarServidorHTTP() {
             let iaAud = null;
             try { calVivo = require('./ia/calibrador_vivo').cargarCalibracionArchivo(); } catch (e) {}
             try { iaAud = require('./ia/auditoria_ia').obtenerResumenAuditoriaIA(); } catch (e) {}
+            let db = null;
+            try { db = require('./base_datos_quant').obtenerDB(); } catch (_) {}
+            const contar = (sql) => {
+                try { return db?.prepare(sql).get()?.n ?? null; } catch (_) { return null; }
+            };
+            let ultimaObservacion = null;
+            try { ultimaObservacion = db?.prepare('SELECT MAX(fecha) AS f FROM observaciones_vivo').get()?.f || null; } catch (_) {}
+            const tsUltima = ultimaObservacion ? Date.parse(ultimaObservacion) : NaN;
+            const dataFreshnessMin = Number.isFinite(tsUltima) ? Math.max(0, Math.round((Date.now() - tsUltima) / 60000)) : null;
+            let iaCircuito = null;
+            try { iaCircuito = require('./ia/llm_cliente').estadoCircuito(); } catch (_) {}
+            let modelo = null;
+            try { modelo = require('./ia/registro_modelos').resumen(); } catch (_) {}
+            let entorno = null;
+            try { entorno = require('./ia/validar_entorno').estado(); } catch (_) {}
+            let turso = null;
+            try { turso = require('./ia/turso_sync').estadoSync(); } catch (_) {}
+            let apuestas = null;
+            try { apuestas = require('./ia/modo_operacion').apuestasPermitidas(); } catch (_) {}
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
                 status: 'OK',
@@ -508,9 +527,20 @@ function iniciarServidorHTTP() {
                 commit: process.env.RENDER_GIT_COMMIT ? String(process.env.RENDER_GIT_COMMIT).slice(0, 7) : null,
                 versionMotor: 'v2_puro',
                 gateAprobado: (() => { try { return require('./ia/parametros').estado().aprobado; } catch (_) { return null; } })(),
+                apuestasPermitidas: apuestas?.permitido ?? null,
+                apuestasMotivo: apuestas?.motivo ?? null,
+                modelo,
                 observaciones: mc.totalObservaciones,
                 partidosUnicos: mc.partidosUnicos,
                 partidosCerrados: mc.partidosCerrados,
+                ultimaObservacion,
+                dataFreshnessMin,
+                decisionesIa: contar('SELECT COUNT(*) AS n FROM decisiones_ia'),
+                decisionesIaLog: contar('SELECT COUNT(*) AS n FROM decisiones_ia_log'),
+                decisionesIaPendientes: contar('SELECT COUNT(*) AS n FROM decisiones_ia WHERE cerrado = 0'),
+                prediccionesIa: contar('SELECT COUNT(*) AS n FROM predicciones_ia'),
+                prediccionesPrevia: contar('SELECT COUNT(*) AS n FROM predicciones_previa'),
+                ticketsHistorial: contar('SELECT COUNT(*) AS n FROM tickets_historial'),
                 mlValidado: Boolean(mc.modeloWalkForward?.validadoWalkForward),
                 mlTipo: mc.modeloWalkForward?.tipoGolGanador || null,
                 mlLogLoss: mc.modeloWalkForward?.logLossOutOfSample ?? null,
@@ -521,7 +551,10 @@ function iniciarServidorHTTP() {
                 iaUnidadesSalvadas: iaAud?.vetos?.unidadesSalvadas ?? 0,
                 iaClvAprobadasPct: iaAud?.aprobadas?.clvAvg ?? null,
                 iaCriterioEstado: iaAud?.criterio?.estado ?? null,
-                iaPendientes: iaAud?.pendientes ?? 0
+                iaPendientes: iaAud?.pendientes ?? 0,
+                iaCircuito,
+                turso,
+                entorno
             }));
         }
 
@@ -598,6 +631,13 @@ async function iniciarCentinela() {
 
     iniciarServidorHTTP();
     configurarComandosBot();
+    try {
+        require('./ia/validar_entorno').validarEntorno({ warn: (m) => registrarLog(m) });
+    } catch (_) {}
+    try {
+        const REG = require('./ia/registro_modelos');
+        if (!REG.leerRegistro().candidato) REG.registrarCandidato();
+    } catch (_) {}
 
     try {
         const FB = require('./ia/firebase_sync');

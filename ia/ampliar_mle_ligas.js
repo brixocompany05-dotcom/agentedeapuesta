@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const U = require('./util');
 const DC = require('./fit_dixon_coles');
+const PARAM = require('./parametros');
 const { RUTAS } = require('./config');
 
 const LIGAS_EXTRA = [
@@ -196,9 +197,8 @@ async function ampliarMLE() {
         });
     }
 
-    cand.generadoEn = new Date().toISOString();
     ratings.generadoEn = new Date().toISOString();
-    U.escribirJSON(RUTAS.candidato, cand);
+    PARAM.escribirCandidato(cand);
     U.escribirJSON(RUTAS.ratings, ratings);
     console.log('MLE_EXPANDED:', JSON.stringify(resumen, null, 2));
 }

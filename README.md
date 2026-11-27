@@ -42,6 +42,14 @@ npm run scorecard
 
 ---
 
+## Calidad y operación
+
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 108 tests.
+- **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
+- **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
+- **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
+- **`/status` observable:** incluye frescura de datos, estado del circuito IA, sync de Turso, conteos de `decisiones_ia`, `decisiones_ia_log`, predicciones y tickets, gate y `apuestasPermitidas`.
+
 ## Seguridad operativa
 
 - **`/collect` protegido:** requiere `COLECTA_TOKEN` por header `x-collect-token` o `Authorization: Bearer ...`. Sin token configurado responde `503`; token inválido `403`; recolección concurrente `409`. Configurá el mismo valor en Render y en GitHub Secrets (`COLECTA_TOKEN`).

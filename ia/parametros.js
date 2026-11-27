@@ -42,6 +42,7 @@ function leerEntrenado() {
 function escribirCandidato(obj) {
     obj.generadoEn = new Date().toISOString();
     escribirJSON(RUTAS.candidato, obj);
+    try { require('./registro_modelos').registrarCandidato(obj); } catch (_) {}
     return obj;
 }
 
@@ -73,6 +74,7 @@ function promover() {
         c.aprobado = false;
         c.gate = { pasado: false, motivo: errores.join(' | '), evaluadoEn: new Date().toISOString() };
         escribirJSON(RUTAS.candidato, c);
+        try { require('./registro_modelos').registrarCandidato(c); } catch (_) {}
         return { promovido: false, motivo: c.gate.motivo };
     }
 
@@ -80,6 +82,11 @@ function promover() {
     c.gate = { pasado: true, motivo: 'Supera el benchmark de cierre de Pinnacle en walk-forward', evaluadoEn: new Date().toISOString() };
     escribirJSON(RUTAS.activos, c);
     escribirJSON(RUTAS.candidato, c);
+    try {
+        const REG = require('./registro_modelos');
+        REG.registrarActivo(c);
+        REG.registrarCandidato(c);
+    } catch (_) {}
     return { promovido: true, motivo: c.gate.motivo };
 }
 
@@ -120,6 +127,8 @@ function obtenerCalibracionEstimada(ligaId) {
 function estado() {
     const activo = leerActivos();
     const entrenado = leerEntrenado();
+    let registro = null;
+    try { registro = require('./registro_modelos').resumen(); } catch (_) {}
     return {
         aprobado: !!activo.aprobado,               // autorización para recomendar
         entrenado: Object.keys(entrenado.ligas || {}).length > 0,
@@ -127,7 +136,8 @@ function estado() {
         gate: entrenado.gate || activo.gate,
         metricas: entrenado.metricas,
         ligas: Object.keys(entrenado.ligas || {}),
-        config: entrenado.config
+        config: entrenado.config,
+        registro
     };
 }
 

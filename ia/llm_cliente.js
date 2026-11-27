@@ -22,7 +22,9 @@ const { RUTAS, UMBRAL } = require('./config');
 const RAIZ = path.join(__dirname, '..');
 const CONFIG = path.join(RAIZ, 'llm_config.json');
 const CONFIG_MIMO = path.join(RAIZ, 'mimo_config.json');
-const LEDGER = path.join(__dirname, 'consumo_tokens.json');
+const LEDGER = process.env.MIMO_LEDGER_PATH
+    ? path.resolve(process.env.MIMO_LEDGER_PATH)
+    : path.join(__dirname, 'consumo_tokens.json');
 
 const MIMO_ENDPOINT_DEF = 'https://api.xiaomimimo.com/v1/chat/completions';
 const MIMO_BASE_DEF = 'https://api.xiaomimimo.com/v1';

@@ -39,3 +39,5 @@ firebase_config.json
 ia/conocimiento_vivo.json
 ia/modelo_vivo_aprendido.json
 ia/calibracion_vivo.json
+ia/registro_modelos.json
+backups/

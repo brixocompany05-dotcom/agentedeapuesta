@@ -40,6 +40,7 @@ const TABLAS_SQLITE = [
 
 let envCargado = false;
 let esquemaAsegurado = false;
+let ultimoSync = { ts: null, ok: null, tabla: null, subidos: 0, error: null };
 
 function cargarEnvLocalSiExiste() {
     if (envCargado) return;
@@ -74,6 +75,13 @@ function tursoConfigurado() {
     if (syncDeshabilitado()) return false;
     const { url, token } = obtenerCredencialesTurso();
     return Boolean(url && token);
+}
+
+function estadoSync() {
+    return {
+        configurado: tursoConfigurado(),
+        ...ultimoSync
+    };
 }
 
 function normalizarUrlPipeline(rawUrl) {
@@ -255,18 +263,34 @@ async function upsertFilas(tabla, rows, dbSqliteOverride = null) {
         const dbSqlite = dbSqliteOverride || obtenerSqliteLocal();
         await asegurarEsquemaRemoto(dbSqlite);
         const cols = dbSqlite.prepare(`PRAGMA table_info(${tabla})`).all().map(c => c.name);
-        if (!cols.length) return { ok: false, subidos: 0 };
+        if (!cols.length) {
+            ultimoSync = { ts: new Date().toISOString(), ok: false, tabla, subidos: 0, error: 'tabla local inexistente' };
+            return { ok: false, subidos: 0 };
+        }
 
         let subidos = 0;
         const TAM_LOTE = 80;
         for (let i = 0; i < rows.length; i += TAM_LOTE) {
             const chunk = rows.slice(i, i + TAM_LOTE);
             const sentencias = chunk.map(row => construirUpsert(tabla, cols, row));
-            const r = await ejecutarPipeline(sentencias);
-            if (r.ok) subidos += chunk.length;
+            let r = null, ultimoError = null;
+            for (let intento = 1; intento <= 3; intento++) {
+                try {
+                    r = await ejecutarPipeline(sentencias);
+                    if (r?.ok) break;
+                    ultimoError = r?.error || r?.motivo || 'pipeline no ok';
+                } catch (e) {
+                    ultimoError = e?.message || String(e);
+                }
+                if (intento < 3) await new Promise(res => setTimeout(res, 500 * intento));
+            }
+            if (!r?.ok) throw new Error(`${tabla}: ${ultimoError || 'sin respuesta de Turso'}`);
+            subidos += chunk.length;
         }
+        ultimoSync = { ts: new Date().toISOString(), ok: true, tabla, subidos, error: null };
         return { ok: true, subidos };
     } catch (e) {
+        ultimoSync = { ts: new Date().toISOString(), ok: false, tabla, subidos: 0, error: e?.message || String(e) };
         return { ok: false, subidos: 0, motivo: e.message };
     }
 }
@@ -474,6 +498,7 @@ module.exports = {
     TABLAS_SQLITE,
     syncDeshabilitado,
     tursoConfigurado,
+    estadoSync,
     normalizarUrlPipeline,
     codificarArg,
     decodificarValor,

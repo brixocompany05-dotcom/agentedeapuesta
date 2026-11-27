@@ -6,6 +6,10 @@ process.env.PERMITIR_APUESTAS_SIN_GATE = '1';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { DatabaseSync } = require('node:sqlite');
+const os = require('node:os');
+const path = require('node:path');
+// Ledger aislado por archivo de test: no toca el real ni compite con el otro test.
+process.env.MIMO_LEDGER_PATH = path.join(os.tmpdir(), `agente-test-ledger-${process.pid}.json`);
 
 const VIVO = require('./ia/vivo_global');
 const BANCA = require('./ia/vivo/banca_kelly');
@@ -981,7 +985,7 @@ test('17. CLV en decisiones_ia, criterio pre-registrado, HTTP 429 cooldown, guar
     assert.ok(/429/.test(opFallo.seleccion.iaFalloMotivo));
 
     // 4) Circuito 429 temporal en llm_cliente.js (restaurando ledger original)
-    const ledgerPath = path.join(__dirname, 'ia', 'consumo_tokens.json');
+    const ledgerPath = process.env.MIMO_LEDGER_PATH || path.join(__dirname, 'ia', 'consumo_tokens.json');
     const prevLedger = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : null;
     try {
         LLM.registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_RATE_LIMIT', status: 429, cooldownHastaMs: Date.now() + 30000, ok: false });
@@ -1038,7 +1042,7 @@ test('18. Correcciones auditoría: CLV solo PREVIA (nunca VIVO), aviso con circu
     assert.equal(opSinClave.seleccion.iaFallo, true);
     assert.match(opSinClave.seleccion.iaFalloMotivo, /MIMO_API_KEY|clave/i);
 
-    const ledgerPath = path.join(__dirname, 'ia', 'consumo_tokens.json');
+    const ledgerPath = process.env.MIMO_LEDGER_PATH || path.join(__dirname, 'ia', 'consumo_tokens.json');
     const prevLedger = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8') : null;
     try {
         LLM.registrarConsumo({ proveedor: 'mimo', evento: 'ERROR_RATE_LIMIT', status: 429, cooldownHastaMs: Date.now() + 45000, ok: false });

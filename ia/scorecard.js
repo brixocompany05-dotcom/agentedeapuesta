@@ -54,7 +54,8 @@ function main() {
             yieldPct: m.yieldPct ?? null,
             yieldIC95: m.yieldIC95 ?? null,
             ligasConHoldout: ['E0', 'SP1', 'I1', 'D1', 'F1'],
-            ligasEnParametros: Object.keys(estado?.ligas || [])
+            ligasEnParametros: Object.keys(estado?.ligas || []),
+            registro: estado?.registro || null
         },
         ia: ia ? {
             pendientes: ia.pendientes,
