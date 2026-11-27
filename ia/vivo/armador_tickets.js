@@ -27,7 +27,7 @@ function extraerCuotaPata(a) {
 function extraerEvPata(a) {
     const j = a?.seleccion?.jugada;
     if (!j) return null;
-    if (Number.isFinite(Number(j.ev))) return +Number(j.ev).toFixed(4);
+    if (j.ev !== null && j.ev !== undefined && j.ev !== '' && Number.isFinite(Number(j.ev))) return +Number(j.ev).toFixed(4);
     const c = extraerCuotaPata(a);
     const p = Number(j.prob ?? j.probModelo);
     if (c && Number.isFinite(p) && p > 0) return +(p * c - 1).toFixed(4);

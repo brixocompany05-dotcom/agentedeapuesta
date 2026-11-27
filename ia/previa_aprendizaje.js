@@ -107,9 +107,10 @@ function clasificarCausaFallo({
     const shV = Number(sV.totalShots);
     const tieneStats = Number.isFinite(sotL) && Number.isFinite(sotV);
 
-    const xL = Number.isFinite(Number(xgL)) ? Number(xgL)
+    const esNumValido = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    const xL = esNumValido(xgL) ? Number(xgL)
         : (tieneStats ? +(0.24 * sotL + 0.045 * Math.max((Number.isFinite(shL) ? shL : sotL) - sotL, 0)).toFixed(2) : null);
-    const xV = Number.isFinite(Number(xgV)) ? Number(xgV)
+    const xV = esNumValido(xgV) ? Number(xgV)
         : (tieneStats ? +(0.24 * sotV + 0.045 * Math.max((Number.isFinite(shV) ? shV : sotV) - sotV, 0)).toFixed(2) : null);
     const xgTot = (xL !== null && xV !== null) ? +(xL + xV).toFixed(2) : null;
     const sotTot = tieneStats ? (sotL + sotV) : null;
@@ -239,8 +240,8 @@ function registrarPronosticoPrevia(analisis, dbOverride = null) {
             fecha: info.fecha instanceof Date ? info.fecha.toISOString() : String(info.fecha || new Date().toISOString()),
             clave_jugada: j.clave,
             mercado: j.mercado || j.jugadaLimpia,
-            cuota: Number.isFinite(Number(j.cuotaMercado)) ? Number(j.cuotaMercado) : null,
-            prob_modelo: Number.isFinite(Number(j.prob)) ? Number(j.prob) : null,
+            cuota: (j.cuotaMercado !== null && j.cuotaMercado !== undefined && j.cuotaMercado !== '' && Number.isFinite(Number(j.cuotaMercado))) ? Number(j.cuotaMercado) : null,
+            prob_modelo: (j.prob !== null && j.prob !== undefined && j.prob !== '' && Number.isFinite(Number(j.prob))) ? Number(j.prob) : null,
             pred_ft: predFT,
             pred_btts: predBTTS,
             pred_ht: predHT,
@@ -326,7 +327,8 @@ function cerrarPronosticoPrevia(partidoId, {
     statsL = null, statsV = null, rojasL = 0, rojasV = 0, xgL = null, xgV = null,
     cuotasCierre = null
 }, dbOverride = null) {
-    if (!partidoId || !Number.isFinite(Number(gL)) || !Number.isFinite(Number(gV))) return null;
+    const esNumVal = v => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+    if (!partidoId || !esNumVal(gL) || !esNumVal(gV)) return null;
     try {
         const db = asegurarTablaPrevia(dbOverride);
         const row = db.prepare(`SELECT * FROM predicciones_previa WHERE partido_id = ? AND cerrado = 0`).get(String(partidoId));
@@ -340,7 +342,7 @@ function cerrarPronosticoPrevia(partidoId, {
         const aciertoBTTS = (row.pred_btts === 0 || row.pred_btts === 1) ? (row.pred_btts === realBTTS ? 1 : 0) : null;
 
         let aciertoHT = null;
-        const tieneHT = Number.isFinite(Number(gL_HT)) && Number.isFinite(Number(gV_HT));
+        const tieneHT = esNumVal(gL_HT) && esNumVal(gV_HT);
         if (tieneHT && row.pred_ht) {
             const realHT = Number(gL_HT) > Number(gV_HT) ? 'L' : (Number(gV_HT) > Number(gL_HT) ? 'V' : 'E');
             aciertoHT = row.pred_ht === realHT ? 1 : 0;
@@ -485,7 +487,7 @@ function resumenPreviaAuditoria(limite = 8, dbOverride = null, opts = {}) {
             htG: tot?.hg || 0,
             htP: tot?.hp || 0,
             clvN: Number(tot?.clv_n) || 0,
-            clvMedioPct: Number.isFinite(Number(tot?.clv_avg)) ? +Number(tot.clv_avg).toFixed(2) : null,
+            clvMedioPct: (tot?.clv_avg !== null && tot?.clv_avg !== undefined && Number.isFinite(Number(tot.clv_avg))) ? +Number(tot.clv_avg).toFixed(2) : null,
             ultimos: ult || [],
             pendientes: pend || []
         };

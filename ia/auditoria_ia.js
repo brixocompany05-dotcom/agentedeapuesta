@@ -152,6 +152,10 @@ function bucketMercadoIA(clave) {
     return c;
 }
 
+function esNum(v) {
+    return v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+}
+
 function calcularRetornoUnidad(outcome, cuota) {
     if (!outcome) return null;
     const c = Number(cuota);
@@ -212,12 +216,12 @@ function registrarDecisionIA(analisis, jugadaOriginal, dec, opts = {}) {
         thinking_activo: thinkingActivo ? 1 : 0,
         clave_original: claveOrig,
         mercado_original: String(jugadaOriginal.jugadaLimpia || jugadaOriginal.mercado || claveOrig),
-        cuota_original: Number.isFinite(Number(jugadaOriginal.cuotaMercado)) ? Number(jugadaOriginal.cuotaMercado) : null,
-        prob_original: Number.isFinite(Number(jugadaOriginal.prob)) ? Number(jugadaOriginal.prob) : null,
+        cuota_original: esNum(jugadaOriginal.cuotaMercado) ? Number(jugadaOriginal.cuotaMercado) : null,
+        prob_original: esNum(jugadaOriginal.prob) ? Number(jugadaOriginal.prob) : null,
         clave_elegida: tipo === 'VETO' ? null : claveElRaw,
         mercado_elegido: tipo === 'VETO' ? null : String(jugadaFinal.jugadaLimpia || jugadaFinal.mercado || claveElRaw),
-        cuota_elegida: (tipo !== 'VETO' && Number.isFinite(Number(jugadaFinal?.cuotaMercado))) ? Number(jugadaFinal.cuotaMercado) : null,
-        prob_elegida: (tipo !== 'VETO' && Number.isFinite(Number(jugadaFinal?.prob))) ? Number(jugadaFinal.prob) : null,
+        cuota_elegida: (tipo !== 'VETO' && esNum(jugadaFinal?.cuotaMercado)) ? Number(jugadaFinal.cuotaMercado) : null,
+        prob_elegida: (tipo !== 'VETO' && esNum(jugadaFinal?.prob)) ? Number(jugadaFinal.prob) : null,
         goles_momento_l: esEnVivo ? (Number(info.local?.goles) || 0) : 0,
         goles_momento_v: esEnVivo ? (Number(info.visitante?.goles) || 0) : 0,
         minuto_decision: esEnVivo ? (Number(estado.minuto ?? info.minuto) || 0) : 0,
@@ -279,7 +283,7 @@ function cerrarDecisionesPartido({
     proximoGolScorer = null,
     cuotasCierre = null
 }, dbOverride = null) {
-    if (!partidoId || !Number.isFinite(Number(gL)) || !Number.isFinite(Number(gV))) return 0;
+    if (!partidoId || !esNum(gL) || !esNum(gV)) return 0;
     try {
         const db = asegurarTablaDecisionesIA(dbOverride);
         const pendientes = db.prepare(`
@@ -291,8 +295,8 @@ function cerrarDecisionesPartido({
         const PREV_AP = require('./previa_aprendizaje');
         const gl = Number(gL);
         const gv = Number(gV);
-        const glHT = Number.isFinite(Number(gL_HT)) ? Number(gL_HT) : null;
-        const gvHT = Number.isFinite(Number(gV_HT)) ? Number(gV_HT) : null;
+        const glHT = esNum(gL_HT) ? Number(gL_HT) : null;
+        const gvHT = esNum(gV_HT) ? Number(gV_HT) : null;
         const ahora = new Date().toISOString();
         const actualizadas = [];
 
@@ -407,7 +411,6 @@ function resumirGrupoDecisiones(rows = []) {
         cambios: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, unidadesDelta: 0, nConCuota: 0, clvSum: 0, clvN: 0, clvAvg: null },
         aprobadas: { total: 0, resueltos: 0, acertados: 0, fallados: 0, pctAcierto: null, roiUnidades: 0, nConCuota: 0, clvSum: 0, clvN: 0, clvAvg: null }
     };
-    const esNum = (v) => v !== null && v !== undefined && Number.isFinite(Number(v));
     for (const r of rows) {
         if (r.tipo === 'VETO') {
             out.vetos.total++;

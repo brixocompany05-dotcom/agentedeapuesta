@@ -1107,4 +1107,19 @@ test('18. Correcciones auditoría: CLV solo PREVIA (nunca VIVO), aviso con circu
     });
     assert.deepEqual(tamanosSublotes.sort((a, b) => b - a), [4, 2], 'Lote de 6 previa debe dividirse en sublotes paralelos de max 4');
     assert.equal(resSub.length, 6);
+
+    // 5) Guardas null != 0 en auditoria_ia, previa_aprendizaje y armador_tickets
+    const PREV_AP = require('./ia/previa_aprendizaje');
+    const ARM = require('./ia/vivo/armador_tickets');
+    assert.equal(PREV_AP.resumenPreviaAuditoria(5, dbMem).clvMedioPct, null, 'Sin datos CLV previa debe ser null, no 0');
+    const opHT = mkOp('HT_NULL');
+    opHT.seleccion.jugada = { clave: 'HT_OVER_0.5', jugadaLimpia: 'Más de 0.5 Goles (1T)', prob: 0.68, cuotaMercado: 1.50 };
+    AUD_IA.registrarDecisionIA(opHT, opHT.seleccion.jugada, { id: 'HT_NULL', operar: true, claveElegida: 'HT_OVER_0.5', razon: '1T.' }, {
+        esEnVivo: false, thinkingActivo: true, registrarOficial: true, dbOverride: dbMem
+    });
+    AUD_IA.cerrarDecisionesPartido({ partidoId: 'HT_NULL', gL: 2, gV: 1, gL_HT: null, gV_HT: null }, dbMem);
+    const fHT = dbMem.prepare(`SELECT goles_l_ht, outcome_elegida FROM decisiones_ia WHERE partido_id = 'HT_NULL'`).get();
+    assert.equal(fHT.goles_l_ht, null, 'gL_HT null no debe convertirse en 0');
+    assert.equal(fHT.outcome_elegida, 'PUSH', 'Mercado 1T sin marcador HT real debe quedar PUSH, no perder 0-0');
+    assert.ok(ARM.extraerEvPata({ seleccion: { jugada: { cuotaMercado: 2.0, prob: 0.60, ev: null } } }) > 0.19, 'ev null debe calcularse desde prob*cuota-1, no quedar en 0');
 });
