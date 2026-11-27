@@ -312,3 +312,50 @@ test('6. Resiliencia anti-omisión en /radar: reintenta fallos de API y reporta 
     assert.match(resRadar.texto, /A 0-0 B/);
     assert.match(resRadar.texto, /1 partido\(s\) en vivo sin telemetría estable/);
 });
+
+test('7. Selección en vivo realista por +EV: escala shots con minuto, evalúa área en OVER y distingue spread marcador final', () => {
+    // A) 11 tiros totales en min 45 (escala con minuto, ya no corta en 10) + muro defensivo + Under 2.25 con +EV >= 4%
+    const estUnder11 = VIVO.calcularEstadoEnVivo({
+        minuto: 45, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 0, totalShots: 9, wonCorners: 4, possessionPct: 55, effectiveClearance: 6, blockedShots: 2 },
+        statsV: { shotsOnTarget: 0, totalShots: 2, wonCorners: 0, possessionPct: 45, effectiveClearance: 18, blockedShots: 2 },
+        contextoVivo: { tieneComentario: true, tirosAreaL: 4, tirosFueraAreaL: 5, tirosAreaV: 1, tirosFueraAreaV: 1, rematesParsedL: 9, rematesParsedV: 2, xgShotL: 0.62, xgShotV: 0.07, presionRec10L: 8.5, presionRec10V: 5.6, peligroRec10XGL: 0.15, peligroRec10XGV: 0.05 },
+        telemetriaDisponible: true, lambdaBaseL: 1.31, lambdaBaseV: 1.41, rho: -0.04,
+        cuotasLive: { H: 6.5, D: 3.4, A: 1.57, lineaTotales: 2.25, Over: 1.75, Under: 2.05, totalesPorLinea: { '2.25': { Over: 1.75, Under: 2.05 } } }
+    });
+    assert.ok(estUnder11.hawkesTotal < 0.62, `Hawkes no debe inflarse por faltas/tarjetas (${estUnder11.hawkesTotal})`);
+    const selUnder11 = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'U11_45', ligaId: 'mex.1', ligaNombre: 'Liga MX', minuto: 45, estado: 'HT',
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 6.5, D: 3.4, A: 1.57, lineaTotales: 2.25, Over: 1.75, Under: 2.05, totalesPorLinea: { '2.25': { Over: 1.75, Under: 2.05 } } } },
+            local: { nombre: 'Pachuca', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Guadalajara', goles: 1, rojas: 0 }
+        },
+        estado: estUnder11
+    });
+    assert.equal(selUnder11.operar, true);
+    assert.equal(selUnder11.jugada.clave, 'UNDER_2.25');
+
+    // B) Llegadas reales dentro del área (4+ tiros área) con cuota Over 1.5 rentable (+EV >= 5%) aunque haya despejes
+    const estOverArea = VIVO.calcularEstadoEnVivo({
+        minuto: 54, golesLocal: 0, golesVisita: 1,
+        statsL: { shotsOnTarget: 2, totalShots: 11, shotsInsideBox: 5, wonCorners: 5, possessionPct: 60, effectiveClearance: 5 },
+        statsV: { shotsOnTarget: 2, totalShots: 4, shotsInsideBox: 2, wonCorners: 2, possessionPct: 40, effectiveClearance: 18 },
+        telemetriaDisponible: true, lambdaBaseL: 1.65, lambdaBaseV: 1.25, rho: -0.04,
+        cuotasLive: { H: 4.5, D: 3.3, A: 1.85, lineaTotales: 1.5, Over: 1.58, Under: 2.30, totalesPorLinea: { '1.5': { Over: 1.58, Under: 2.30 } } }
+    });
+    const selOverArea = VIVO.seleccionarJugadaEnVivo({
+        info: {
+            partidoId: 'OVR_AREA_54', ligaId: 'eng.1', ligaNombre: 'Premier', minuto: 54, estado: "54'",
+            esEnVivo: true, esFinal: false, telemetriaDisponible: true,
+            cuotas: { live: { H: 4.5, D: 3.3, A: 1.85, lineaTotales: 1.5, Over: 1.58, Under: 2.30, totalesPorLinea: { '1.5': { Over: 1.58, Under: 2.30 } } } },
+            local: { nombre: 'Local Area', goles: 0, rojas: 0 },
+            visitante: { nombre: 'Visita Muro', goles: 1, rojas: 0 }
+        },
+        estado: estOverArea
+    });
+    assert.equal(selOverArea.operar, true);
+    assert.equal(selOverArea.jugada.clave, 'OVER_1.5');
+    assert.ok(selOverArea.jugada.ev >= 0.05);
+});

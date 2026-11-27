@@ -26,6 +26,7 @@ const {
     calcularEstadoEnVivo,
     resolverCuotaDetalleParaMercado,
     resolverCuotaRealParaMercado,
+    evaluarHandicapAsiatico,
     evaluarTotalAsiatico,
     obtenerProbTesis,
     evaluarRiesgoYSugerencia
@@ -454,6 +455,38 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
                 explicacion: `Aciertas si el siguiente gol del partido lo anota ${visita}.`
             });
         }
+    } else if (!falsoPeligroReal && !segundoTiempoMuerto && !ambosMuros && !ventajaComodaSinRespuesta && !sobreEficienciaSinVolumen && !sequiaReciente && min >= 28 && min <= 80 && cLive) {
+        // Búsqueda inteligente en líneas reales en vivo cuando hay peligro real en área/córners aunque despejes o 0-SOT oculten el bloque tradicional
+        const peligroRealArea = (insideTot !== null && insideTot >= 4) ||
+            (sotTotal >= 4) ||
+            ((estado.xgVivoL + estado.xgVivoV) >= 0.75 && shotsTotal >= 8 && (estado.corL + estado.corV) >= 4);
+        const muroBloqueaSinArea = (estado.muroDefensivoContraL || estado.muroDefensivoContraV) && sotTotal <= 2 && (insideTot === null || insideTot < 4);
+        if (peligroRealArea && !muroBloqueaSinArea) {
+            const lineasO = new Map();
+            if (Number.isFinite(Number(cLive.lineaTotales)) && Number(cLive.Over) >= 1.45) {
+                lineasO.set(Number(cLive.lineaTotales), Number(cLive.Over));
+            }
+            if (cLive.totalesPorLinea && typeof cLive.totalesPorLinea === 'object') {
+                for (const [kLin, par] of Object.entries(cLive.totalesPorLinea)) {
+                    const lNum = Number(kLin);
+                    if (Number.isFinite(lNum) && Number(par?.Over) >= 1.45) lineasO.set(lNum, Number(par.Over));
+                }
+            }
+            for (const [linO, cO] of lineasO.entries()) {
+                if (linO < estado.golesActuales + 0.5 || linO > estado.golesActuales + 1.5) continue;
+                const evO = evaluarTotalAsiatico(estado, 'OVER', linO, cO);
+                if (evO && evO.probEfectiva >= 0.60 && evO.ev >= 0.05) {
+                    candidatos.push({
+                        clave: `OVER_${linO}`,
+                        tipo: 'TOTALES',
+                        mercado: `Más de ${linO} Goles`,
+                        jugadaLimpia: `Más de ${linO} Goles`,
+                        score: +evO.probEfectiva.toFixed(4),
+                        explicacion: `Llegada real al área (${shotsTotal} tiros, ${estado.corL + estado.corV} córners) con valor matemático positivo frente a la cuota en vivo.`
+                    });
+                }
+            }
+        }
     }
 
     // 4. MENOS DE (G + 0.5) o (G + 1.5) GOLES (Under con filtro Weibull: bloqueado en festivales de goles >= 3, ráfaga Hawkes activa o SOT incompleto)
@@ -486,10 +519,12 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
         }
     }
 
-    // 4B. Under con colchón (>= +1.25 goles sobre marcador) en partido cerrado / muro defensivo desde min 38 con cuota live real +EV
-    const sotRotoAltoVolumen = sotIncompleto && shotsTotal >= 12;
+    // 4B. Under con colchón (>= +1.20 goles sobre marcador) en partido controlado o muro defensivo desde min 38 con cuota live real +EV
+    const maxShotsUnder = Math.round(7 + min * 0.14);
+    const maxCornersUnder = Math.round(4 + min * 0.09);
+    const sotRotoAltoVolumen = sotIncompleto && (shotsTotal >= 14 || (estado.golesActuales >= 2 && sotTotal === 0));
     const entornoUnderCerrado = !hayExpulsado && !sotRotoAltoVolumen && min >= 38 &&
-        shotsTotal <= 10 && (estado.corL + estado.corV) <= 6 && (estado.hawkesTotal || 0) < 0.40 &&
+        shotsTotal <= maxShotsUnder && (estado.corL + estado.corV) <= maxCornersUnder && (estado.hawkesTotal || 0) < 0.62 &&
         (estado.muroDefensivoContraL || estado.muroDefensivoContraV || (ritmoBajo && sotTotal <= 3));
     if (entornoUnderCerrado && cLive) {
         const lineasU = new Map();
@@ -500,21 +535,22 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             for (const [kLin, par] of Object.entries(cLive.totalesPorLinea)) {
                 const lNum = Number(kLin);
                 if (Number.isFinite(lNum) && Number(par?.Under) >= 1.45) {
-                    lineasU.set(lNum, Number(par.Under));
+                    const prevC = lineasU.get(lNum);
+                    if (!prevC || Number(par.Under) > prevC) lineasU.set(lNum, Number(par.Under));
                 }
             }
         }
         for (const [linU, cU] of lineasU.entries()) {
-            if (linU < estado.golesActuales + 1.20 || linU > estado.golesActuales + 2.0) continue;
+            if (linU < estado.golesActuales + 1.20 || linU > estado.golesActuales + 2.25) continue;
             const evU = evaluarTotalAsiatico(estado, 'UNDER', linU, cU);
-            if (evU && evU.probEfectiva >= 0.62 && evU.ev >= 0.04) {
+            if (evU && evU.probEfectiva >= 0.60 && evU.ev >= 0.04) {
                 candidatos.push({
                     clave: `UNDER_${linU}`,
                     tipo: 'TOTALES',
                     mercado: `Menos de ${linU} Goles`,
                     jugadaLimpia: `Menos de ${linU} Goles`,
                     score: +evU.probEfectiva.toFixed(4),
-                    explicacion: `Partido cerrado (${gL}-${gV} al ${min}', ${shotsTotal} tiros y muro defensivo): aciertas si el marcador total queda debajo de ${linU} goles.`
+                    explicacion: `Partido controlado (${gL}-${gV} al ${min}', ${shotsTotal} tiros y defensa firme): aciertas si el total de goles queda debajo de ${linU}.`
                 });
             }
         }
@@ -572,6 +608,40 @@ function seleccionarJugadaEnVivo({ info, estado, formaL, formaV, delta = null, c
             score: +p.dnbV.toFixed(4),
             explicacion: `Ganas si gana ${visita}. Si termina empatado te reembolsan la apuesta.`
         });
+    }
+
+    // 5C. HÁNDICAP ASIÁTICO EN VIVO (solo cuando spreadEsMarcadorFinal === true, p.ej. DraftKings marcador completo)
+    if (cLive?.spreadEsMarcadorFinal && Number.isFinite(Number(cLive.spreadLinea)) && min >= 25 && min <= 78) {
+        const spL = Number(cLive.spreadLinea);
+        if (Number(cLive.spreadLocal) >= 1.45 && !vetadoL && !falsoDominioL && !acorraladoDefendiendoL && !estado.muroDefensivoContraL && gL <= gV) {
+            const evAhL = evaluarHandicapAsiatico(estado, 'L', spL, Number(cLive.spreadLocal));
+            if (evAhL && evAhL.probEfectiva >= 0.57 && evAhL.ev >= 0.05) {
+                const txtSpL = spL >= 0 ? `+${spL}` : `${spL}`;
+                candidatos.push({
+                    clave: `AH_L_${spL}`,
+                    tipo: 'HANDICAP',
+                    mercado: `${local} Hándicap Asiático ${txtSpL}`,
+                    jugadaLimpia: `${local} (${txtSpL})`,
+                    score: +evAhL.probEfectiva.toFixed(4),
+                    explicacion: `Hándicap asiático ${txtSpL} para ${local} con valor matemático positivo en vivo.`
+                });
+            }
+        }
+        const spV = -spL;
+        if (Number(cLive.spreadVisita) >= 1.45 && !vetadoV && !falsoDominioV && !acorraladoDefendiendoV && !estado.muroDefensivoContraV && gV <= gL) {
+            const evAhV = evaluarHandicapAsiatico(estado, 'V', spL, Number(cLive.spreadVisita));
+            if (evAhV && evAhV.probEfectiva >= 0.57 && evAhV.ev >= 0.05) {
+                const txtSpV = spV >= 0 ? `+${spV}` : `${spV}`;
+                candidatos.push({
+                    clave: `AH_V_${spV}`,
+                    tipo: 'HANDICAP',
+                    mercado: `${visita} Hándicap Asiático ${txtSpV}`,
+                    jugadaLimpia: `${visita} (${txtSpV})`,
+                    score: +evAhV.probEfectiva.toFixed(4),
+                    explicacion: `Hándicap asiático ${txtSpV} para ${visita} con valor matemático positivo en vivo.`
+                });
+            }
+        }
     }
 
     // 5B. AMBOS EQUIPOS ANOTAN (BTTS_SI): partido abierto con llegada real de ambos y al menos un cero
@@ -1510,7 +1580,10 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
                 const marc = `${inf.local?.goles ?? 0}-${inf.visitante?.goles ?? 0}`;
                 const motivos = Array.isArray(r.seleccion?.motivos) ? r.seleccion.motivos : [];
                 const razon = motivos.find(m => m && !/^En cancha/i.test(m)) || r.seleccion?.decision || 'Sin ventaja estadística clara';
-                return `• <b>${inf.local?.nombre || 'Local'} ${marc} ${inf.visitante?.nombre || 'Visita'}</b> (${estTxt} · ${ligaVis}): ${String(razon).replace(/%/g, ' pct')}`;
+                const incTxt = r.seleccion?.inclinacion?.jugadaLimpia
+                    ? ` · lectura: ${r.seleccion.inclinacion.jugadaLimpia}`
+                    : '';
+                return `• <b>${inf.local?.nombre || 'Local'} ${marc} ${inf.visitante?.nombre || 'Visita'}</b> (${estTxt} · ${ligaVis}): ${String(razon).replace(/%/g, ' pct')}${incTxt}`;
             });
         const bloqueRev = revisados.length
             ? `\n\n<b>En juego revisados:</b>\n${revisados.join('\n')}`

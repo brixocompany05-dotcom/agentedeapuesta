@@ -407,9 +407,9 @@ function calcularEstadoEnVivo(ctx) {
         if (totPassV >= 150 && passPctV !== null && passPctV < 0.70 && longV >= 35 && (insideEffV !== null && insideEffV <= 1)) multV *= 0.95;
     }
 
-    // Volumen falso de tiros lejanos/bloqueados sin puntería real al arco
-    const tirosSinPunteriaL = Boolean(ctx.telemetriaDisponible && shotsL >= 6 && sotL <= 2 && (sotL / Math.max(shotsL, 1)) < 0.28 && (blkV + (shotsL - sotL)) >= 5);
-    const tirosSinPunteriaV = Boolean(ctx.telemetriaDisponible && shotsV >= 6 && sotV <= 2 && (sotV / Math.max(shotsV, 1)) < 0.28 && (blkL + (shotsV - sotV)) >= 5);
+    // Volumen falso de tiros lejanos/bloqueados sin puntería real al arco (exime si hay >= 3 llegadas reales dentro del área)
+    const tirosSinPunteriaL = Boolean(ctx.telemetriaDisponible && shotsL >= 6 && sotL <= 2 && (sotL / Math.max(shotsL, 1)) < 0.28 && (blkV + (shotsL - sotL)) >= 5 && (insideEffL === null || insideEffL <= 2));
+    const tirosSinPunteriaV = Boolean(ctx.telemetriaDisponible && shotsV >= 6 && sotV <= 2 && (sotV / Math.max(shotsV, 1)) < 0.28 && (blkL + (shotsV - sotV)) >= 5 && (insideEffV === null || insideEffV <= 2));
     if (tirosSinPunteriaL && g0L <= g0V) multL *= 0.88;
     if (tirosSinPunteriaV && g0V <= g0L) multV *= 0.88;
 
@@ -560,10 +560,10 @@ function calcularEstadoEnVivo(ctx) {
     const velSotL = min >= 10 ? (sotL / min) * 18 : 0;
     const velSotV = min >= 10 ? (sotV / min) * 18 : 0;
     const hawkesL = ctx.telemetriaDisponible
-        ? +U.clamp(0.30 * dSotHawkesL + 0.12 * dCorHawkesL + 0.08 * presionRec10L + 0.75 * (peligroRec10XGL || 0) + 0.24 * palosOcL + 0.18 * Math.max(0, velSotL - 1.0), 0, 1.5).toFixed(3)
+        ? +U.clamp(0.30 * dSotHawkesL + 0.10 * dCorHawkesL + 0.025 * Math.max(0, presionRec10L - 2) + 0.85 * (peligroRec10XGL || 0) + 0.25 * palosOcL + 0.18 * Math.max(0, velSotL - 1.0), 0, 1.5).toFixed(3)
         : 0;
     const hawkesV = ctx.telemetriaDisponible
-        ? +U.clamp(0.30 * dSotHawkesV + 0.12 * dCorHawkesV + 0.08 * presionRec10V + 0.75 * (peligroRec10XGV || 0) + 0.24 * palosOcV + 0.18 * Math.max(0, velSotV - 1.0), 0, 1.5).toFixed(3)
+        ? +U.clamp(0.30 * dSotHawkesV + 0.10 * dCorHawkesV + 0.025 * Math.max(0, presionRec10V - 2) + 0.85 * (peligroRec10XGV || 0) + 0.25 * palosOcV + 0.18 * Math.max(0, velSotV - 1.0), 0, 1.5).toFixed(3)
         : 0;
     const hawkesTotal = +(hawkesL + hawkesV).toFixed(3);
     if (hawkesL >= 0.60 && hawkesL >= hawkesV + 0.25) {

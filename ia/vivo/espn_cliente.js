@@ -1111,22 +1111,43 @@ function combinarCuotasConFiveDollar(base, c5) {
         movimientoPp: base.movimientoPp || c5.movimientoPp
     };
     if (c5.live) {
-        merged.live = base.live ? {
-            ...c5.live,
-            ...base.live,
-            H: base.live.H || c5.live.H,
-            D: base.live.D || c5.live.D,
-            A: base.live.A || c5.live.A,
-            Over: base.live.Over || c5.live.Over,
-            Under: base.live.Under || c5.live.Under,
-            lineaTotales: base.live.lineaTotales ?? c5.live.lineaTotales,
-            bttsSi: base.live.bttsSi || c5.live.bttsSi,
-            bttsNo: base.live.bttsNo || c5.live.bttsNo,
-            totalesPorLinea: base.live.totalesPorLinea || c5.live.totalesPorLinea,
-            htTotalesPorLinea: base.live.htTotalesPorLinea || c5.live.htTotalesPorLinea,
-            completo1X2: !!( (base.live.H || c5.live.H) && (base.live.D || c5.live.D) && (base.live.A || c5.live.A) ),
-            completosTotales: !!( (base.live.Over || c5.live.Over) && (base.live.Under || c5.live.Under) )
-        } : c5.live;
+        if (base.live) {
+            const mapaTotales = {
+                ...(c5.live.totalesPorLinea || {}),
+                ...(base.live.totalesPorLinea || {})
+            };
+            if (Number.isFinite(Number(base.live.lineaTotales)) && (base.live.Over > 1.01 || base.live.Under > 1.01)) {
+                const kBase = String(Number(base.live.lineaTotales));
+                const prev = mapaTotales[kBase] || {};
+                mapaTotales[kBase] = {
+                    Over: Math.max(Number(prev.Over) || 0, Number(base.live.Over) || 0) || null,
+                    Under: Math.max(Number(prev.Under) || 0, Number(base.live.Under) || 0) || null
+                };
+            }
+            const tieneSpreadBase = Number.isFinite(Number(base.live.spreadLinea)) && (base.live.spreadLocal > 1.01 || base.live.spreadVisita > 1.01);
+            merged.live = {
+                ...c5.live,
+                ...base.live,
+                H: base.live.H || c5.live.H,
+                D: base.live.D || c5.live.D,
+                A: base.live.A || c5.live.A,
+                Over: base.live.Over || c5.live.Over,
+                Under: base.live.Under || c5.live.Under,
+                lineaTotales: base.live.lineaTotales ?? c5.live.lineaTotales,
+                bttsSi: base.live.bttsSi || c5.live.bttsSi,
+                bttsNo: base.live.bttsNo || c5.live.bttsNo,
+                totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
+                htTotalesPorLinea: base.live.htTotalesPorLinea || c5.live.htTotalesPorLinea,
+                spreadEsMarcadorFinal: tieneSpreadBase ? (base.live.spreadEsMarcadorFinal !== false) : false,
+                completo1X2: !!( (base.live.H || c5.live.H) && (base.live.D || c5.live.D) && (base.live.A || c5.live.A) ),
+                completosTotales: !!( (base.live.Over || c5.live.Over) && (base.live.Under || c5.live.Under) )
+            };
+        } else {
+            merged.live = {
+                ...c5.live,
+                spreadEsMarcadorFinal: false
+            };
+        }
         merged.esPrecioEnVivoVerificado = Boolean(
             merged.live && (merged.live.completo1X2 || merged.live.completosTotales || merged.live.totalesPorLinea || merged.live.bttsSi)
         );
@@ -1220,7 +1241,12 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     let telemetriaDisponible = box.length >= 2 && (actividad > 0 || (tieneCamposPos && minuto < 12));
 
     let cuotas = null;
-    try { cuotas = ODDS.extraerCuotas(data, { eventId }); } catch (e) { cuotas = null; }
+    try {
+        cuotas = ODDS.extraerCuotas(data, { eventId });
+        if (cuotas?.live && Number.isFinite(Number(cuotas.live.spreadLinea))) {
+            cuotas.live.spreadEsMarcadorFinal = true;
+        }
+    } catch (e) { cuotas = null; }
 
     const idLocal = homeComp?.id ? String(homeComp.id) : (homeComp?.team?.id ? String(homeComp.team.id) : null);
     const idVisita = awayComp?.id ? String(awayComp.id) : (awayComp?.team?.id ? String(awayComp.team.id) : null);
@@ -1237,11 +1263,12 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         } catch (e) {}
     }
 
-    // Refuerzo 5DollarFootballAPI: aporta cuotas multi-mercado (BTTS, Over 1.5/2.5/3.5) y cuotas live reales
+    // Refuerzo 5DollarFootballAPI: aporta cuotas multi-mercado (BTTS, Over/Under 1.5/2.25/2.5/3.5) y cuotas live reales
     const usar5D = opts?.usarFiveDollar !== false;
     const faltaPrecioLive = esEnVivo && !cuotas?.esPrecioEnVivoVerificado;
+    const faltaLiveMultiLinea = esEnVivo && !cuotas?.live?.totalesPorLinea;
     const faltaMultiPre = !esEnVivo && (opts?.usarFiveDollar || opts?.usarTheOdds) && (!cuotas?.bttsSi || !cuotas?.totalesPorLinea || !cuotas?.H);
-    if (usar5D && (faltaPrecioLive || faltaMultiPre)) {
+    if (usar5D && (faltaPrecioLive || faltaLiveMultiLinea || faltaMultiPre)) {
         try {
             const c5 = await FIVE_DOLLAR.obtenerCuotasMatch(nombreLocal, nombreVisita, {
                 esEnVivo,
