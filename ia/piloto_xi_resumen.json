@@ -1,0 +1,70 @@
+{
+  "generadoEn": "2026-11-27T23:03:28.782Z",
+  "liga": "SP1",
+  "temp": "2526",
+  "muestra": 50,
+  "conXI": 50,
+  "requests": 72,
+  "sinEvento": 0,
+  "sinLineup": 0,
+  "coberturaPct": 100,
+  "promedioXI": {
+    "localMillones": 168.91,
+    "visitaMillones": 199.55,
+    "bajasLocalMillones": 45.88,
+    "bajasVisitaMillones": 47.08
+  },
+  "correlacionXIMercado": 0.9613,
+  "logLoss": {
+    "mercadoCierre": 0.97299,
+    "mercadoApertura": 0.96818,
+    "modeloActual": 0.93905,
+    "cvMercado": {
+      "n": 50,
+      "logLoss": 1.06951,
+      "brier": 0.65195
+    },
+    "cvMercadoMasXI": {
+      "n": 50,
+      "logLoss": 1.28893,
+      "brier": 0.7248
+    }
+  },
+  "deltaXIVsCierre": {
+    "delta": 0.31594,
+    "ic95": [
+      0.06908,
+      0.6112
+    ],
+    "nota": "CV con 50 partidos: inestable, no usar como prueba definitiva."
+  },
+  "correlaciones": {
+    "xiValorVsMercado": 0.9613,
+    "xiTop5VsMercado": 0.9525,
+    "xFaltanVsMercado": 0.6856,
+    "xFaltanVsMercadoParcial": -0.2467,
+    "xFaltanVsResiduoModeloParcial": -0.1451,
+    "xiValorVsResiduoModeloParcial": 0.164
+  },
+  "modeloSinXI_temporadaCompleta": {
+    "n": 380,
+    "nConCierre": 188,
+    "logLossModelo": 0.93447,
+    "logLossCierre": 0.94835,
+    "logLossApertura": 0.96366,
+    "brierModelo": 0.55256,
+    "brierCierre": 0.56144,
+    "apuestas": 197,
+    "aciertoPct": 45.18,
+    "yieldPct": 6.32,
+    "yieldIC95": [
+      -11.94,
+      24.59
+    ],
+    "clvMedioPct": -1.51,
+    "bateCierrePct": 35.3,
+    "nota": "Mejor log-loss que el cierre, pero CLV negativo y yield no significativo. No es edge monetizable."
+  },
+  "conclusion": "El valor de mercado del XI ya está priceado (r=0.96). No sirve como feature nueva. La señal débil está en bajas/rotación (parcial -0.25) y en el timing forward, no en el XI bruto.",
+  "errores": []
+}

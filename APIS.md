@@ -27,11 +27,13 @@
 |---|---|---|
 | **football-data.co.uk** | Resultados, tiros, córners, rojas y cuotas Bet365/Pinnacle de las 5 ligas (2019–2027) | Gratis (CSV) |
 
-## Con key, pendiente de integrar
+## En piloto (no producción)
 
 | API | Qué aporta | Límite | Estado |
 |---|---|---|---|
-| **SportsAPIPro** | XI confirmado, shotmap con xG/xGOT, estadísticas por jugador, cuotas V4 | Free: 100 req/día | Key en `.env` local; **no** está en el código ni en Render |
+| **SportsAPIPro** | XI confirmado con valor de mercado, bajas, stats/shotmap | Free: 100 req/día | Cliente en `ia/sportsapipro_cliente.js`; key local; no en Render |
+
+Piloto XI LaLiga 2025-26: 50/50 partidos, 100% cobertura, 72 requests. El valor del XI correlaciona **0,96** con el mercado; no aporta log-loss. Señal débil en bajas (parcial **−0,25**). Resumen en `ia/piloto_xi_resumen.json`.
 
 ## Descartadas
 

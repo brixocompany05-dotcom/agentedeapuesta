@@ -13,7 +13,7 @@ Ganarle al mercado de fútbol con un modelo pre-partido. No alcanza con "predeci
 - Backtest walk-forward y gate automático que bloquea apuestas.
 - Producción en Render/Telegram, con el gate cerrado.
 - Menú numerado `/partidos` y `/vivo`: el usuario elige el partido por número y la IA analiza solo ese partido.
-- Fuentes: ESPN y FotMob (gratis, no oficiales), 5Dollar (Pro ~US$5/mes), Open-Meteo (gratis) y SportsAPIPro Free (key local, aún no integrada). Inventario completo en [APIS.md](APIS.md).
+- Fuentes: ESPN y FotMob (gratis, no oficiales), 5Dollar (Pro ~US$5/mes), Open-Meteo (gratis) y SportsAPIPro Free (cliente integrado para piloto; no producción). Inventario completo en [APIS.md](APIS.md).
 
 ## 3. Qué medimos y qué pasó
 
@@ -24,6 +24,9 @@ Ganarle al mercado de fútbol con un modelo pre-partido. No alcanza con "predeci
 | Contexto (H2H, tabla, congestión) | 0,97632 | No aporta |
 | xG histórico (FotMob) | Mejora ~0,004, pero no alcanza al cierre | No alcanza |
 | Mezcla xG + mercado 50/50 | 0,94496 vs cierre 0,94115 | Pierde por 0,0038 |
+| XI confirmado (SportsAPIPro, 50 partidos) | 100% cobertura; valor del XI correlaciona 0,96 con el mercado | El XI bruto ya está priceado; no aporta |
+| Bajas/rotación (señal parcial) | Correlación parcial −0,25 con el mercado | Señal débil; ampliar muestra |
+| Modelo sin XI en LaLiga 2025-26 | 0,9345 vs cierre 0,9484; CLV −1,51%; yield +6,32% (IC incluye 0) | No es edge monetizable |
 | Gate de producción | 0,96554 vs 0,96322; yield −5,34% | Rechazado |
 
 Ninguna prueba dio una ventaja estable. Las que parecían positivas se cayeron al ampliar la muestra.
@@ -32,10 +35,9 @@ Ninguna prueba dio una ventaja estable. Las que parecían positivas se cayeron a
 
 **Una ventaja real.** No es una liga, no es más xG, no es más contexto. Es información que el mercado no tenga o que incorpore tarde:
 
-- alineación confirmada (XI real, no solo la lista de bajas),
-- lesiones o suspensiones de último minuto,
-- movimiento de cuotas desde la apertura hasta el cierre,
-- timing de entrada.
+- bajas/suspensiones de último minuto y rotación inesperada (no el valor bruto del XI, que el mercado ya pricea),
+- movimiento de cuotas después del anuncio del XI,
+- timing de entrada y CLV forward.
 
 Y falta demostrar que esa información mejora el log-loss y el CLV en una muestra forward, no solo en un backtest.
 
@@ -47,12 +49,12 @@ Una liga sirve para reducir variables y poder auditar: un fixture, un conjunto d
 
 ## 6. Próximo paso concreto
 
-Piloto de 50 partidos de LaLiga:
+Segunda fase, solo si se decide seguir:
 
-1. Bajar XI confirmado y cuotas en dos momentos (T-24h y T-1h) con SportsAPIPro Free. Con 100 requests/día alcanza para ~50 partidos si usamos 2 requests por partido.
-2. Medir si el XI confirmado mejora el log-loss del modelo base.
-3. Medir el CLV de apuestas simuladas contra la cuota de cierre.
-4. Si no mejora, se descarta y no se apuesta.
+1. Ampliar a 200–300 partidos de LaLiga el análisis de **bajas/rotación** (la señal parcial −0,25) con controles y validación temporal. Son 2–3 días de requests al plan Free.
+2. En paralelo, juntar 50 partidos **forward** con cuotas T-1h y XI confirmado para medir **CLV real**.
+3. Si no mejora log-loss/CLV, se descarta y no se apuesta.
+4. El gate sigue cerrado.
 
 ## 7. Qué no vamos a hacer
 
@@ -64,3 +66,5 @@ Piloto de 50 partidos de LaLiga:
 - Elegir una liga por un resultado que está dentro del ruido.
 - Volver a agregar ligas sin holdout.
 - Recomendar APIs de pago sin que el usuario lo pida explícitamente.
+- Construir una feature de "valor del XI": el mercado ya la pricea (r=0,96).
+- Medir CLV con datos históricos sin cuotas T-1h posteriores al XI.

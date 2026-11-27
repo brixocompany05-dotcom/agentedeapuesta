@@ -57,7 +57,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 116 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 119 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -79,7 +79,20 @@ El xG histórico se probó con un backfill temporal de FotMob y **se descartó**
 | Bundesliga | 612 | 0,98379 | 0,96602 | 0,97167 | +0,00565 |
 | Ligue 1 | 612 | 0,98010 | 0,95643 | 0,96593 | +0,00950 |
 
-Serie A fue la única con señal positiva, pero por solo 0,0015 y sin estabilidad por temporada: es ruido. **No hay edge estable en ninguna liga.** La liga no es la ventaja; es una decisión operativa para reducir variables. Propuesta: **LaLiga** por volumen (869 partidos de holdout) y familiaridad, no por señal. El próximo paso es un piloto de alineaciones confirmadas y movimiento de cuotas; no más backfill de xG.
+Serie A fue la única con señal positiva, pero por solo 0,0015 y sin estabilidad por temporada: es ruido. **No hay edge estable en ninguna liga.** La liga no es la ventaja; es una decisión operativa para reducir variables. Propuesta: **LaLiga** por volumen (869 partidos de holdout) y familiaridad, no por señal. El piloto de XI ya se hizo: el valor del XI está priceado por el mercado. El próximo foco es bajas/rotación y timing forward; no más backfill de xG.
+
+### Piloto XI (SportsAPIPro Free)
+
+`npm run piloto:xi` usó 50 partidos de LaLiga 2025-26 con XI confirmado y valor de mercado:
+
+- 50/50 con XI, **100% de cobertura**, 72 requests.
+- El valor del XI correlaciona **0,96** con la probabilidad del mercado: ya está priceado.
+- Agregar el XI al modelo no mejora el log-loss; el CV con 50 partidos es inestable y empeora.
+- Las **bajas** tienen correlación parcial **−0,25** con el mercado: señal débil, no concluyente.
+- El modelo sin XI en LaLiga 2025-26: log-loss **0,9345** vs cierre **0,9484**, pero **CLV −1,51%** y yield **+6,32%** (IC incluye 0). No es edge monetizable.
+- El CLV histórico real no se puede medir sin cuotas T-1h posteriores al XI; requiere forward.
+
+**Conclusión:** no construir una feature de valor del XI. El mercado ya la tiene. El siguiente foco es **bajas/rotación y timing forward**, no más XI bruto.
 
 ## Seguridad operativa
 
@@ -94,7 +107,7 @@ Serie A fue la única con señal positiva, pero por solo 0,0015 y sin estabilida
 ## Limitaciones reales declaradas (al día de hoy)
 
 1. **Gate rechazado:** el holdout de 3.910 partidos dio log-loss **0.96554** vs Pinnacle **0.96322** y yield **-5,34%** (IC95 **[-12,51 ; +1,83]**) con 1.470 apuestas. El modelo **no tiene edge demostrado**. Por defecto, `/hoy`, `/ticket` y `/radar` **no arman apuestas** si el gate no está aprobado; solo muestran análisis. La única excepción es `PERMITIR_APUESTAS_SIN_GATE=1` (paper/manual). No usar dinero real con este estado.
-2. **Ablación pre-partido:** `npm run ablation` con 12.911 partidos mostró que el modelo fundamental (sin cuotas) tiene log-loss **1,00498** vs mercado **0,97115**; apostarlo dio yield **-11,94%** y CLV **-3,77%**. La señal fundamental actual no le gana al mercado. El xG histórico tampoco cierra el gap (ver Fase 0). El edge no existe con estos datos; hay que buscar información nueva (alineaciones confirmadas, movimiento de cuotas) o no apostar.
+2. **Ablación pre-partido:** `npm run ablation` con 12.911 partidos mostró que el modelo fundamental (sin cuotas) tiene log-loss **1,00498** vs mercado **0,97115**; apostarlo dio yield **-11,94%** y CLV **-3,77%**. La señal fundamental actual no le gana al mercado. El xG histórico tampoco cierra el gap (ver Fase 0). El edge no existe con estos datos; el XI confirmado por sí solo tampoco alcanza (ver Piloto XI). Hay que buscar bajas/rotación o timing de cuotas, o no apostar.
 3. **Muestra de producción casi nula:** `decisiones_ia`, `predicciones_ia` y las capas de calibración/ML están en fase inicial (`iaVetosCerrados: 0`). Con 0–100 decisiones cerradas no se puede afirmar nada sobre la IA ni sobre el motor en vivo; se necesita muestra real y CLV.
 4. **Cobertura de validación parcial:** solo 5 de las 15 ligas (`E0, SP1, I1, D1, F1`) tienen holdout. Las 10 extra se ajustaron en el pasado sin re-ejecutar el gate; el script de expansión se eliminó para no seguir agregando ligas sin validación. [validar_real.js](ia/validar_real.js) solo evalúa jugadas con cuota real y no incluye forma histórica ni commentary; no es un backtest completo del motor en vivo.
 5. **Latencia en vivo con thinking completo:** al priorizar `sinThinking: false` y hasta 16.384 tokens, `/radar` tarda ~40–80 s; existe `revalidarCuotasPostThinkingVivo` y un timeout duro de seguridad antes de entregar el precio al usuario.
