@@ -410,6 +410,19 @@ function iniciarServidorHTTP() {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'OK', hora: new Date().toISOString() }));
         }
+        if (req.url === '/collect' || req.url === '/collect-ml') {
+            require('./ia/recolector_ml')
+                .ejecutarCicloRecoleccion({ maxEnVivo: 10, cerrarPendientesFn: cerrarPartidosPendientesRapido })
+                .then(out => {
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify(out));
+                })
+                .catch(err => {
+                    res.writeHead(500, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: err?.message || 'error' }));
+                });
+            return;
+        }
         if (req.url === '/status') {
             const mc = MEMORIA_CASOS.resumenObservaciones();
             let calVivo = null;
@@ -567,6 +580,11 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                 UNION ALL
                 SELECT partido_id, 1 AS prio, MAX(creado_el) AS ult
                 FROM predicciones_previa
+                WHERE cerrado = 0 AND partido_id IS NOT NULL AND partido_id <> ''
+                GROUP BY partido_id
+                UNION ALL
+                SELECT partido_id, 0 AS prio, MAX(fecha) AS ult
+                FROM observaciones_vivo
                 WHERE cerrado = 0 AND partido_id IS NOT NULL AND partido_id <> ''
                 GROUP BY partido_id
             )

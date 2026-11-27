@@ -1,0 +1,137 @@
+'use strict';
+
+/**
+ * RECOLECTOR Y CALIBRADOR ML EN VIVO ($0 TOKENS IA)
+ * =================================================
+ * Captura snapshots en vivo de partidos con telemetría en curso (para nutrir
+ * `observaciones_vivo` y Turso) y cierra partidos finalizados para activar los
+ * modelos walk-forward (`MEMORIA_CASOS`, `calibrador_vivo` y `previa_aprendizaje`).
+ */
+
+const ESPN = require('./vivo/espn_cliente');
+const { calcularEstadoEnVivo, estimarFuerzaBase, calibrarLambdasPreviaConTotales } = require('./vivo/modelo_estado');
+const MEMORIA_CASOS = require('./memoria_casos');
+const CALIBRADOR_VIVO = require('./calibrador_vivo');
+
+function guardarObservacionTelemetria(info, estado, delta = null) {
+    if (!info?.partidoId || !info?.esEnVivo || !info?.telemetriaDisponible || !estado) return false;
+    if ((estado.minuto || 0) < 10 || (estado.minuto || 0) > 84) return false;
+    try {
+        MEMORIA_CASOS.guardarObservacionVivo({
+            partidoId: info.partidoId,
+            ligaId: info.ligaId,
+            ligaNombre: info.ligaNombre,
+            local: info.local?.nombre,
+            visita: info.visitante?.nombre,
+            minuto: estado.minuto,
+            golesL: info.local?.goles || 0,
+            golesV: info.visitante?.goles || 0,
+            statsL: info.statsL,
+            statsV: info.statsV,
+            rojasL: info.local?.rojas || 0,
+            rojasV: info.visitante?.rojas || 0,
+            delta,
+            cambiosOfL: estado.balanceCambiosL || 0,
+            cambiosOfV: estado.balanceCambiosV || 0,
+            presionRec10L: estado.presionRec10L || 0,
+            presionRec10V: estado.presionRec10V || 0,
+            xgRealL: estado.usaXGReal ? estado.xgRealL : null,
+            xgRealV: estado.usaXGReal ? estado.xgRealV : null,
+            xgL: estado.xgVivoL,
+            xgV: estado.xgVivoV,
+            insideBoxL: Number.isFinite(estado.shotsInsideBoxL) ? estado.shotsInsideBoxL : (info.contextoVivo?.tirosAreaL || 0),
+            insideBoxV: Number.isFinite(estado.shotsInsideBoxV) ? estado.shotsInsideBoxV : (info.contextoVivo?.tirosAreaV || 0),
+            esXgReal: Boolean(estado.usaXGReal),
+            cuotaH: info.cuotas?.live?.H ?? info.cuotas?.H ?? null,
+            cuotaD: info.cuotas?.live?.D ?? info.cuotas?.D ?? null,
+            cuotaA: info.cuotas?.live?.A ?? info.cuotas?.A ?? null,
+            cuotaOver: info.cuotas?.live?.Over ?? info.cuotas?.Over ?? null,
+            cuotaUnder: info.cuotas?.live?.Under ?? info.cuotas?.Under ?? null,
+            probGolPoisson: estado.probs?.alMenosUnGolMas ?? null,
+            prob1X2Poisson: estado.probs ? [estado.probs.L, estado.probs.E, estado.probs.V] : null
+        });
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = null } = {}) {
+    if (process.env.NODE_TEST_CONTEXT) return { ok: true, omitidoTest: true };
+    let capturados = 0;
+    let cerrados = 0;
+
+    try {
+        const vivos = await ESPN.obtenerPartidosGlobal({ soloEnVivo: true }).catch(() => []);
+        const filtrados = vivos
+            .filter(p => !ESPN.esLigaUniversitaria(p.ligaId, p.ligaNombre) && !ESPN.esCategoriaJuvenilOReserva(p.ligaId, p.ligaNombre, p.local, p.visitante))
+            .slice(0, maxEnVivo);
+
+        for (let i = 0; i < filtrados.length; i += 4) {
+            const lote = filtrados.slice(i, i + 4);
+            await Promise.all(lote.map(async (p) => {
+                try {
+                    const info = await ESPN.obtenerResumenEnVivoESPN(p.id, { usarFiveDollar: false, soloFiveDollarCache: true });
+                    if (!info?.esEnVivo || !info?.telemetriaDisponible) return;
+                    const baseCruda = estimarFuerzaBase({
+                        ligaId: info.ligaId,
+                        local: info.local.nombre,
+                        visita: info.visitante.nombre,
+                        cuotas: info.cuotas,
+                        tabla: info.tabla
+                    });
+                    const base = calibrarLambdasPreviaConTotales(baseCruda, info.cuotas, { ligaId: info.ligaId, ligaNombre: info.ligaNombre });
+                    const delta = MEMORIA_CASOS.calcularDeltaReciente(info.partidoId, info.minuto, info.statsL, info.statsV);
+                    const estado = calcularEstadoEnVivo({
+                        ligaId: info.ligaId,
+                        minuto: info.minuto,
+                        esTiempoAnadido: info.esTiempoAnadido,
+                        golesLocal: info.local.goles,
+                        golesVisita: info.visitante.goles,
+                        statsL: info.statsL,
+                        statsV: info.statsV,
+                        rojasLocal: info.local.rojas,
+                        rojasVisita: info.visitante.rojas,
+                        telemetriaDisponible: info.telemetriaDisponible,
+                        lambdaBaseL: base.lambdaBaseL,
+                        lambdaBaseV: base.lambdaBaseV,
+                        rho: base.rho,
+                        delta,
+                        cuotasLive: info.cuotas?.live || null,
+                        cuotasPre: info.cuotas || null,
+                        tabla: info.tabla,
+                        alineaciones: info.alineaciones,
+                        contextoVivo: info.contextoVivo,
+                        eliminatoria: info.eliminatoria
+                    });
+                    if (guardarObservacionTelemetria(info, estado, delta)) capturados++;
+                } catch (_) {}
+            }));
+        }
+    } catch (_) {}
+
+    if (typeof cerrarPendientesFn === 'function') {
+        cerrados = await cerrarPendientesFn(15).catch(() => 0);
+    }
+
+    let mlActualizado = false;
+    try {
+        const resObs = MEMORIA_CASOS.resumenObservaciones();
+        if ((resObs.cerradas || 0) >= 60 && (resObs.partidosCerrados || 0) >= 25) {
+            if (typeof MEMORIA_CASOS.entrenarValidarWalkForward === 'function') {
+                MEMORIA_CASOS.entrenarValidarWalkForward();
+                mlActualizado = true;
+            }
+            if (typeof CALIBRADOR_VIVO.calibrarWalkForward === 'function') {
+                CALIBRADOR_VIVO.calibrarWalkForward();
+            }
+        }
+    } catch (_) {}
+
+    return { ok: true, capturados, cerrados, mlActualizado };
+}
+
+module.exports = {
+    guardarObservacionTelemetria,
+    ejecutarCicloRecoleccion
+};

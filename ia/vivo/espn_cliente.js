@@ -1390,12 +1390,31 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
                     wins: U.num(statVal('wins')),
                     ties: U.num(statVal('ties')),
                     losses: U.num(statVal('losses')),
-                    diff: statVal('pointDifferential') || null
+                    diff: statVal('pointDifferential') || null,
+                    totalEquipos: entries.length || null
                 };
             }
         }
         return null;
     };
+
+    const tablaL = buscarEnTabla(idLocal, nombreLocal);
+    const tablaV = buscarEnTabla(idVisita, nombreVisita);
+    const describirMotivacionTabla = (tL, tV) => {
+        const tot = tL?.totalEquipos || tV?.totalEquipos || 0;
+        if (!tL?.rank || !tV?.rank || tot < 8) return null;
+        const zona = (rk) => {
+            if (rk <= Math.max(4, Math.round(tot * 0.22))) return 'zona alta';
+            if (rk >= Math.max(tot - 3, Math.round(tot * 0.80))) return 'zona baja/descenso';
+            return 'mitad de tabla';
+        };
+        const zL = zona(tL.rank), zV = zona(tV.rank);
+        if (zL === 'zona alta' && zV === 'zona alta') return 'Duelo directo de zona alta';
+        if (zL === 'zona baja/descenso' && zV === 'zona baja/descenso') return 'Duelo directo por permanencia';
+        if (zL !== zV) return `${nombreLocal} (${zL}) vs ${nombreVisita} (${zV})`;
+        return 'Ambos en mitad de tabla';
+    };
+    const motivacionTabla = describirMotivacionTabla(tablaL, tablaV);
 
     const extraerUltimos5 = (teamId, teamName) => {
         const arr = Array.isArray(data.lastFiveGames) ? data.lastFiveGames : [];
@@ -1518,6 +1537,9 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         ciudad: venueObj.address?.city || null,
         pais: venueObj.address?.country || null
     } : null;
+    const arbitro = Array.isArray(data.gameInfo?.officials) && data.gameInfo.officials[0]?.displayName
+        ? String(data.gameInfo.officials[0].displayName).trim()
+        : null;
 
     return {
         partidoId: String(eventId),
@@ -1529,6 +1551,7 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         minuto,
         esTiempoAnadido,
         sede,
+        arbitro,
         local: {
             id: idLocal,
             nombre: nombreLocal,
@@ -1550,8 +1573,9 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         contextoVivo,
         eliminatoria,
         tabla: {
-            local: buscarEnTabla(idLocal, nombreLocal),
-            visita: buscarEnTabla(idVisita, nombreVisita)
+            local: tablaL,
+            visita: tablaV,
+            motivacion: motivacionTabla
         },
         ultimos5: {
             local: extraerUltimos5(idLocal, nombreLocal),

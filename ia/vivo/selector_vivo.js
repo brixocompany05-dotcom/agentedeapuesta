@@ -1562,7 +1562,15 @@ async function escanearRadarEnVivo(maxCandidatos = 60, opts = {}) {
 
     const analizarFn = typeof opts.analizarOverride === 'function'
         ? opts.analizarOverride
-        : (p => analizarPartidoEnVivo(p, { guardarSnapshot: false, origen: 'RADAR', registrarOficial: false }));
+        : (async (p) => {
+            const resV = await analizarPartidoEnVivo(p, { guardarSnapshot: false, origen: 'RADAR', registrarOficial: false });
+            if (resV?.info?.telemetriaDisponible && !process.env.NODE_TEST_CONTEXT && opts.registrarOficial !== false) {
+                try {
+                    require('../recolector_ml').guardarObservacionTelemetria(resV.info, resV.estado, null);
+                } catch (_) {}
+            }
+            return resV;
+        });
 
     // Escaneo por lotes paralelos de 8 para cubrir todo el tablero sin saturar ESPN; con 1 reintento si alguno falla
     const resultados = [];

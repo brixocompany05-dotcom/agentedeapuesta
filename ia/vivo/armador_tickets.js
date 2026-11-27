@@ -233,35 +233,22 @@ function construirTickets(oportunidades = [], opts = {}) {
     if (opts.permitirSegundoTicket !== false) {
         const t1Set = new Set(t1);
         const resto = aptos.filter(x => !t1Set.has(x));
+        const minT2 = opts.minCuotaT2 || 4.5;
+        const maxT2 = opts.maxCuotaT2 || 7.0;
         if (resto.length >= 2) {
             const t2 = armarCombinadoPorRango(resto, {
                 minPatas: 2,
                 maxPatas: 4,
-                minCuota: opts.minCuotaT2 || 4.5,
-                maxCuota: opts.maxCuotaT2 || 7.0,
+                minCuota: minT2,
+                maxCuota: maxT2,
                 prioridadLigaFn
             });
-            if (t2.length >= 2) {
+            // Ticket 2 solo se emite con partidos independientes y cuota real dentro del rango (>= 4.32)
+            if (t2.length >= 2 && prodT(t2) >= minT2 * 0.96) {
                 out.push(resumirTicketCombo(
                     opts.tituloT2 || '🔥 TICKET 2 · COMBINADO ALTO (CUOTA 4.5-7)',
                     'ALTO',
                     t2,
-                    opts
-                ));
-            }
-        } else if (aptos.length >= 3) {
-            const t2Alto = armarCombinadoPorRango(aptos, {
-                minPatas: 3,
-                maxPatas: 4,
-                minCuota: opts.minCuotaT2 || 4.5,
-                maxCuota: opts.maxCuotaT2 || 7.0,
-                prioridadLigaFn
-            });
-            if (t2Alto.length >= 3 && t2Alto.length !== t1.length) {
-                out.push(resumirTicketCombo(
-                    opts.tituloT2 || '🔥 TICKET 2 · COMBINADO ALTO (CUOTA 4.5-7)',
-                    'ALTO',
-                    t2Alto,
                     opts
                 ));
             }

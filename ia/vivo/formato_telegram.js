@@ -143,10 +143,16 @@ function inferirProbMercadoUsuario(textoSeg, estado) {
         if (Math.abs(l - 3.5) < 0.05) return { etiqueta: 'Menos de 3.5 Goles', prob: p.under35 };
     }
     if (/\bempate\b/.test(n)) return { etiqueta: 'Empate (1X2)', prob: p.E };
+    if (/\b(btts|ambos.*anotan|ambos.*marcan)\b/.test(n)) {
+        const esNo = /\bno\b/.test(n);
+        return { etiqueta: esNo ? 'Ambos Equipos Anotan (No)' : 'Ambos Equipos Anotan (Sí)', prob: esNo ? (1 - p.btts) : p.btts };
+    }
+    if (/\b(gana.*visita|gana\s*2|visitante gana)\b/.test(n)) return { etiqueta: 'Gana Visita', prob: p.V };
+    if (/\b(gana.*local|gana\s*1|local gana)\b/.test(n)) return { etiqueta: 'Gana Local', prob: p.L };
     return null;
 }
 
-async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null } = {}) {
+async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null, responderOverride = null } = {}) {
     const t = String(textoUsuario || '').trim();
     const tieneCuotasUsuario = /(\d+\.\d{1,2})/.test(t) && /[,;\n]|\b(a|cuota)\b/i.test(t);
 
@@ -158,29 +164,37 @@ async function armarTicketEnVivo(textoUsuario = '', { radarOverride = null } = {
             if (!mCuota) continue;
             const cuota = Number(mCuota[1]);
             const busq = await buscarPartidoEnVivoGlobal(seg).catch(() => ({ encontrado: false }));
-            if (!busq.encontrado || !busq.esEnVivo) {
-                patasEvaluadas.push({ texto: seg, ok: false, motivo: 'no encontrado en vivo ahora en ESPN' });
+            if (!busq.encontrado || (!busq.esEnVivo && !(busq.esProgramado && busq.partido))) {
+                patasEvaluadas.push({ texto: seg, ok: false, motivo: 'no encontrado en ESPN hoy (ni en vivo ni programado)' });
                 continue;
             }
-            const analisis = await analizarPartidoEnVivo(busq.partido, { guardarSnapshot: false }).catch(() => null);
+            const esVivoPata = Boolean(busq.esEnVivo);
+            const analisis = esVivoPata
+                ? await analizarPartidoEnVivo(busq.partido, { guardarSnapshot: false }).catch(() => null)
+                : await analizarPartidoPrevia(busq.partido, { modoTicket: true }).catch(() => null);
             if (!analisis) continue;
+            await IA_TR.evaluarPartidoIndividualIA(analisis, { esEnVivo: esVivoPata, responderOverride }).catch(() => null);
             const inf = inferirProbMercadoUsuario(seg, analisis.estado);
-            const prob = inf ? inf.prob : (analisis.seleccion?.jugada ? (analisis.estado.probs[analisis.seleccion.jugada.clave] || analisis.estado.probs.alMenosUnGolMas) : null);
+            const claveFallback = analisis.seleccion?.jugada?.clave;
+            const prob = inf ? inf.prob : (analisis.seleccion?.jugada?.prob ?? (claveFallback ? (analisis.estado.probs[claveFallback] || analisis.estado.probs.alMenosUnGolMas) : null));
             const etiqueta = inf ? inf.etiqueta : (analisis.seleccion?.jugada?.jugadaLimpia || 'Jugada sugerida');
             if (!Number.isFinite(prob) || !(cuota >= 1.45)) {
-                patasEvaluadas.push({ texto: `${analisis.info.local.nombre} vs ${analisis.info.visitante.nombre}`, ok: false, motivo: 'cuota demasiado baja (<1.45)' });
+                patasEvaluadas.push({ texto: `${analisis.info.local.nombre} vs ${analisis.info.visitante.nombre}`, ok: false, motivo: 'cuota demasiado baja (<1.45) o mercado no identificado' });
                 continue;
             }
             const ev = +(prob * cuota - 1).toFixed(4);
             const riesgo = evaluarRiesgoYSugerencia(analisis);
+            const vetadaIA = analisis.seleccion?.operar === false && Boolean(analisis.seleccion?.iaAplicada);
             patasEvaluadas.push({
-                ok: ev >= 0.02,
-                partido: `${analisis.info.local.nombre} ${analisis.info.local.goles}-${analisis.info.visitante.goles} ${analisis.info.visitante.nombre} (${analisis.info.estado || analisis.info.minuto + "'"})`,
+                ok: ev >= 0.02 && !vetadaIA,
+                partido: `${analisis.info.local.nombre}${esVivoPata ? ` ${analisis.info.local.goles}-${analisis.info.visitante.goles}` : ' vs'} ${analisis.info.visitante.nombre} (${analisis.info.estado || (esVivoPata ? analisis.info.minuto + "'" : 'Previa')})`,
                 jugada: etiqueta,
                 cuota,
                 ev,
                 riesgo: riesgo.nivel,
-                motivo: ev >= 0.02 ? 'tiene valor matemático positivo' : 'cuota por debajo del valor real (EV negativo)'
+                motivo: vetadaIA
+                    ? (analisis.seleccion.razonIA || 'descartada por IA Xiaomi MiMo tras estudio completo')
+                    : (ev >= 0.02 ? (analisis.seleccion?.razonIA || 'tiene valor matemático positivo') : 'cuota por debajo del valor real (EV negativo)')
             });
         }
         const aprobadas = patasEvaluadas.filter(p => p.ok);

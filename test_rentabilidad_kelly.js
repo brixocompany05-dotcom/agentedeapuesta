@@ -623,3 +623,39 @@ test('13. Proveedor único Xiaomi MiMo v2.6 Flash + motor IA en tiempo real (aud
     assert.equal(op2.seleccion.operar, false);
     assert.equal(op2.seleccion.jugada, null);
 });
+
+test('14. Emparejamiento 5Dollar (Gladbach/Sønderjyske/Heidenheim), Ticket 2 sin repetidos y dossier árbitro/motivación', () => {
+    const FD = VIVO.fiveDollar;
+    const IA_TR = require('./ia/vivo/ia_tiempo_real');
+
+    assert.equal(FD.coincideEquipo('Borussia Mönchengladbach', "M'gladbach"), true);
+    assert.equal(FD.coincideEquipo('1. FC Heidenheim 1846', 'Heidenheim'), true);
+    assert.equal(FD.coincideEquipo('Sønderjyske Fodbold', 'Sonderjyske'), true);
+    assert.equal(FD.coincideEquipo('Arsenal', 'Chelsea'), false);
+
+    // Con solo 3 patas reales no debe repetir partidos del Ticket 1 en Ticket 2 ni sacar Ticket 2 < 4.32
+    const mkP = (id, liga, clave, prob, cuota, ev) => ({
+        info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `L_${id}` }, visitante: { nombre: `V_${id}` } },
+        seleccion: { operar: true, scoreInterno: +(0.60 + ev).toFixed(4), jugada: { clave, jugadaLimpia: `${clave}_${id}`, prob, cuotaMercado: cuota, ev } }
+    });
+    const tks3 = VIVO.construirTicketsPrevia([
+        mkP('A', 'esp.1', 'L', 0.62, 1.75, 0.085),
+        mkP('B', 'ita.1', 'OVER_2.5', 0.60, 1.80, 0.08),
+        mkP('C', 'ger.1', 'BTTS_SI', 0.59, 1.85, 0.09)
+    ]);
+    assert.equal(tks3.length, 1, 'Con 3 partidos no debe duplicar patas del Ticket 1 en Ticket 2');
+
+    // Dossier IA incluye árbitro y motivación de tabla
+    const dossier = IA_TR.construirDossierTiempoReal({
+        info: {
+            partidoId: 'DOSS_1', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            arbitro: 'Mateu Lahoz',
+            tabla: { local: { rank: 2, points: 54 }, visita: { rank: 3, points: 52 }, motivacion: 'Duelo directo de zona alta' },
+            local: { nombre: 'Barcelona' }, visitante: { nombre: 'Atlético' }
+        },
+        estado: { lambdaBaseL: 1.7, lambdaBaseV: 1.2 },
+        seleccion: { operar: true, jugada: { clave: 'OVER_2.5', jugadaLimpia: 'Más de 2.5', prob: 0.58, cuotaMercado: 1.85, ev: 0.07 } }
+    }, false);
+    assert.equal(dossier.arbitro, 'Mateu Lahoz');
+    assert.equal(dossier.tabla.motivacion, 'Duelo directo de zona alta');
+});

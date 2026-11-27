@@ -26,8 +26,24 @@ const PREFERENCIA_BOOKMAKERS = ['pinnacle', 'bet365', 'betfair', 'betano', '1xbe
 const PREFIJOS_EQUIPO = new Set([
     'fc', 'cf', 'sc', 'ac', 'cd', 'sd', 'ud', 'ca', 'rc', 'club', 'deportivo',
     'atletico', 'real', 'sporting', 'united', 'city', 'inter', 'nacional',
-    'union', 'de', 'del', 'la', 'el', 'los', 'las', 'san', 'santa'
+    'union', 'de', 'del', 'la', 'el', 'los', 'las', 'san', 'santa',
+    'sv', 'vfl', 'vfb', 'tsv', 'fsv', 'bsc', 'afc', 'fk', 'bk', 'ik', 'if', 'sk',
+    'fodbold', 'borussia', '1846', '1899', '1904', '1909', '04', '05'
 ]);
+
+const ALIAS_5D = {
+    'm gladbach': 'monchengladbach',
+    'mgladbach': 'monchengladbach',
+    'gladbach': 'monchengladbach',
+    'spurs': 'tottenham',
+    'wolves': 'wolverhampton',
+    'man utd': 'manchester united',
+    'man city': 'manchester city',
+    'psg': 'paris saint germain',
+    'inter milan': 'internazionale',
+    'athletic bilbao': 'athletic club',
+    'bodo glimt': 'bodo'
+};
 
 const cacheLista = { ts: 0, data: null };
 const cacheOdds = new Map();
@@ -53,19 +69,45 @@ function obtenerFiveDollarApiKey() {
 }
 
 function normTexto(s) {
-    return String(s || '')
+    let t = String(s || '')
+        .replace(/ø/gi, 'o')
+        .replace(/æ/gi, 'ae')
+        .replace(/ß/gi, 'ss')
         .toLowerCase()
         .normalize('NFD')
         .replace(/[\u0300-\u036f]/g, '')
+        .replace(/['’]/g, ' ')
         .replace(/[^a-z0-9 ]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
+    for (const [k, v] of Object.entries(ALIAS_5D)) {
+        if (t.includes(k)) t = t.replace(k, v);
+    }
+    return t;
 }
 
 function tokensEquipo(nombre) {
     return normTexto(nombre)
         .split(' ')
-        .filter(w => w.length > 2 && !PREFIJOS_EQUIPO.has(w));
+        .filter(w => w.length > 2 && !/^\d+$/.test(w) && !PREFIJOS_EQUIPO.has(w));
+}
+
+function diceBigrams(a, b) {
+    if (!a || !b || a.length < 4 || b.length < 4) return 0;
+    const bg = (s) => {
+        const m = new Map();
+        for (let i = 0; i < s.length - 1; i++) {
+            const p = s.slice(i, i + 2);
+            m.set(p, (m.get(p) || 0) + 1);
+        }
+        return m;
+    };
+    const ma = bg(a), mb = bg(b);
+    let hits = 0;
+    for (const [k, va] of ma.entries()) {
+        if (mb.has(k)) hits += Math.min(va, mb.get(k));
+    }
+    return (2 * hits) / ((a.length - 1) + (b.length - 1));
 }
 
 function coincideEquipo(a, b) {
@@ -76,10 +118,9 @@ function coincideEquipo(a, b) {
     const ta = tokensEquipo(a);
     const tb = tokensEquipo(b);
     if (!ta.length || !tb.length) return false;
-    const setB = new Set(tb);
     let hits = 0;
     for (const t of ta) {
-        if (setB.has(t) || tb.some(x => x.length >= 4 && t.length >= 4 && (x.includes(t) || t.includes(x)))) {
+        if (tb.some(x => x === t || (x.length >= 4 && t.length >= 4 && (x.includes(t) || t.includes(x) || diceBigrams(x, t) >= 0.72)))) {
             hits++;
         }
     }

@@ -109,9 +109,11 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
     if (info.tabla?.local?.rank || info.tabla?.visita?.rank) {
         dossier.tabla = {
             L: info.tabla.local ? `#${info.tabla.local.rank} (${info.tabla.local.points ?? '-'} pts)` : null,
-            V: info.tabla.visita ? `#${info.tabla.visita.rank} (${info.tabla.visita.points ?? '-'} pts)` : null
+            V: info.tabla.visita ? `#${info.tabla.visita.rank} (${info.tabla.visita.points ?? '-'} pts)` : null,
+            motivacion: info.tabla.motivacion || null
         };
     }
+    if (info.arbitro) dossier.arbitro = info.arbitro;
     if (info.h2h?.resumen) dossier.h2h = info.h2h.resumen;
     if (info.xgHistorico) dossier.xgPlantilla = info.xgHistorico;
     if (info.clima?.resumen) dossier.clima = info.clima.resumen;

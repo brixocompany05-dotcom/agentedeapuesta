@@ -865,6 +865,7 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         tabla: resumen?.tabla || null,
         ultimos5: resumen?.ultimos5 || null,
         sede: resumen?.sede || null,
+        arbitro: resumen?.arbitro || null,
         news: resumen?.news || null,
         injuriesRaw: resumen?.injuriesRaw || null,
         xgHistorico: (plantillaL || plantillaV) ? {
@@ -1371,7 +1372,7 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
             return (b.seleccion?.scoreInterno || 0) - (a.seleccion?.scoreInterno || 0);
         });
 
-    const maxFin = Math.max(12, Number(maxAnalizar) || 12);
+    const maxFin = Math.max(14, Number(maxAnalizar) || 14);
     const finalistasBase = [];
     const idsFin = new Set();
     // 1) Incluir primero todos los candidatos que YA tienen cuota real verificada >= 1.45 y +EV
@@ -1383,13 +1384,14 @@ async function escanearPreviaHoy(maxAnalizar = 8, opts = {}) {
         if (pid) idsFin.add(pid);
         finalistasBase.push(a);
     }
-    // 2) Complementar hasta maxFin con partidos prioritarios que tengan cobertura real en 5Dollar (para traer líneas multi-mercado)
+    // 2) Complementar hasta maxFin con partidos prioritarios (Top 5 / UEFA primero) con cobertura real en 5Dollar
     if (!process.env.NODE_TEST_CONTEXT && finalistasBase.length < maxFin) {
-        for (const a of analizadosPool) {
+        const candidatos5D = analizadosPool
+            .filter(a => a?.info?.partidoId && !idsFin.has(String(a.info.partidoId)) && prioridadLigaPrevia(a.info?.ligaId, a.info?.ligaNombre) <= 2)
+            .sort((a, b) => prioridadLigaPrevia(a.info?.ligaId, a.info?.ligaNombre) - prioridadLigaPrevia(b.info?.ligaId, b.info?.ligaNombre));
+        for (const a of candidatos5D) {
             if (finalistasBase.length >= maxFin) break;
-            const pid = String(a.info?.partidoId || '');
-            if (!pid || idsFin.has(pid)) continue;
-            if (prioridadLigaPrevia(a.info?.ligaId, a.info?.ligaNombre) > 2) continue;
+            const pid = String(a.info.partidoId);
             const en5D = await FIVE_DOLLAR.buscarFixtureMatch(a.info?.local?.nombre, a.info?.visitante?.nombre, { soloCache: true }).catch(() => null);
             if (en5D) {
                 idsFin.add(pid);
