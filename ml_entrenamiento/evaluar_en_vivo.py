@@ -63,8 +63,10 @@ def _fetch_turso() -> pd.DataFrame | None:
         result = payload["results"][0]["response"]["result"]
         cols = [c["name"] for c in result["cols"]]
         def _unwrap(v):
-            if isinstance(v, dict) and "value" in v:
-                return None if v.get("type") == "null" else v["value"]
+            if isinstance(v, dict):
+                if v.get("type") == "null" or "value" not in v:
+                    return None
+                return v["value"]
             return v
         rows = [tuple(_unwrap(v) for v in r) for r in result["rows"]]
         return pd.DataFrame(rows, columns=cols)
