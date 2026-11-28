@@ -170,6 +170,97 @@ def _sb_features(df: pd.DataFrame, features: list[str]) -> pd.DataFrame:
     return out[features]
 
 
+def _sim_1x2(p: np.ndarray, cuota: np.ndarray, win: np.ndarray) -> tuple[int, int, float]:
+    ev = p * cuota - 1.0
+    bet = (ev >= 0.05) & (cuota >= 1.30) & (cuota <= 4.50)
+    n = int(bet.sum())
+    if n == 0:
+        return 0, 0, 0.0
+    profit = np.where(win[bet], cuota[bet] - 1.0, -1.0)
+    return n, int(win[bet].sum()), float(profit.sum() / n)
+
+
+def _sim_dnb(p: np.ndarray, y: np.ndarray, lh: np.ndarray, ld: np.ndarray) -> tuple[int, int, float]:
+    denom = p[:, 0] + p[:, 2]
+    p_dnb = np.where(denom > 0, p[:, 0] / denom, np.nan)
+    cuota_dnb = lh * (1.0 - 1.0 / ld)
+    win = y == 0
+    push = y == 1
+    ev = p_dnb * cuota_dnb - 1.0
+    bet = np.isfinite(ev) & (ev >= 0.05) & np.isfinite(cuota_dnb) & (cuota_dnb >= 1.30) & (cuota_dnb <= 4.50)
+    n = int(bet.sum())
+    if n == 0:
+        return 0, 0, 0.0
+    prof = np.where(win[bet], cuota_dnb[bet] - 1.0, np.where(push[bet], 0.0, -1.0))
+    return n, int(win[bet].sum()), float(prof.sum() / n)
+
+
+def _sim_estrategia(tag: str, p: np.ndarray, y: np.ndarray, lh: np.ndarray, ld: np.ndarray, la: np.ndarray) -> None:
+    print(f"\n=== Simulacion EV {tag} (EV>=0.05, cuota 1.30-4.50, flat 1u) ===")
+    for cls, cname, cuota in [(0, "Local", lh), (1, "Empate", ld), (2, "Visita", la)]:
+        n, hits, roi = _sim_1x2(p[:, cls], cuota, y == cls)
+        print(f"{cname:>7s}: n={n} aciertos={hits} ROI={roi:+.4f}")
+    n_d, hits_d, roi_d = _sim_dnb(p, y, lh, ld)
+    print(f"DNB_Local estimado (cuota=live_h*(1-1/live_d)): n={n_d} aciertos={hits_d} ROI={roi_d:+.4f}")
+
+
+def _evaluar(sub: pd.DataFrame, features: list[str], etiqueta: str) -> None:
+    print(f"\n=== Evaluacion: {etiqueta} ===")
+    print(f"Filas evaluables: {len(sub)}")
+    if "partido_id" in sub.columns:
+        print(f"partidos_unicos: {int(sub['partido_id'].nunique())}")
+    if len(sub) == 0:
+        print("Sin filas: nada que simular.")
+        return
+    X = _build_features(sub, features)
+    model = XGBClassifier()
+    model.load_model(str(MODEL_PATH))
+    probs = model.predict_proba(X)
+    if probs.ndim == 1:
+        probs = np.vstack([1 - probs, probs]).T
+    fl = pd.to_numeric(sub["final_l"], errors="coerce").to_numpy()
+    fv = pd.to_numeric(sub["final_v"], errors="coerce").to_numpy()
+    valid = np.isfinite(fl) & np.isfinite(fv)
+    sub = sub[valid].reset_index(drop=True)
+    probs = probs[valid]
+    y = np.where(fl[valid] > fv[valid], 0, np.where(fl[valid] == fv[valid], 1, 2)).astype(int)
+    lh = pd.to_numeric(sub["live_h"], errors="coerce").to_numpy()
+    ld = pd.to_numeric(sub["live_d"], errors="coerce").to_numpy()
+    la = pd.to_numeric(sub["live_a"], errors="coerce").to_numpy()
+    inv = 1.0 / lh + 1.0 / ld + 1.0 / la
+    q = np.vstack([1.0 / lh, 1.0 / ld, 1.0 / la]).T / inv[:, None]
+    ll_model = log_loss(y, np.clip(probs, 1e-15, 1.0), labels=[0, 1, 2])
+    ll_bet = log_loss(y, np.clip(q, 1e-15, 1.0), labels=[0, 1, 2])
+
+    probs_ml = None
+    idx_ml = None
+    if all(c in sub.columns for c in ["ml_p_l", "ml_p_d", "ml_p_v"]):
+        pm = np.vstack(
+            [
+                pd.to_numeric(sub["ml_p_l"], errors="coerce").to_numpy(),
+                pd.to_numeric(sub["ml_p_d"], errors="coerce").to_numpy(),
+                pd.to_numeric(sub["ml_p_v"], errors="coerce").to_numpy(),
+            ]
+        ).T
+        s = pm.sum(axis=1)
+        ok = np.isfinite(pm).all(axis=1) & (s > 0)
+        if ok.any():
+            idx_ml = np.where(ok)[0]
+            probs_ml = pm[ok] / s[ok, None]
+
+    print(f"\n=== Log Loss multiclase ({etiqueta}) ===")
+    print(f"XGBoost puro (cancha) : {ll_model:.4f} (n={len(y)})")
+    if probs_ml is not None:
+        ll_ml = log_loss(y[idx_ml], np.clip(probs_ml, 1e-15, 1.0), labels=[0, 1, 2])
+        print(f"ML Hibrido prod (ml_p_l/d/v): {ll_ml:.4f} (n={len(idx_ml)})")
+    print(f"Bet365 sin vig        : {ll_bet:.4f} (n={len(y)})")
+
+    _sim_estrategia("XGBoost puro (cancha)", probs, y, lh, ld, la)
+    if probs_ml is not None:
+        _sim_estrategia("ML Hibrido prod (ml_p_l/d/v)", probs_ml, y[idx_ml], lh[idx_ml], ld[idx_ml], la[idx_ml])
+    _sim_estrategia("Bet365 sin vig (q como prob)", q, y, lh, ld, la)
+
+
 def main() -> None:
     t0 = time.monotonic()
     features: list[str] = json.loads(META_PATH.read_text(encoding="utf-8"))["features"]
@@ -197,6 +288,17 @@ def main() -> None:
             print(f"Con {col} IS NOT NULL: {_cnt(m)} (cerradas: {_cnt(m & cerrado)})")
         else:
             print(f"Columna {col}: NO EXISTE en fuente")
+    if "fuente_cuota_live" in obs.columns:
+        f5 = obs["fuente_cuota_live"].fillna("").astype(str).str.strip().str.lower() == "5dollar"
+        print(f"Con fuente_cuota_live='5dollar': {_cnt(f5)} (cerradas: {_cnt(f5 & cerrado)})")
+    else:
+        print("Columna fuente_cuota_live: NO EXISTE en fuente")
+    for col in ["touches_box_l", "ml_p_l"]:
+        if col in obs.columns:
+            m = pd.to_numeric(obs[col], errors="coerce").notna()
+            print(f"Con {col} IS NOT NULL: {_cnt(m)} (cerradas: {_cnt(m & cerrado)})")
+        else:
+            print(f"Columna {col}: NO EXISTE en fuente")
 
     # Escalas SB vs vivo
     sb_df = pd.read_parquet(DATA_SB)
@@ -212,79 +314,35 @@ def main() -> None:
         sm, sp = _mp(s); vm, vp = _mp(v)
         print(f"{feat:>18s} {sm:10.4f} {vm:10.4f} {sp:10.4f} {vp:10.4f}")
 
-    # Evaluacion sobre cerradas con live
-    mask = cerrado & live_ok
-    sub = obs[mask].copy().reset_index(drop=True)
-    print(f"\nFilas evaluables (cerradas con live): {len(sub)}")
-    if "fuente_cuota_live" in sub.columns and len(sub) > 0:
-        sub["_fuente"] = sub["fuente_cuota_live"].fillna("(null)").astype(str)
-        print("Desglose evaluables por fuente_cuota_live:")
-        for fuente, g in sub.groupby("_fuente"):
-            uniq = int(g["partido_id"].nunique()) if "partido_id" in g.columns else -1
-            print(f"  {fuente}: n={len(g)} partidos_unicos={uniq}")
-        print(f"  TOTAL: n={len(sub)} partidos_unicos={sub['partido_id'].nunique() if 'partido_id' in sub.columns else -1}")
-        sub = sub.drop(columns=["_fuente"])
-    elif len(sub) > 0:
-        print(f"  TOTAL: n={len(sub)} sin fuente_cuota_live (columna ausente en esta fuente)")
-    if len(sub) == 0:
-        print("Sin filas evaluables: nada que simular.")
-        print(f"Tiempo total: {time.monotonic() - t0:.1f}s", flush=True)
-        return
-    X = _build_features(sub, features)
-    model = XGBClassifier()
-    model.load_model(str(MODEL_PATH))
-    probs = model.predict_proba(X)
-    if probs.ndim == 1:
-        probs = np.vstack([1 - probs, probs]).T
-    # final -> clase
-    fl = pd.to_numeric(sub["final_l"], errors="coerce").to_numpy()
-    fv = pd.to_numeric(sub["final_v"], errors="coerce").to_numpy()
-    valid = np.isfinite(fl) & np.isfinite(fv)
-    sub = sub[valid].reset_index(drop=True)
-    X = X[valid].reset_index(drop=True)
-    probs = probs[valid]
-    y = np.where(fl[valid] > fv[valid], 0, np.where(fl[valid] == fv[valid], 1, 2)).astype(int)
-    lh = pd.to_numeric(sub["live_h"], errors="coerce").to_numpy()
-    ld = pd.to_numeric(sub["live_d"], errors="coerce").to_numpy()
-    la = pd.to_numeric(sub["live_a"], errors="coerce").to_numpy()
-    inv = 1.0 / lh + 1.0 / ld + 1.0 / la
-    q = np.vstack([1.0 / lh, 1.0 / ld, 1.0 / la]).T / inv[:, None]
-    ll_model = log_loss(y, np.clip(probs, 1e-15, 1.0), labels=[0, 1, 2])
-    ll_bet = log_loss(y, np.clip(q, 1e-15, 1.0), labels=[0, 1, 2])
-    print("\n=== Log Loss multiclase (cerradas con live) ===")
-    print(f"Modelo XGBoost : {ll_model:.4f}")
-    print(f"Bet365 sin vig : {ll_bet:.4f}")
+    # Evaluacion: priorizar filas limpias 5Dollar; si hay pocas, bloque historico/legacy
+    fuente5 = (
+        obs["fuente_cuota_live"].fillna("").astype(str).str.strip().str.lower() == "5dollar"
+        if "fuente_cuota_live" in obs.columns
+        else pd.Series(False, index=obs.index)
+    )
+    mask_limpias = cerrado & live_ok & fuente5
+    mask_hist = cerrado & live_ok
+    sub_limpias = obs[mask_limpias]
+    sub_hist = obs[mask_hist]
+    uniq_l = int(sub_limpias["partido_id"].nunique()) if "partido_id" in sub_limpias.columns else -1
+    print(f"\nFilas limpias (fuente_cuota_live='5dollar'): n={len(sub_limpias)} partidos_unicos={uniq_l}")
 
-    def _sim_1x2(p: np.ndarray, cuota: np.ndarray, win: np.ndarray) -> tuple[int, int, float]:
-        ev = p * cuota - 1.0
-        bet = (ev >= 0.05) & (cuota >= 1.30) & (cuota <= 4.50)
-        n = int(bet.sum())
-        if n == 0:
-            return 0, 0, 0.0
-        profit = np.where(win[bet], cuota[bet] - 1.0, -1.0)
-        return n, int(win[bet].sum()), float(profit.sum() / n)
-
-    print("\n=== Simulacion 1X2 (EV>=0.05, cuota 1.30-4.50, flat 1u) ===")
-    for cls, cname, cuota in [(0, "Local", lh), (1, "Empate", ld), (2, "Visita", la)]:
-        n, hits, roi = _sim_1x2(probs[:, cls], cuota, y == cls)
-        print(f"{cname:>7s}: n={n} aciertos={hits} ROI={roi:+.4f}")
-
-    # DNB estimado
-    denom = probs[:, 0] + probs[:, 2]
-    p_dnb = np.where(denom > 0, probs[:, 0] / denom, np.nan)
-    cuota_dnb = lh * (1.0 - 1.0 / ld)
-    win_dnb = y == 0
-    push_dnb = y == 1
-    ev_dnb = p_dnb * cuota_dnb - 1.0
-    bet_dnb = np.isfinite(ev_dnb) & (ev_dnb >= 0.05) & np.isfinite(cuota_dnb) & (cuota_dnb >= 1.30) & (cuota_dnb <= 4.50)
-    n_d = int(bet_dnb.sum())
-    if n_d > 0:
-        prof = np.where(win_dnb[bet_dnb], cuota_dnb[bet_dnb] - 1.0, np.where(push_dnb[bet_dnb], 0.0, -1.0))
-        hits_d = int(win_dnb[bet_dnb].sum())
-        roi_d = float(prof.sum() / n_d)
+    MIN_LIMPIAS = 30
+    if len(sub_limpias) >= MIN_LIMPIAS:
+        _evaluar(sub_limpias.copy(), features, "LIMPIAS (fuente_cuota_live='5dollar')")
+    elif len(sub_hist) > 0:
+        if len(sub_limpias) > 0:
+            print(f"Pocas filas limpias (<{MIN_LIMPIAS}): se muestra ademas el bloque historico/legacy.")
+        if "fuente_cuota_live" in sub_hist.columns:
+            tmp = sub_hist.copy()
+            tmp["_f"] = tmp["fuente_cuota_live"].fillna("(null)").astype(str)
+            print("Desglose historico por fuente_cuota_live:")
+            for f, g in tmp.groupby("_f"):
+                uniq = int(g["partido_id"].nunique()) if "partido_id" in g.columns else -1
+                print(f"  {f}: n={len(g)} partidos_unicos={uniq}")
+        _evaluar(sub_hist.copy(), features, "HISTORICO/LEGACY (cerrado=1, live>1, sin filtro fuente)")
     else:
-        hits_d, roi_d = 0, 0.0
-    print(f"\nDNB_Local estimado (cuota=live_h*(1-1/live_d)): n={n_d} aciertos={hits_d} ROI={roi_d:+.4f}")
+        print("Sin filas evaluables: nada que simular.")
     print(f"Tiempo total: {time.monotonic() - t0:.1f}s", flush=True)
 
 
