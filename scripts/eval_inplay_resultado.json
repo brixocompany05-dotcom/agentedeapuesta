@@ -1,33 +1,33 @@
 {
- "generado_en": "2026-11-28T12:39:00",
- "filas_settled": 1,
+ "generado_en": "2026-11-28T12:55:20",
+ "filas_settled": 4,
  "cruce_liquidacion": {
-  "chequeados": 1,
+  "chequeados": 4,
   "mismatches": 0
  },
  "hipotesis": {
   "H1": {
    "hipotesis": "H1 Desesperación → Over",
    "lado": "over",
-   "n": 0,
+   "n": 1,
    "ganadas": 0,
    "pushes": 0,
-   "perdidas": 0,
-   "yield_pct": 0.0,
+   "perdidas": 1,
+   "yield_pct": -100.0,
    "ic95": 0.0,
-   "cuota_media": null,
+   "cuota_media": 1.75,
    "gate": "INSUFICIENTE"
   },
   "H2": {
    "hipotesis": "H2 Liquidado → Under",
    "lado": "under",
-   "n": 0,
+   "n": 1,
    "ganadas": 0,
    "pushes": 0,
-   "perdidas": 0,
-   "yield_pct": 0.0,
+   "perdidas": 1,
+   "yield_pct": -100.0,
    "ic95": 0.0,
-   "cuota_media": null,
+   "cuota_media": 1.875,
    "gate": "INSUFICIENTE"
   },
   "H2_ge3": {
@@ -57,25 +57,25 @@
   "Over_a_todos": {
    "hipotesis": "Over a TODOS",
    "lado": "over",
-   "n": 1,
-   "ganadas": 1,
+   "n": 4,
+   "ganadas": 3,
    "pushes": 0,
-   "perdidas": 0,
-   "yield_pct": 70.0,
-   "ic95": 0.0,
-   "cuota_media": 1.7,
+   "perdidas": 1,
+   "yield_pct": 41.25,
+   "ic95": 93.24,
+   "cuota_media": 1.85,
    "gate": "INSUFICIENTE"
   },
   "Under_a_todos": {
    "hipotesis": "Under a TODOS",
    "lado": "under",
-   "n": 1,
-   "ganadas": 0,
+   "n": 4,
+   "ganadas": 1,
    "pushes": 0,
-   "perdidas": 1,
-   "yield_pct": -100.0,
-   "ic95": 0.0,
-   "cuota_media": 2.1,
+   "perdidas": 3,
+   "yield_pct": -48.75,
+   "ic95": 100.45,
+   "cuota_media": 1.95,
    "gate": "INSUFICIENTE"
   }
  },
