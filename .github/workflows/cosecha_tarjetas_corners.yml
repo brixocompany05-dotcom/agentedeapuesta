@@ -30,14 +30,17 @@ jobs:
           FIVE_DOLLAR_API_KEY: ${{ secrets.FIVE_DOLLAR_API_KEY }}
         run: node scripts/cosechar_tarjetas_corners.js
 
-      - name: Persistir dataset (commit-back)
+      - name: Persistir dataset (add + commit, luego pull --rebase y push)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          # patrón fab8513: commit ANTES del rebase (un pull --rebase con cambios
+          # unstaged aborta con exit 128); sin cambios sale con exit 0
           git add datos/dataset_tarjetas_corners.jsonl
           if git diff --cached --quiet; then
             echo "Dataset sin cambios: nada que commitear."
-          else
-            git commit -m "cosecha tarjetas/corners $(date -u +%Y-%m-%dT%H:%MZ)"
-            git push
+            exit 0
           fi
+          git commit -m "cosecha tarjetas/corners $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull --rebase origin main
+          git push

@@ -2,8 +2,10 @@ name: Snapshot in-play de córners
 
 on:
   schedule:
-    # 2 corridas/hora en la franja pico Europa + América (24 corridas/día)
-    - cron: '10,40 12-23 * * *'
+    # Fines de semana (sáb y dom): toda la franja 12-23 UTC (24 corridas/día por día)
+    - cron: '10,40 12-23 * * 0,6'
+    # Lunes a viernes: solo Europa noche + América (12 corridas/día)
+    - cron: '10,40 17-23 * * 1-5'
   workflow_dispatch:
 
 permissions:
