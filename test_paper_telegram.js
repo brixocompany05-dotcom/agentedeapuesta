@@ -42,6 +42,22 @@ test('paper nuevas formatea jugada y veto', () => {
     assert.match(txt, /Sin cuota real/);
 });
 
+test('paper calibracion muestra muestra, modelo vs mercado y veredicto', () => {
+    const txt = PT.formatearCalibracion({
+        muestraTotalCerrada: 13,
+        muestra1X2ConCuotaLive: 5,
+        minimoRequerido: 100,
+        unoX2: { modelo: { logLoss: 2.268 }, mercado: { logLoss: 1.918 }, deltaLogLossModeloMenosMercado: 0.3502 },
+        siguienteGol: { brier: 0.0762, n: 6 },
+        veredicto: 'MUESTRA_INSUFICIENTE_NO_CALIBRAR',
+        nota: 'No se ajusta nada con esta muestra.'
+    });
+    assert.match(txt, /5\/100/);
+    assert.match(txt, /2\.268/);
+    assert.match(txt, /MUESTRA_INSUFICIENTE_NO_CALIBRAR/);
+    assert.match(txt, /No se ajusta nada/);
+});
+
 test('paper cierre formatea profit y yield', () => {
     const txt = PT.formatearCierre('Pre-partido', {
         resueltas: 3, ganadas: 2, perdidas: 1, nulas: 0,

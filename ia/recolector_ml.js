@@ -71,7 +71,9 @@ async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = n
             const lote = filtrados.slice(i, i + 4);
             await Promise.all(lote.map(async (p) => {
                 try {
-                    const info = await ESPN.obtenerResumenEnVivoESPN(p.id, { usarFiveDollar: false, soloFiveDollarCache: true });
+                    // Necesitamos cuota live real para calibrar. Antes se pedía
+                    // solo caché y por eso casi no se guardaban precios live.
+                    const info = await ESPN.obtenerResumenEnVivoESPN(p.id, { usarFiveDollar: true, soloFiveDollarCache: false });
                     if (!info?.esEnVivo || !info?.telemetriaDisponible) return;
                     const baseCruda = estimarFuerzaBase({
                         ligaId: info.ligaId,

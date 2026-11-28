@@ -42,6 +42,18 @@ const {
     describirTendenciaModelo,
     evaluarRiesgoYSugerencia
 } = require('./modelo_estado');
+
+function avisoCalibracionLive() {
+    try {
+        const C = require('../calibracion_vivo');
+        const e = C.estadoCalibracion();
+        if (!e || e.veredicto !== 'MUESTRA_INSUFICIENTE_NO_CALIBRAR') return '';
+        const n = Number(e.muestra1X2ConCuotaLive) || 0;
+        return `⚠️ <i>Calibración live: ${n}/${e.minimoRequerido || 100} observaciones con cuota. No usar para apostar.</i>\n`;
+    } catch (_) {
+        return '';
+    }
+}
 const {
     analizarPartidoEnVivo,
     escanearRadarEnVivo,
@@ -94,11 +106,12 @@ function formatearAnalisisEnVivo(analisis) {
         : (riesgo?.resumen ? `\n<b>Base:</b> ${String(riesgo.resumen).replace(/1\.er/gi, '1er')}` : '');
 
     const avisoGate = avisoGateModelo();
+    const avisoCalib = avisoCalibracionLive();
     if (!seleccion.operar) {
         const estado = seleccion.decision ? `\n⛔ <b>${seleccion.decision}</b>` : '';
         // No mostrar la inclinación de mercado como si fuera una jugada.
         // Si la IA vetó, solo queda la proyección del marcador y el motivo.
-        return `${avisoGate}${encabezado}${lineaTendencia}${estado}\n<b>SIN JUGADA</b> | Riesgo: ALTO${lineaPorQue}${lineaIncidencias}${datosCancha}`
+        return `${avisoGate}${avisoCalib}${encabezado}${lineaTendencia}${estado}\n<b>SIN JUGADA</b> | Riesgo: ALTO${lineaPorQue}${lineaIncidencias}${datosCancha}`
             .replace(/1\.er/gi, '1er')
             .replace(/%/g, ' pct')
             .replace(/@(\d)/g, '$1');
@@ -138,7 +151,7 @@ function formatearAnalisisEnVivo(analisis) {
         seleccion.datosRevalidacion ? `\n🕐 <i>${seleccion.datosRevalidacion}</i>` : ''
     ].filter(Boolean).join('');
 
-    return `${avisoGate}${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${stakeLinea}${alt}${lineaPorQue}${notaAlerta}${notaSinIA}${notaRechazoIA}${analisisIA}${lineaIncidencias}${datosCancha}`
+    return `${avisoGate}${avisoCalib}${encabezado}${lineaTendencia}\n<b>${etiquetaJugada}:</b> ${j.jugadaLimpia}${cuotaTxt} | Riesgo: ${riesgo.nivel}${stakeLinea}${alt}${lineaPorQue}${notaAlerta}${notaSinIA}${notaRechazoIA}${analisisIA}${lineaIncidencias}${datosCancha}`
         .replace(/1\.er/gi, '1er')
         .replace(/%/g, ' pct')
         .replace(/@(\d)/g, '$1');

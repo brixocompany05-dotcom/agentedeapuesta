@@ -64,7 +64,7 @@ function formatearEstado(preResumen = null, radarResumen = null) {
         `<b>Live:</b> ${r.decisiones || 0} jugadas · ${r.resueltas || 0} resueltas`,
         '<i>Sin dinero real · Gate cerrado</i>',
         '',
-        'Comandos: /paper lista · /paper run · /paper cierre · /paper radar · /paper radar cierre'
+        'Comandos: /paper lista · /paper run · /paper cierre · /paper calibracion · /paper radar · /paper radar cierre'
     ].join('\n');
 }
 
@@ -131,6 +131,31 @@ function formatearNuevas(nuevas) {
         return `• ${esc(d.local)} vs ${esc(d.visita)} — <b>${esc(d.final.jugada || d.final.clave)}</b> @ ${d.final.cuota}${ia}`;
     });
     return `${lineas.join('\n')}\n\n<i>Guardado en paper. Sin dinero real.</i>`;
+}
+
+function formatearCalibracion(resumen = null) {
+    let e = resumen;
+    if (!e) {
+        try { e = require('./calibracion_vivo').estadoCalibracion(); } catch (_) { e = null; }
+    }
+    if (!e) {
+        return '📐 <b>CALIBRACIÓN LIVE</b>\nTodavía no hay reporte. Corré <b>npm run calibracion:vivo</b>.';
+    }
+    const u = e.unoX2;
+    const sg = e.siguienteGol;
+    const lineas = [
+        '📐 <b>CALIBRACIÓN LIVE</b>',
+        `Muestra cerrada: ${e.muestraTotalCerrada || 0} · con cuota live: ${e.muestra1X2ConCuotaLive || 0}/${e.minimoRequerido || 100}`,
+        u
+            ? `1X2 modelo: log-loss ${u.modelo?.logLoss ?? 'n/d'} · mercado: ${u.mercado?.logLoss ?? 'n/d'} · Δ ${u.deltaLogLossModeloMenosMercado ?? 'n/d'}`
+            : '1X2: sin muestra con cuota live',
+        sg
+            ? `Siguiente gol: Brier ${sg.brier ?? 'n/d'} (n=${sg.n ?? 0})`
+            : 'Siguiente gol: sin muestra',
+        `<b>Veredicto:</b> ${e.veredicto || 'n/d'}`,
+        `<i>${e.nota || 'No se ajusta nada con muestra insuficiente.'}</i>`
+    ];
+    return lineas.join('\n');
 }
 
 function formatearCierre(nombre, r) {
@@ -215,6 +240,7 @@ module.exports = {
     formatearEstado,
     formatearLista,
     formatearNuevas,
+    formatearCalibracion,
     formatearCierre,
     ejecutarPre,
     ejecutarRadar,

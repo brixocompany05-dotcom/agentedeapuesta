@@ -31,6 +31,7 @@ Ganarle al mercado de fútbol con un modelo pre-partido. No alcanza con "predeci
 | Bajas/rotación (señal parcial) | Correlación parcial −0,25 con el mercado | Señal débil; ampliar muestra |
 | Modelo sin XI en LaLiga 2025-26 | 0,9345 vs cierre 0,9484; CLV −1,51%; yield +6,32% (IC incluye 0) | No es edge monetizable |
 | Paper agent multi-mercado (28–30 nov) | 9 partidos: 3 Over 2.5 con cuota real, 6 vetos | Pendiente de cierre/CLV |
+| Calibración live (13 cerradas, 5 con cuota) | Modelo 2,268 vs mercado 1,918; Δ +0,350 | Muestra insuficiente; señal negativa |
 | Gate de producción | 0,96554 vs 0,96322; yield −5,34% | Rechazado |
 
 Ninguna prueba dio una ventaja estable. Las que parecían positivas se cayeron al ampliar la muestra.
@@ -53,9 +54,9 @@ Una liga sirve para reducir variables y poder auditar: un fixture, un conjunto d
 
 ## 6. Próximo paso concreto
 
-1. Cerrar el primer lote del paper agent el 30/11 y medir **CLV/yield**.
-2. Si el CLV es positivo, ampliar la muestra forward; si no, se para.
-3. En paralelo, si se quiere, ampliar el análisis de **bajas/rotación** a 200–300 partidos.
+1. Recolectar **100+ observaciones live con cuota real**. Sin eso no se calibra nada.
+2. Cerrar el primer lote del paper agent el 30/11 y medir **CLV/yield**.
+3. Si el CLV es positivo, ampliar la muestra forward; si no, se para.
 4. El gate sigue cerrado y no se apuesta dinero real.
 
 ## 7. Qué no vamos a hacer
@@ -70,3 +71,4 @@ Una liga sirve para reducir variables y poder auditar: un fixture, un conjunto d
 - Recomendar APIs de pago sin que el usuario lo pida explícitamente.
 - Construir una feature de "valor del XI": el mercado ya la pricea (r=0,96).
 - Medir CLV con datos históricos sin cuotas T-1h posteriores al XI.
+- Calibrar el modelo live con menos de 100 observaciones: sería maquillaje.

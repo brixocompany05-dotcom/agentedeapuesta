@@ -55,6 +55,7 @@ Igual con `/vivo` para partidos en curso. La lista queda guardada por chat 15 mi
 - `/paper lista` — últimas jugadas, resultados y vetos.
 - `/paper run` — analiza **1 partido nuevo** de LaLiga con el agente multi-mercado.
 - `/paper cierre` — liquida resultados, profit y CLV.
+- `/paper calibracion` — muestra la calibración live real y su veredicto.
 - `/paper radar` — corre el radar live en paper.
 - `/paper radar cierre` — liquida el live por resultado final (sin CLV).
 
@@ -72,7 +73,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 131 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 136 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -108,6 +109,18 @@ Serie A fue la única con señal positiva, pero por solo 0,0015 y sin estabilida
 - El CLV histórico real no se puede medir sin cuotas T-1h posteriores al XI; requiere forward.
 
 **Conclusión:** no construir una feature de valor del XI. El mercado ya la tiene. El siguiente foco es **bajas/rotación y timing forward**, no más XI bruto.
+
+### Calibración live (muestra real)
+
+`npm run calibracion:vivo` mide el 1X2 del modelo contra la cuota live y la probabilidad de “al menos un gol más” sobre `observaciones_vivo`.
+
+Estado actual: **13 observaciones cerradas, 5 con cuota live**.
+
+- Modelo 1X2: log-loss **2,268** vs mercado **1,918** (Δ +0,350; el modelo está peor).
+- Veredicto: **muestra insuficiente (5/100); no se calibra ni se apuesta**.
+- El colector ahora pide cuota live real a 5Dollar (antes solo usaba caché), para que la muestra crezca.
+
+No se ajusta ningún parámetro con esta muestra. `/paper calibracion` muestra el reporte en Telegram.
 
 ### Paper agent multi-mercado (sin dinero real)
 
