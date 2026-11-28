@@ -1320,9 +1320,12 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                 const dbQuant = require('../../base_datos_quant').obtenerDB();
                 if (dbQuant && info.partidoId) {
                     const pidStr = String(info.partidoId);
+                    // Solo las jugadas oficiales son inmutables (1 por partido).
+                    // Los pronósticos vetados se guardan por minuto para poder
+                    // medir después si el modelo acertaba aunque no se apostara.
                     const yaExiste = seleccion.operar
                         ? dbQuant.prepare(`SELECT 1 FROM predicciones_ia WHERE partido_id = ? AND aprobado = 1 LIMIT 1`).get(pidStr)
-                        : dbQuant.prepare(`SELECT 1 FROM predicciones_ia WHERE partido_id = ? LIMIT 1`).get(pidStr);
+                        : null;
                     if (yaExiste) omitirPredDuplicada = true;
                 }
             } catch (e) {}
@@ -1331,6 +1334,11 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                 const p = [estado.probs.L, estado.probs.E, estado.probs.V];
                 const c = info.cuotas || null;
                 const esUsuarioSnap = origen !== 'CENTINELA';
+                // Si la IA vetó, `seleccion.jugada` es null pero `jugadaVetada`
+                // conserva el mercado que el modelo habría elegido. Se guarda
+                // con aprobado=0 para el historial, nunca como apuesta.
+                const jHist = seleccion.operar ? seleccion.jugada : (seleccion.jugadaVetada || null);
+                const esVetada = !seleccion.operar && Boolean(jHist?.mercado);
                 AA.guardarPrediccion({
                     partidoId: info.partidoId,
                     ligaId: info.ligaId,
@@ -1338,9 +1346,10 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                     visita: info.visitante.nombre,
                     p, pDC: p, pML: p, pQ: p,
                     cuotas: c ? { H: c.H, D: c.D, A: c.A, Over: c.Over, Under: c.Under } : null,
-                    mercado: seleccion.jugada?.mercado || null,
-                    cuota: seleccion.jugada?.cuotaMercado ?? resolverCuotaRealParaMercado(seleccion.jugada, info.cuotas, { minuto: info.minuto, golesActuales: estado.golesActuales }),
+                    mercado: jHist?.mercado || null,
+                    cuota: jHist?.cuotaMercado ?? resolverCuotaRealParaMercado(jHist, info.cuotas, { minuto: info.minuto, golesActuales: estado.golesActuales }),
                     aprobado: seleccion.operar ? 1 : 0,
+                    prediccionVetada: esVetada,
                     motivo: seleccion.decision,
                     minuto: info.minuto,
                     metadata: {
@@ -1350,10 +1359,14 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
                         origenUsuario: esUsuarioSnap ? origen : null,
                         origenFuerza: base.origenFuerza,
                         telemetriaDisponible: info.telemetriaDisponible,
-                        claveJugada: seleccion.jugada?.clave || null,
-                        evEstimado: seleccion.jugada?.ev ?? null,
-                        cuotaEsLive: Boolean(seleccion.jugada?.cuotaEsLive),
-                        timestampCuota: seleccion.jugada?.cuotaEsLive ? new Date().toISOString() : null,
+                        claveJugada: jHist?.clave || null,
+                        evEstimado: jHist?.ev ?? null,
+                        probabilidadModelo: jHist?.prob ?? jHist?.probBruta ?? jHist?.probModelo ?? null,
+                        cuotaEsLive: Boolean(jHist?.cuotaEsLive),
+                        timestampCuota: jHist?.cuotaEsLive ? new Date().toISOString() : null,
+                        prediccionVetada: esVetada,
+                        origenVeto: esVetada ? (seleccion.iaAplicada ? 'IA' : 'MODELO') : null,
+                        razonVeto: esVetada ? (seleccion.razonIA || seleccion.decision || null) : null,
                         marcador: { local: info.local.goles, visitante: info.visitante.goles },
                         golesAlMomento: { local: info.local.goles, visita: info.visitante.goles },
                         statsL: info.statsL,

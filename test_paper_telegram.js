@@ -73,6 +73,34 @@ test('paper eventos muestra categorías e impacto preliminar', () => {
     assert.match(txt, /no es calibración/i);
 });
 
+test('paper vetadas muestra aciertos del modelo y del veto sin tratarlas como apuestas', () => {
+    const txt = PT.formatearVetadas({
+        total: 2,
+        resueltas: 1,
+        aciertos: 1,
+        fallos: 0,
+        tasaAciertoPct: 100,
+        pendientes: 1,
+        porFase: { VIVO: 2 },
+        vetosEvaluados: 1,
+        vetosAcertados: 0,
+        tasaVetoPct: 0,
+        roiOriginalMedio: 0.2,
+        roiMuestra: 2,
+        ultimas: [
+            { local: 'Liverpool', visita: 'Racing', minuto: 58, mercado: 'Visitante', marcadorFinal: '0 - 1', resultado: 'ACERTÓ', vetoAcertado: false },
+            { local: 'A', visita: 'B', minuto: 30, mercado: 'Local', marcadorFinal: null, resultado: 'PENDIENTE', vetoAcertado: null }
+        ]
+    });
+    assert.match(txt, /HISTORIAL DE VETOS IA/);
+    assert.match(txt, /100 pct/);
+    assert.match(txt, /MODELO ACERTÓ/);
+    assert.match(txt, /VETO FALLÓ/);
+    assert.match(txt, /ROI hipotético del modelo: \+0\.2 u/);
+    assert.match(txt, /PENDIENTE/);
+    assert.match(txt, /No son apuestas/);
+});
+
 test('paper cierre formatea profit y yield', () => {
     const txt = PT.formatearCierre('Pre-partido', {
         resueltas: 3, ganadas: 2, perdidas: 1, nulas: 0,

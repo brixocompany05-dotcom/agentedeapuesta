@@ -746,8 +746,19 @@ function aplicarDecisionIA(analisis, dec, esEnVivo = false) {
     const agregarMotivo = (txt) => { sel.motivos = [txt, ...(sel.motivos || [])]; };
 
     if (decNorm.operar === false) {
+        // Guardamos la mejor jugada del modelo ANTES de borrar `sel.jugada`.
+        // Aunque la IA vete la apuesta, el pronóstico queda para el historial y
+        // luego se evalúa con el resultado real.
+        const oficial = normalizarCandidatoIA(sel.jugada);
+        const candidatoVetado = (oficial && oficial.mercado && Number(oficial.cuotaMercado) > 1.01)
+            ? oficial
+            : (pool
+                .filter(c => c.mercado && Number(c.cuotaMercado) > 1.01 && !c.bloqueo)
+                .sort((a, b) => (Number(b.ev) || 0) - (Number(a.ev) || 0))[0] || null);
+
         sel.operar = false;
         sel.decision = esEnVivo ? 'VETADO POR IA EN TIEMPO REAL' : 'PREVIA DESCARTADA POR IA';
+        sel.jugadaVetada = candidatoVetado;
         sel.jugada = null;
         sel.alternativa = null;
         sel.iaAplicada = true;
@@ -1027,9 +1038,24 @@ async function evaluarPartidoIndividualIA(analisis, {
         aplicarDecisionIA(analisis, dec, esEnVivo);
         if (analisis.seleccion) analisis.seleccion.thinkingActivo = true;
         const origenIA = analisis?.seleccion?.origen || null;
-        const jOrigEfectivo = jOrig || (origenIA === 'RESCATE_IA' && analisis?.seleccion?.jugada
-            ? { ...analisis.seleccion.jugada }
-            : null);
+        const jOrigEfectivo = jOrig
+            || (origenIA === 'RESCATE_IA' && analisis?.seleccion?.jugada
+                ? { ...analisis.seleccion.jugada }
+                : null)
+            || (analisis?.seleccion?.jugadaVetada
+                ? { ...analisis.seleccion.jugadaVetada }
+                : null);
+        if (dec.operar === false && analisis?.seleccion?.jugadaVetada) {
+            try {
+                require('../auto_alimentacion').marcarPrediccionVetada({
+                    partidoId: analisis.info?.partidoId,
+                    minuto: analisis.estado?.minuto ?? analisis.info?.minuto,
+                    jugada: analisis.seleccion.jugadaVetada,
+                    razon: dec.razon || null,
+                    dbOverride
+                });
+            } catch (_) {}
+        }
         AUD_IA.registrarDecisionIA(analisis, jOrigEfectivo, dec, {
             esEnVivo,
             thinkingActivo: true,
@@ -1094,9 +1120,24 @@ async function auditarTicketManual(entradas = [], opts = {}) {
         aplicarDecisionIA(e.analisis, dec, Boolean(e.esVivoPata));
         if (e.analisis.seleccion) e.analisis.seleccion.thinkingActivo = true;
         const origenIA = e.analisis?.seleccion?.origen || null;
-        const jOrig = jOrigReal || (origenIA === 'RESCATE_IA' && e.analisis?.seleccion?.jugada
-            ? { ...e.analisis.seleccion.jugada }
-            : null);
+        const jOrig = jOrigReal
+            || (origenIA === 'RESCATE_IA' && e.analisis?.seleccion?.jugada
+                ? { ...e.analisis.seleccion.jugada }
+                : null)
+            || (e.analisis?.seleccion?.jugadaVetada
+                ? { ...e.analisis.seleccion.jugadaVetada }
+                : null);
+        if (dec.operar === false && e.analisis?.seleccion?.jugadaVetada) {
+            try {
+                require('../auto_alimentacion').marcarPrediccionVetada({
+                    partidoId: e.analisis.info?.partidoId,
+                    minuto: e.analisis.estado?.minuto ?? e.analisis.info?.minuto,
+                    jugada: e.analisis.seleccion.jugadaVetada,
+                    razon: dec.razon || null,
+                    dbOverride: opts.dbOverride || null
+                });
+            } catch (_) {}
+        }
         if (jOrig) {
             AUD_IA.registrarDecisionIA(e.analisis, jOrig, dec, {
                 esEnVivo: Boolean(e.esVivoPata),

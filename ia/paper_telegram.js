@@ -7,6 +7,9 @@
  * - /paper lista     -> últimas decisiones
  * - /paper run       -> analiza 1 partido nuevo de LaLiga (paper)
  * - /paper cierre    -> liquida el pre-partido
+ * - /paper calibracion -> calibración live vs mercado
+ * - /paper eventos   -> eventos live y su impacto preliminar
+ * - /paper vetadas   -> historial de vetos IA y acierto del modelo
  * - /paper radar     -> corre el radar live en paper
  * - /paper radar cierre -> liquida el live
  *
@@ -64,7 +67,7 @@ function formatearEstado(preResumen = null, radarResumen = null) {
         `<b>Live:</b> ${r.decisiones || 0} jugadas · ${r.resueltas || 0} resueltas`,
         '<i>Sin dinero real · Gate cerrado</i>',
         '',
-        'Comandos: /paper lista · /paper run · /paper cierre · /paper calibracion · /paper eventos · /paper radar · /paper radar cierre'
+        'Comandos: /paper lista · /paper run · /paper cierre · /paper calibracion · /paper eventos · /paper vetadas · /paper radar · /paper radar cierre'
     ].join('\n');
 }
 
@@ -194,6 +197,42 @@ function formatearEventos(resumen = null) {
     return lineas.join('\n');
 }
 
+function formatearVetadas(resumen = null) {
+    let r = resumen;
+    if (!r) {
+        try { r = require('./auditoria_ia').resumenVetosIA({ limite: 8 }); } catch (_) { r = null; }
+    }
+    if (!r || !r.total) {
+        return '📚 <b>HISTORIAL DE VETOS IA</b>\nTodavía no hay vetos guardados. Se registran cuando la IA dice SIN JUGADA y el modelo tenía una jugada.';
+    }
+    const tasa = (r.tasaAciertoPct === null || r.tasaAciertoPct === undefined) ? 'n/d' : `${r.tasaAciertoPct} pct`;
+    const tasaVeto = (r.tasaVetoPct === null || r.tasaVetoPct === undefined) ? 'n/d' : `${r.tasaVetoPct} pct`;
+    const fases = r.porFase
+        ? ` · VIVO ${r.porFase.VIVO || 0} / PREVIA ${r.porFase.PREVIA || 0}`
+        : '';
+    const lineas = [
+        '📚 <b>HISTORIAL DE VETOS IA</b>',
+        `Modelo: ${r.total} pronósticos${fases} · Resueltos: ${r.resueltos} · Acertó: ${r.aciertos} (${tasa}) · Falló: ${r.fallos || 0} · Pendientes: ${r.pendientes}`,
+        `Veto IA: correcto en ${r.vetosAcertados || 0} de ${r.vetosEvaluados || 0} (${tasaVeto})`,
+        ...(r.roiMuestra ? [`ROI hipotético del modelo: ${Number(r.roiOriginalMedio) >= 0 ? '+' : ''}${r.roiOriginalMedio} u por pronóstico (n=${r.roiMuestra})`] : []),
+        '<i>No son apuestas. Se mide si el modelo tenía razón y si el veto de la IA fue correcto.</i>'
+    ];
+    for (const x of (r.ultimas || [])) {
+        const min = Number.isFinite(Number(x.minuto)) ? `${Number(x.minuto)}'` : '-';
+        const final = x.marcadorFinal ? ` · final ${esc(x.marcadorFinal)}` : '';
+        const res = x.resultado === 'ACERTÓ'
+            ? '✅ MODELO ACERTÓ'
+            : (x.resultado === 'FALLÓ'
+                ? '❌ MODELO FALLÓ'
+                : (x.resultado === 'NULA' ? '➖ NULA' : (x.resultado === 'SIN DATO' ? '❔ SIN DATO' : '⏳ PENDIENTE')));
+        const veto = x.vetoAcertado === true
+            ? ' · VETO CORRECTO'
+            : (x.vetoAcertado === false ? ' · VETO FALLÓ' : '');
+        lineas.push(`• ${esc(x.local)} vs ${esc(x.visita)} (${min}) — ${esc(x.mercado)}${final} · ${res}${veto}`);
+    }
+    return lineas.join('\n');
+}
+
 function formatearCierre(nombre, r) {
     if (!r) return `No se pudo cerrar ${nombre}.`;
     const clv = r.clvMedioPct !== undefined && r.clvMedioPct !== null
@@ -278,6 +317,7 @@ module.exports = {
     formatearNuevas,
     formatearCalibracion,
     formatearEventos,
+    formatearVetadas,
     formatearCierre,
     ejecutarPre,
     ejecutarRadar,

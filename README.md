@@ -56,7 +56,8 @@ Igual con `/vivo` para partidos en curso. La lista queda guardada por chat 15 mi
 - `/paper run` — analiza **1 partido nuevo** de LaLiga con el agente multi-mercado.
 - `/paper cierre` — liquida resultados, profit y CLV.
 - `/paper calibracion` — muestra la calibración live real y su veredicto.
-- `/paper eventos` — eventos live registrados (penales, rojas, cambios, lesiones, VAR) y su impacto preliminar.
+- `/paper eventos` - eventos live registrados (penales, rojas, cambios, lesiones, VAR) y su impacto preliminar.
+- `/paper vetadas` - historial de vetos IA: si el modelo acertaba y si el veto fue correcto.
 - `/paper radar` — corre el radar live en paper.
 - `/paper radar cierre` — liquida el live por resultado final (sin CLV).
 
@@ -74,7 +75,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 144 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 150 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -137,6 +138,25 @@ También se corrigió un fallo del colector: las observaciones guardaban `live_h
 Estado actual: **40 eventos capturados** en la primera corrida real (21 cambios, 7 amarillas, 3 rojas, 2 lesiones, 1 penal, 1 gol). La muestra por tipo es insuficiente para concluir nada. No se calibró ningún multiplicador de evento.
 
 Límite honesto: registrar el evento no crea edge. El edge solo existiría si el modelo cuantifica mejor que el mercado cuánto cambia la probabilidad, y eso todavía no está demostrado.
+
+### Historial de vetos IA (sin apuesta)
+
+Cuando la IA veta, la jugada original del modelo no se pierde. `decisiones_ia` guarda:
+
+- mercado y clave original,
+- cuota y probabilidad del modelo,
+- minuto y marcador al momento del veto,
+- razón del veto.
+
+Al cerrar el partido, el centinela calcula `outcome_original` (si el modelo tenía razón) y `veto_acertado` (si la IA hizo bien en vetar). `/paper vetadas` muestra ambos:
+
+- **Modelo acertó/falló**: mide la calidad del pronóstico.
+- **Veto correcto/falló**: mide si la IA evitó una pérdida o botó un ganador.
+- **ROI hipotético del modelo**: retorno medio por pronóstico con la cuota original. No es una apuesta ni dinero real.
+
+Además, si la IA veta después de que el modelo ya había guardado el snapshot en `predicciones_ia`, se corrige a `aprobado=0` y `prediccion_vetada=1`, para que el cierre no lo confunda con una apuesta aprobada.
+
+Estado local: **24 vetos registrados, pendientes de cierre**. La muestra todavía no permite concluir si el modelo o el veto son mejores. No son apuestas y no tocan el gate.
 
 ### Paper agent multi-mercado (sin dinero real)
 

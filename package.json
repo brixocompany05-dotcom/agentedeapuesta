@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node index.js",
     "entrenar": "node ia/entrenar.js",
-    "test": "node --test test_vivo_global.js test_rentabilidad_kelly.js test_menu_partidos.js test_piloto_xi.js test_paper_agent.js test_paper_radar.js test_paper_telegram.js test_calibracion_vivo.js test_eventos_vivo.js test_recolector_ml.js",
+    "test": "node --test test_vivo_global.js test_rentabilidad_kelly.js test_menu_partidos.js test_piloto_xi.js test_paper_agent.js test_paper_radar.js test_paper_telegram.js test_calibracion_vivo.js test_eventos_vivo.js test_recolector_ml.js test_historial_vetadas.js",
     "check": "node scripts/check_syntax.js",
     "backup": "node ia/backup_sqlite.js",
     "ablation": "node ia/ablation_previa.js",

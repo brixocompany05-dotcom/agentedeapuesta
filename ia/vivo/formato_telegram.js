@@ -78,7 +78,7 @@ function formatearAnalisisEnVivo(analisis) {
     const encabezado = `<b>${info.local.nombre} ${marcador} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"} | ${ligaVis})`;
 
     const tendencia = describirTendenciaModelo(analisis);
-    const lineaTendencia = tendencia ? `\n<b>Proyección:</b> ${tendencia}` : '';
+    const lineaTendencia = tendencia ? `\n<b>Lectura del modelo (no es apuesta):</b> ${tendencia}` : '';
     const riesgo = evaluarRiesgoYSugerencia(analisis);
 
     const incTxt = resumirIncidenciasVivas(info);
@@ -111,7 +111,11 @@ function formatearAnalisisEnVivo(analisis) {
         const estado = seleccion.decision ? `\n⛔ <b>${seleccion.decision}</b>` : '';
         // No mostrar la inclinación de mercado como si fuera una jugada.
         // Si la IA vetó, solo queda la proyección del marcador y el motivo.
-        return `${avisoGate}${avisoCalib}${encabezado}${lineaTendencia}${estado}\n<b>SIN JUGADA</b> | Riesgo: ALTO${lineaPorQue}${lineaIncidencias}${datosCancha}`
+        const aclaracionVeto = '\n<b>Qué significa:</b> el veto es sobre apostar, no sobre quién gana.';
+        const lineaHistorial = seleccion.jugadaVetada
+            ? '\n<i>El pronóstico del modelo quedó guardado en el historial, sin apuesta.</i>'
+            : '';
+        return `${avisoGate}${avisoCalib}${encabezado}${lineaTendencia}${estado}\n<b>SIN JUGADA</b> | Riesgo: ALTO${aclaracionVeto}${lineaPorQue}${lineaHistorial}${lineaIncidencias}${datosCancha}`
             .replace(/1\.er/gi, '1er')
             .replace(/%/g, ' pct')
             .replace(/@(\d)/g, '$1');

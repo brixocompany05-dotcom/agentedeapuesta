@@ -639,6 +639,108 @@ function formatearAuditoriaIATexto(res) {
     return lineas.join('\n');
 }
 
+/**
+ * Historial de vetos IA: qué jugada original tenía el modelo, si acertó y si
+ * el veto de la IA fue correcto. No son apuestas; es memoria de decisiones.
+ */
+function resumenVetosIA({ limite = 10, dbOverride = null } = {}) {
+    const vacio = {
+        total: 0, resueltos: 0, aciertos: 0, fallos: 0, nulas: 0,
+        pendientes: 0, sinDato: 0, tasaAciertoPct: null, porFase: {},
+        vetosEvaluados: 0, vetosAcertados: 0, tasaVetoPct: null,
+        roiOriginalMedio: null, roiMuestra: 0, ultimas: []
+    };
+    try {
+        const db = asegurarTablaDecisionesIA(dbOverride);
+        const filas = db.prepare(`
+            SELECT id, partido_id, liga_nombre, local, visitante, fase,
+                   minuto_decision, clave_original, mercado_original, cuota_original,
+                   prob_original, goles_momento_l, goles_momento_v, razon, cerrado,
+                   goles_l, goles_v, outcome_original, veto_acertado, roi_original,
+                   creado_el, cerrado_el
+            FROM decisiones_ia
+            WHERE tipo = 'VETO'
+            ORDER BY COALESCE(cerrado_el, creado_el) DESC
+        `).all();
+
+        const clasificar = (outcome) => {
+            const o = String(outcome || '').toUpperCase();
+            if (o === 'GANADA' || o === 'MEDIA_GANADA') return 'ACERTÓ';
+            if (o === 'PERDIDA' || o === 'MEDIA_PERDIDA') return 'FALLÓ';
+            if (o === 'PUSH') return 'NULA';
+            return null;
+        };
+
+        const items = filas.map(f => {
+            const closed = Number(f.cerrado) === 1;
+            const base = clasificar(f.outcome_original);
+            const resultado = !closed ? 'PENDIENTE' : (base || 'SIN DATO');
+            const final = closed && Number.isFinite(Number(f.goles_l)) && Number.isFinite(Number(f.goles_v))
+                ? `${Number(f.goles_l)} - ${Number(f.goles_v)}`
+                : null;
+            return {
+                id: f.id,
+                partidoId: f.partido_id,
+                liga: f.liga_nombre,
+                local: f.local,
+                visita: f.visitante,
+                fase: f.fase,
+                minuto: f.minuto_decision,
+                clave: f.clave_original,
+                mercado: f.mercado_original || f.clave_original,
+                cuota: f.cuota_original,
+                probabilidad: f.prob_original,
+                marcadorAlMomento: (Number.isFinite(Number(f.goles_momento_l)) && Number.isFinite(Number(f.goles_momento_v)))
+                    ? `${Number(f.goles_momento_l)} - ${Number(f.goles_momento_v)}`
+                    : null,
+                marcadorFinal: final,
+                resultado,
+                vetoAcertado: (f.veto_acertado === null || f.veto_acertado === undefined)
+                    ? null
+                    : Number(f.veto_acertado) === 1,
+                roiOriginal: Number.isFinite(Number(f.roi_original)) ? Number(f.roi_original) : null,
+                razon: f.razon || null,
+                fecha: f.cerrado_el || f.creado_el
+            };
+        });
+
+        const resueltos = items.filter(x => x.resultado === 'ACERTÓ' || x.resultado === 'FALLÓ');
+        const aciertos = items.filter(x => x.resultado === 'ACERTÓ').length;
+        const fallos = items.filter(x => x.resultado === 'FALLÓ').length;
+        const vetosEvaluados = items.filter(x => x.vetoAcertado !== null).length;
+        const vetosAcertados = items.filter(x => x.vetoAcertado === true).length;
+        const conRoi = items.filter(x => x.roiOriginal !== null && x.resultado !== 'PENDIENTE' && x.resultado !== 'SIN DATO');
+        const roiOriginalMedio = conRoi.length
+            ? +(conRoi.reduce((s, x) => s + x.roiOriginal, 0) / conRoi.length).toFixed(3)
+            : null;
+        const porFase = items.reduce((acc, x) => {
+            const f = x.fase || 'OTRA';
+            acc[f] = (acc[f] || 0) + 1;
+            return acc;
+        }, {});
+
+        return {
+            total: items.length,
+            porFase,
+            resueltos: resueltos.length,
+            aciertos,
+            fallos,
+            nulas: items.filter(x => x.resultado === 'NULA').length,
+            pendientes: items.filter(x => x.resultado === 'PENDIENTE').length,
+            sinDato: items.filter(x => x.resultado === 'SIN DATO').length,
+            tasaAciertoPct: resueltos.length ? +((aciertos / resueltos.length) * 100).toFixed(1) : null,
+            vetosEvaluados,
+            vetosAcertados,
+            tasaVetoPct: vetosEvaluados ? +((vetosAcertados / vetosEvaluados) * 100).toFixed(1) : null,
+            roiOriginalMedio,
+            roiMuestra: conRoi.length,
+            ultimas: items.slice(0, Math.max(1, Number(limite) || 10))
+        };
+    } catch (_) {
+        return vacio;
+    }
+}
+
 module.exports = {
     CRITERIO_DECISION_IA,
     asegurarTablaDecisionesIA,
@@ -649,5 +751,6 @@ module.exports = {
     cerrarDecisionesPartido,
     obtenerResumenAuditoriaIA,
     generarMemoriaParaPrompt,
-    formatearAuditoriaIATexto
+    formatearAuditoriaIATexto,
+    resumenVetosIA
 };

@@ -165,7 +165,7 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
     }
 
     // Paper trading: estado, lista, corrida y cierre. Sin dinero real.
-    const mPaper = texto.match(/^\/?paper(?:\s+(run|lista|cierre|calibracion|eventos|radar(?:\s+cierre)?))?$/i);
+    const mPaper = texto.match(/^\/?paper(?:\s+(run|lista|cierre|calibracion|eventos|vetadas|radar(?:\s+cierre)?))?$/i);
     if (mPaper) {
         const PAPER = require('./ia/paper_telegram');
         const sub = String(mPaper[1] || '').replace(/\s+/g, ' ').trim();
@@ -175,6 +175,7 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
         if (sub === 'cierre') return (await PAPER.cerrarPre()).texto;
         if (sub === 'calibracion') return PAPER.formatearCalibracion();
         if (sub === 'eventos') return PAPER.formatearEventos();
+        if (sub === 'vetadas') return PAPER.formatearVetadas();
         if (sub === 'radar') return (await PAPER.ejecutarRadar({ tanda: 3 })).texto;
         if (sub === 'radar cierre') return (await PAPER.cerrarRadar()).texto;
     }

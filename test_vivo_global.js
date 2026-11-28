@@ -883,7 +883,7 @@ test('separa proyección del algoritmo vs decisión operativa aún cuando no rec
     assert.equal(tend.includes('%'), false);
 
     const htmlWait = VIVO.formatearAnalisisEnVivo(analisisWait);
-    assert.match(htmlWait, /Proyección:/);
+    assert.match(htmlWait, /Lectura del modelo \(no es apuesta\):/);
     assert.match(htmlWait, /empate/i);
     assert.equal(htmlWait.includes('%'), false);
 
@@ -1238,7 +1238,7 @@ test('23. Arranque: bloquea min <15 sin ritmo y desde min 16 con llegadas reales
     assert.match(sel26.jugada.clave, /^(L|DNB_L|1X|OVER_1\.5|OVER_2\.5|HT_OVER_0\.5|PROX_GOL_L)$/);
 
     const html16 = VIVO.formatearAnalisisEnVivo({ info: info26, estado: est26, formaL, formaV, seleccion: sel26 });
-    assert.match(html16, /Proyección:/);
+    assert.match(html16, /Lectura del modelo \(no es apuesta\):/);
     assert.match(html16, /Al descanso \(1T\):/);
     assert.match(html16, /PRONÓSTICO:/);
     assert.equal(/Cuota min\./.test(html16), false, 'No debe inventar Cuota min.');
@@ -1425,11 +1425,14 @@ test('28. Medición real de riesgo (BAJO/MEDIO/ALTO) y sugerencia de si arriesga
             operar: false,
             decision: 'VETADO POR IA EN TIEMPO REAL',
             razonIA: 'Sin candidatos válidos.',
-            inclinacion: { jugadaLimpia: 'Más de 3.5 Goles' }
+            inclinacion: { jugadaLimpia: 'Más de 3.5 Goles' },
+            jugadaVetada: { clave: 'OVER_3.5', mercado: 'Más de 3.5 Goles', cuotaMercado: 2.1 }
         }
     });
     assert.match(htmlVeto, /VETADO POR IA EN TIEMPO REAL/);
     assert.match(htmlVeto, /SIN JUGADA/);
+    assert.match(htmlVeto, /el veto es sobre apostar, no sobre quién gana/i);
+    assert.match(htmlVeto, /quedó guardado en el historial/i);
     assert.equal(htmlVeto.includes('3.5 Goles'), false);
     assert.equal(htmlNoOp.includes('%'), false);
     assert.equal(/@\d/.test(htmlNoOp), false);
@@ -4882,6 +4885,8 @@ test('93. IA en modo veto: no cambia ni rescata; solo puede vetar', () => {
         assert.match(op.seleccion.iaRechazoCambio, /modo veto/i);
         IA_TR.aplicarDecisionIA(op, { id: 'VETO1', operar: false, razon: 'veto' }, false);
         assert.equal(op.seleccion.operar, false);
+        assert.equal(op.seleccion.jugadaVetada.clave, 'L');
+        assert.equal(op.seleccion.jugadaVetada.mercado, 'Gana A');
     } finally {
         process.env.IA_PERMITIR_CAMBIOS = prev ?? '1';
     }

@@ -51,6 +51,7 @@ function asegurarTablas() {
             prob_q_local REAL, prob_q_empate REAL, prob_q_visita REAL,
             joint6_json TEXT, cuotas_json TEXT,
             mercado TEXT, cuota REAL, aprobado INTEGER, motivo TEXT,
+            prediccion_vetada INTEGER DEFAULT 0,
             marcador_final TEXT, y_real INTEGER, acierto INTEGER, log_loss REAL,
             minuto INTEGER, metadata_json TEXT,
             fecha_analisis TEXT, fecha_resultado TEXT
@@ -74,6 +75,7 @@ function asegurarTablas() {
     if (!cp.includes('acierto_vivo')) db.exec(`ALTER TABLE predicciones_ia ADD COLUMN acierto_vivo INTEGER`);
     if (!cp.includes('precio_cambio')) db.exec(`ALTER TABLE predicciones_ia ADD COLUMN precio_cambio INTEGER DEFAULT 0`);
     if (!cp.includes('precios_reales')) db.exec(`ALTER TABLE predicciones_ia ADD COLUMN precios_reales INTEGER DEFAULT 0`);
+    if (!cp.includes('prediccion_vetada')) db.exec(`ALTER TABLE predicciones_ia ADD COLUMN prediccion_vetada INTEGER DEFAULT 0`);
 }
 
 /**
@@ -199,9 +201,9 @@ function parsearCuotasJson(raw) {
 }
 
 /** Guarda la predicción ANTES de conocer el resultado (combustible del aprendizaje). */
-function guardarPrediccion(reg) {
-    asegurarTablas();
-    const db = bd();
+function guardarPrediccion(reg, dbOverride = null) {
+    if (!dbOverride) asegurarTablas();
+    const db = dbOverride || bd();
     const pidStr = String(reg.partidoId || '');
 
     // Regla estricta: si este partido ya tiene una jugada oficial (aprobado=1),
@@ -232,8 +234,8 @@ function guardarPrediccion(reg) {
             prob_ml_local, prob_ml_empate, prob_ml_visita,
             prob_q_local, prob_q_empate, prob_q_visita,
             joint6_json, cuotas_json, mercado, cuota, aprobado, motivo,
-            minuto, metadata_json, fecha_analisis
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            prediccion_vetada, minuto, metadata_json, fecha_analisis
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET
             prob_local=excluded.prob_local, prob_empate=excluded.prob_empate,
             prob_visita=excluded.prob_visita,
@@ -246,6 +248,7 @@ function guardarPrediccion(reg) {
             joint6_json=excluded.joint6_json, cuotas_json=excluded.cuotas_json,
             mercado=excluded.mercado, cuota=excluded.cuota,
             aprobado=excluded.aprobado, motivo=excluded.motivo,
+            prediccion_vetada=excluded.prediccion_vetada,
             minuto=excluded.minuto, metadata_json=excluded.metadata_json,
             fecha_analisis=excluded.fecha_analisis
     `).run(
@@ -255,6 +258,7 @@ function guardarPrediccion(reg) {
         reg.joint6 ? JSON.stringify(reg.joint6) : null,
         reg.cuotas ? JSON.stringify(reg.cuotas) : null,
         reg.mercado || null, U.num(reg.cuota), reg.aprobado ? 1 : 0, reg.motivo || null,
+        reg.prediccionVetada ? 1 : 0,
         U.num(reg.minuto), JSON.stringify(reg.metadata || {}), new Date().toISOString()
     );
 
@@ -279,8 +283,49 @@ function guardarPrediccion(reg) {
         db.prepare(`UPDATE predicciones_ia SET precio_cambio = ?, precios_reales = ? WHERE id = ?`)
             .run(cambio, tienePrecios ? 1 : 0, id);
     } catch (e) { /* no bloquea el guardado */ }
-    fbSync()?.syncPrediccionPorId(id, db);
+    if (!dbOverride) fbSync()?.syncPrediccionPorId(id, db);
     return id;
+}
+
+/**
+ * Corrige el snapshot de `predicciones_ia` cuando la IA veta después de que el
+ * modelo ya lo había guardado. Deja `aprobado=0` y `prediccion_vetada=1` para
+ * que el historial y el cierre no lo confundan con una apuesta aprobada.
+ */
+function marcarPrediccionVetada({ partidoId, minuto, jugada, razon = null, dbOverride = null } = {}) {
+    if (!partidoId || !jugada?.mercado) return false;
+    const db = dbOverride || bd();
+    const min = U.num(minuto);
+    try {
+        const row = db.prepare(`
+            SELECT id, metadata_json FROM predicciones_ia
+            WHERE partido_id = ? AND minuto = ?
+            ORDER BY COALESCE(fecha_analisis, fecha) DESC LIMIT 1
+        `).get(String(partidoId), min);
+        if (!row) return false;
+
+        let meta = {};
+        try { meta = JSON.parse(row.metadata_json || '{}') || {}; } catch (_) {}
+        meta.prediccionVetada = true;
+        meta.origenVeto = 'IA';
+        meta.razonVeto = razon || meta.razonVeto || null;
+        meta.claveJugada = jugada.clave || meta.claveJugada || null;
+        meta.evEstimado = jugada.ev ?? meta.evEstimado ?? null;
+        meta.probabilidadModelo = jugada.prob ?? jugada.probBruta ?? meta.probabilidadModelo ?? null;
+
+        db.prepare(`
+            UPDATE predicciones_ia
+            SET aprobado = 0, prediccion_vetada = 1, mercado = ?, cuota = ?, motivo = ?, metadata_json = ?
+            WHERE id = ?
+        `).run(
+            jugada.mercado, U.num(jugada.cuotaMercado), 'VETADO POR IA EN TIEMPO REAL',
+            JSON.stringify(meta), row.id
+        );
+        if (!dbOverride) fbSync()?.syncPrediccionPorId(row.id, db);
+        return true;
+    } catch (_) {
+        return false;
+    }
 }
 
 /** Re-estima los parámetros de una liga con resultados REALES acumulados. */
@@ -423,9 +468,9 @@ function descubrirLecciones() {
 }
 
 /** Registra el resultado REAL de un partido y dispara todo el bucle. */
-function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, gL_HT = null, gV_HT = null, marcadorFinal, proximoGolScorer = null }) {
-    asegurarTablas();
-    const db = bd();
+function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, gL_HT = null, gV_HT = null, marcadorFinal, proximoGolScorer = null, dbOverride = null }) {
+    if (!dbOverride) asegurarTablas();
+    const db = dbOverride || bd();
     const golesL = U.num(gL), golesV = U.num(gV);
     if (golesL === null || golesV === null) return { ok: false, motivo: 'marcador inválido' };
     const y = golesL > golesV ? 0 : (golesL === golesV ? 1 : 2);
@@ -435,7 +480,8 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, gL_H
     // el mismo marcador final, generando múltiples pares (estado en-vivo -> etiqueta).
     // Eso es exactamente el combustible que falta para entrenar el modelo en-vivo.
     const filas = db.prepare(`
-        SELECT id, prob_local, prob_empate, prob_visita, mercado, aprobado, y_real, metadata_json
+        SELECT id, prob_local, prob_empate, prob_visita, mercado, aprobado,
+               prediccion_vetada, y_real, metadata_json
         FROM predicciones_ia WHERE partido_id = ?
     `).all(String(partidoId));
 
@@ -470,7 +516,11 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, gL_H
 
         let meta = {};
         try { meta = JSON.parse(f.metadata_json || '{}'); } catch (e) {}
-        if (Number(f.aprobado) === 1 && (meta.claveJugada || f.mercado) && CV?.evaluarJugadaReal) {
+        const esVetada = Number(f.prediccion_vetada) === 1;
+        // Las jugadas oficiales se evalúan contra su mercado. Las predicciones
+        // vetadas también: queremos saber si el modelo tenía razón aunque la IA
+        // no recomendara apostar.
+        if ((Number(f.aprobado) === 1 || esVetada) && (meta.claveJugada || f.mercado) && CV?.evaluarJugadaReal) {
             const golesMom = meta.golesAlMomento || meta.marcador || null;
             if (CV.esJugadaYaResueltaAlEmitir && CV.esJugadaYaResueltaAlEmitir(meta.claveJugada, f.mercado, golesMom)) {
                 ac = null;
@@ -492,34 +542,41 @@ function registrarResultadoReal({ partidoId, ligaId, local, visita, gL, gV, gL_H
                 else if (ev === 'PERDIDA') ac = 0;
                 else if (ev === 'PUSH') ac = null;
             }
+        } else if (esVetada) {
+            // Sin mercado evaluable no se inventa un acierto 1X2.
+            ac = null;
         }
         loglosses.push(ll); if (ac === 1) aciertos += 1;
 
         if (f.y_real === null || f.y_real === undefined)
             upd.run(texto, y, ac, ll, null, null, ahora, f.id);
     }
-    fbSync()?.syncPrediccionesPartido(String(partidoId), db);
+    if (!dbOverride) fbSync()?.syncPrediccionesPartido(String(partidoId), db);
     const logloss = +U.media(loglosses).toFixed(5);
     const acierto = aciertos === filas.length ? 1 : 0;
 
-    // 1) ratings online REAL (SGD con el marcador)
     let rating = null;
-    try {
-        const div = divDe(ligaId);
-        rating = ratings().actualizarRatings(div, local, visita, golesL, golesV);
-        ratings().actualizarRatings(ligaDe(div), local, visita, golesL, golesV);
-    } catch (e) { rating = { error: e.message }; }
+    let re = null;
+    let lec = { descubiertas: 0 };
+    if (!dbOverride) {
+        // 1) ratings online REAL (SGD con el marcador)
+        try {
+            const div = divDe(ligaId);
+            rating = ratings().actualizarRatings(div, local, visita, golesL, golesV);
+            ratings().actualizarRatings(ligaDe(div), local, visita, golesL, golesV);
+        } catch (e) { rating = { error: e.message }; }
 
-    // 2) re-estimación MLE -> escribe factor_local / promedio_goles / rho
-    const re = reestimarLiga(ligaId);
+        // 2) re-estimación MLE -> escribe factor_local / promedio_goles / rho
+        re = reestimarLiga(ligaId);
 
-    // 3) descubrimiento estadístico de lecciones
-    const lec = descubrirLecciones();
+        // 3) descubrimiento estadístico de lecciones
+        lec = descubrirLecciones();
 
-    registrarEvento('RESULTADO_REAL', ligaId, {
-        partidoId, y, marcador: texto, logloss, acierto,
-        snapshots: filas.length, reestimacion: re, lecciones: lec.descubiertas
-    });
+        registrarEvento('RESULTADO_REAL', ligaId, {
+            partidoId, y, marcador: texto, logloss, acierto,
+            snapshots: filas.length, reestimacion: re, lecciones: lec.descubiertas
+        });
+    }
 
     return {
         ok: true, y, logloss, acierto, snapshots: filas.length,
@@ -553,6 +610,74 @@ function registrarEvento(tipo, liga, payload) {
             .run(fecha, tipo, liga, payloadStr);
         fbSync()?.syncEventoAprendizaje(info?.lastInsertRowid, { fecha, tipo, liga, payload: payloadStr });
     } catch (e) { /* no bloquea el flujo */ }
+}
+
+/**
+ * Historial de pronósticos que el modelo emitió pero la IA vetó.
+ * No son apuestas: sirven para medir si el modelo tenía razón.
+ */
+function resumenPrediccionesVetadas({ limite = 10, dbOverride = null } = {}) {
+    if (!dbOverride) asegurarTablas();
+    const db = dbOverride || bd();
+    let filas = [];
+    try {
+        filas = db.prepare(`
+            SELECT id, partido_id, liga, local, visitante, minuto, mercado, cuota,
+                   motivo, marcador_final, acierto, y_real, metadata_json,
+                   COALESCE(fecha_analisis, fecha) AS fecha
+            FROM predicciones_ia
+            WHERE prediccion_vetada = 1 AND mercado IS NOT NULL AND mercado <> ''
+            ORDER BY COALESCE(fecha_analisis, fecha) DESC, COALESCE(minuto, 0) DESC
+        `).all();
+    } catch (_) {
+        return { total: 0, resueltas: 0, aciertos: 0, tasaAciertoPct: null, nulas: 0, pendientes: 0, ultimas: [] };
+    }
+
+    const unicas = [];
+    const vistas = new Set();
+    for (const f of filas) {
+        let meta = {};
+        try { meta = JSON.parse(f.metadata_json || '{}') || {}; } catch (_) {}
+        const mercado = f.mercado || meta.claveJugada || null;
+        if (!mercado) continue;
+        const k = `${f.partido_id}|${mercado}`;
+        if (vistas.has(k)) continue;
+        vistas.add(k);
+
+        const resuelto = f.marcador_final !== null && f.marcador_final !== undefined && f.marcador_final !== '';
+        const resultado = !resuelto
+            ? 'PENDIENTE'
+            : (Number(f.acierto) === 1 ? 'ACERTÓ' : (Number(f.acierto) === 0 ? 'FALLÓ' : 'NULA'));
+
+        unicas.push({
+            id: f.id,
+            partidoId: f.partido_id,
+            liga: f.liga,
+            local: f.local,
+            visita: f.visitante,
+            minuto: f.minuto,
+            mercado,
+            clave: meta.claveJugada || null,
+            cuota: f.cuota,
+            marcadorFinal: f.marcador_final || null,
+            resultado,
+            razonVeto: meta.razonVeto || f.motivo || null,
+            origenVeto: meta.origenVeto || null,
+            fecha: f.fecha
+        });
+    }
+
+    const resueltas = unicas.filter(x => x.resultado === 'ACERTÓ' || x.resultado === 'FALLÓ');
+    const aciertos = unicas.filter(x => x.resultado === 'ACERTÓ').length;
+    return {
+        total: unicas.length,
+        resueltas: resueltas.length,
+        aciertos,
+        tasaAciertoPct: resueltas.length ? +((aciertos / resueltas.length) * 100).toFixed(1) : null,
+        nulas: unicas.filter(x => x.resultado === 'NULA').length,
+        pendientes: unicas.filter(x => x.resultado === 'PENDIENTE').length,
+        ultimas: unicas.slice(0, Math.max(1, Number(limite) || 10))
+    };
 }
 
 function resumen() {
@@ -591,5 +716,6 @@ module.exports = {
     marcarJugadaMostradaAlUsuario,
     obtenerPartidosMostradosAlUsuario,
     guardarPrediccion, registrarResultadoReal, reestimarLiga,
-    descubrirLecciones, obtenerCalibracionDinamica, registrarEvento, resumen
+    descubrirLecciones, obtenerCalibracionDinamica, registrarEvento, resumen,
+    resumenPrediccionesVetadas, marcarPrediccionVetada
 };
