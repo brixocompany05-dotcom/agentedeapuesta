@@ -35,6 +35,7 @@ const {
     evaluarTotalAsiatico
 } = require('./modelo_estado');
 const { calcularMejorInclinacion } = require('./selector_vivo');
+const RANKING = require('../ranking_jugadas');
 
 /**
  * Calibración honesta de probabilidades pre-partido (encogimiento empírico).
@@ -394,6 +395,9 @@ function seleccionarJugadaPrevia({ info, estado, formaL = null, formaV = null, m
     const addCand = (cand, prob, cuotaDirecta = null, bonusUtilidad = 0, optsCand = {}) => {
         const reg = (bloqueo) => candidatosTodos.push({
             clave: cand.clave,
+            tipo: cand.tipo || null,
+            mercado: cand.mercado || cand.jugadaLimpia || cand.clave,
+            jugadaLimpia: cand.jugadaLimpia || cand.mercado || cand.clave,
             prob: Number(prob) || 0,
             cuota: Number.isFinite(Number(cuotaDirecta)) && Number(cuotaDirecta) > 1.01 ? Number(cuotaDirecta) : null,
             ev: Number.isFinite(Number(optsCand?.evOverride)) ? Number(optsCand.evOverride) : null,
@@ -1111,6 +1115,7 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         } catch (e) {}
     }
     const resultado = { esPrevia: true, info, base, formaL, formaV, plantillaL, plantillaV, estado, seleccion };
+    try { RANKING.guardarCandidatos(resultado, { fase: 'PREVIA' }); } catch (_) {}
     return resultado;
 }
 
@@ -1267,6 +1272,9 @@ function formatearAnalisisPrevia(analisis) {
     } else {
         msg += `<b>Estado:</b> Sin datos suficientes para pronosticar.\n`;
     }
+
+    const rankingTxt = RANKING.formatearRanking(analisis);
+    if (rankingTxt) msg += `\n${rankingTxt}\n`;
 
     return msg.trim().replace(/%/g, ' pct').replace(/@(\d)/g, '$1');
 }

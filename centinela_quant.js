@@ -809,6 +809,14 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                     cerrados += decCerr;
                 }
             } catch (_) {}
+            try {
+                require('./ia/ranking_jugadas').cerrarCandidatosPartido({
+                    partidoId: info.partidoId,
+                    local: info.local?.nombre,
+                    visita: info.visitante?.nombre,
+                    gL, gV, gL_HT, gV_HT
+                }, db);
+            } catch (_) {}
         }
         try {
             require('./base_datos_quant').liquidarTicketsPendientes(db);

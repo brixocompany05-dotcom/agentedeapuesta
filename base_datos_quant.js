@@ -89,6 +89,8 @@ function inicializarTablas(db) {
     // Tabla de eventos live: se crea al arrancar para que Turso la sincronice
     // aunque todavía no haya ocurrido ningún evento.
     try { require('./ia/esquema_eventos_vivo').asegurarTabla(db); } catch (_) {}
+    // Tabla de TODOS los candidatos de jugadas (no solo la elegida).
+    try { require('./ia/esquema_candidatos').asegurarTabla(db); } catch (_) {}
 }
 
 let FB_SYNC = null;

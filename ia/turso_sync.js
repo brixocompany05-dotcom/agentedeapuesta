@@ -27,6 +27,7 @@ const RUTAS_JSON_SISTEMA = [
 const TABLAS_SQLITE = [
     { tabla: 'observaciones_vivo', idCol: 'id' },
     { tabla: 'eventos_vivo', idCol: 'id' },
+    { tabla: 'candidatos_jugadas', idCol: 'id' },
     { tabla: 'predicciones_ia', idCol: 'id' },
     { tabla: 'predicciones_previa', idCol: 'partido_id' },
     { tabla: 'decisiones_ia', idCol: 'id' },

@@ -14,6 +14,7 @@ const PLANTILLA_XG = require('./plantilla_xg');
 const IA_TR = require('./ia_tiempo_real');
 const MODO_OP = require('../modo_operacion');
 const EVENTOS_VIVO = require('../eventos_vivo');
+const RANKING = require('../ranking_jugadas');
 const {
     parsearMinuto,
     obtenerPartidosGlobal,
@@ -1458,7 +1459,9 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
         } catch (e) {}
     }
 
-    return { info, base, formaL, formaV, delta, casosSimilares, estado, seleccion };
+    const analisis = { info, base, formaL, formaV, delta, casosSimilares, estado, seleccion };
+    try { RANKING.guardarCandidatos(analisis, { fase: 'VIVO' }); } catch (_) {}
+    return analisis;
 }
 
 const partidosEntregadosRadar = new Set();

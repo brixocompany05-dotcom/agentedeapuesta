@@ -101,6 +101,24 @@ test('paper vetadas muestra aciertos del modelo y del veto sin tratarlas como ap
     assert.match(txt, /No son apuestas/);
 });
 
+test('paper mercados muestra acierto y ROI por mercado', () => {
+    const txt = PT.formatearMercados({
+        total: 10,
+        cerrados: 8,
+        aciertos: 5,
+        fallos: 3,
+        tasaAciertoPct: 62.5,
+        porMercado: [
+            { clave: 'BTTS_SI', mercado: 'Ambos equipos anotan (Sí)', n: 5, tasaAciertoPct: 60, roiMedio: 0.12 }
+        ]
+    });
+    assert.match(txt, /MERCADOS — HISTORIAL/);
+    assert.match(txt, /62\.5 pct/);
+    assert.match(txt, /Ambos equipos anotan/);
+    assert.match(txt, /ROI \+12\.0 pct/);
+    assert.match(txt, /n<30/);
+});
+
 test('paper cierre formatea profit y yield', () => {
     const txt = PT.formatearCierre('Pre-partido', {
         resueltas: 3, ganadas: 2, perdidas: 1, nulas: 0,

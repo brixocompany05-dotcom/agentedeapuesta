@@ -58,6 +58,7 @@ Igual con `/vivo` para partidos en curso. La lista queda guardada por chat 15 mi
 - `/paper calibracion` — muestra la calibración live real y su veredicto.
 - `/paper eventos` - eventos live registrados (penales, rojas, cambios, lesiones, VAR) y su impacto preliminar.
 - `/paper vetadas` - historial de vetos IA: si el modelo acertaba y si el veto fue correcto.
+- `/paper mercados` - historial por mercado: acierto y ROI de todos los candidatos, no solo del elegido.
 - `/paper radar` — corre el radar live en paper.
 - `/paper radar cierre` — liquida el live por resultado final (sin CLV).
 
@@ -75,7 +76,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 150 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 154 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -157,6 +158,33 @@ Al cerrar el partido, el centinela calcula `outcome_original` (si el modelo ten�
 Además, si la IA veta después de que el modelo ya había guardado el snapshot en `predicciones_ia`, se corrige a `aprobado=0` y `prediccion_vetada=1`, para que el cierre no lo confunda con una apuesta aprobada.
 
 Estado local: **24 vetos registrados, pendientes de cierre**. La muestra todavía no permite concluir si el modelo o el veto son mejores. No son apuestas y no tocan el gate.
+
+### Ranking de jugadas e historial por mercado
+
+Cada análisis (pre-partido y vivo) ahora devuelve cuatro líneas:
+
+1. **Recomendada:** la jugada oficial del agente o `SIN JUGADA`.
+2. **Más probable:** la que más chance tiene de salir, aunque no sea rentable.
+3. **Mejor valor:** la de mayor EV, aunque sea poco probable.
+4. **Alternativa:** segunda opción razonable.
+
+Además, `candidatos_jugadas` guarda **todos** los mercados evaluados, no solo el elegido: 1X2, doble oportunidad, DNB, totales, BTTS, 1T, hándicap, etc. Al cerrar el partido se evalúa cada uno con el resultado real y se calcula acierto y ROI.
+
+`/paper mercados` muestra qué mercados están funcionando. Con menos de 30 casos por mercado no se concluye nada.
+
+Esto separa dos cosas que antes se confundían:
+
+- **Qué es más probable que pase** (Over 1.5, 87%).
+- **Qué conviene apostar** (solo si tiene EV positivo y cuota suficiente).
+
+Hoy, en Columbus–Miami, el ranking real dio:
+
+- Recomendada: **SIN JUGADA**.
+- Más probable: **Más de 1.5 goles** (87%, cuota 1.10).
+- Mejor valor: **Menos de 2.5 goles** (31%, cuota 3.10, EV −3.5%).
+- Alternativa: **Menos de 3.5 goles** (53%, cuota 1.83).
+
+Ninguna supera el filtro. El mercado ya las tiene priceadas.
 
 ### Paper agent multi-mercado (sin dinero real)
 

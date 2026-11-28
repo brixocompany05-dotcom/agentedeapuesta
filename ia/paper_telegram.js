@@ -10,6 +10,7 @@
  * - /paper calibracion -> calibración live vs mercado
  * - /paper eventos   -> eventos live y su impacto preliminar
  * - /paper vetadas   -> historial de vetos IA y acierto del modelo
+ * - /paper mercados  -> acierto y ROI por mercado (todos los candidatos)
  * - /paper radar     -> corre el radar live en paper
  * - /paper radar cierre -> liquida el live
  *
@@ -67,7 +68,7 @@ function formatearEstado(preResumen = null, radarResumen = null) {
         `<b>Live:</b> ${r.decisiones || 0} jugadas · ${r.resueltas || 0} resueltas`,
         '<i>Sin dinero real · Gate cerrado</i>',
         '',
-        'Comandos: /paper lista · /paper run · /paper cierre · /paper calibracion · /paper eventos · /paper vetadas · /paper radar · /paper radar cierre'
+        'Comandos: /paper lista · /paper run · /paper cierre · /paper calibracion · /paper eventos · /paper vetadas · /paper mercados · /paper radar · /paper radar cierre'
     ].join('\n');
 }
 
@@ -233,6 +234,31 @@ function formatearVetadas(resumen = null) {
     return lineas.join('\n');
 }
 
+function formatearMercados(resumen = null) {
+    let r = resumen;
+    if (!r) {
+        try { r = require('./ranking_jugadas').resumenMercados({ limite: 8 }); } catch (_) { r = null; }
+    }
+    if (!r || !r.total) {
+        return '📊 <b>MERCADOS — HISTORIAL</b>\nTodavía no hay candidatos guardados. Se registran en cada análisis pre-partido y en vivo.';
+    }
+    const tasa = (r.tasaAciertoPct === null || r.tasaAciertoPct === undefined) ? 'n/d' : `${r.tasaAciertoPct} pct`;
+    const lineas = [
+        '📊 <b>MERCADOS — HISTORIAL</b>',
+        `Candidatos: ${r.total} · Cerrados: ${r.cerrados} · Aciertos: ${r.aciertos}/${r.aciertos + r.fallos} (${tasa})`,
+        '<i>Todos los mercados evaluados, no solo la jugada elegida.</i>'
+    ];
+    for (const m of (r.porMercado || [])) {
+        const t = (m.tasaAciertoPct === null || m.tasaAciertoPct === undefined) ? 'n/d' : `${m.tasaAciertoPct} pct`;
+        const roi = (m.roiMedio === null || m.roiMedio === undefined)
+            ? 'ROI n/d'
+            : `ROI ${m.roiMedio >= 0 ? '+' : ''}${(m.roiMedio * 100).toFixed(1)} pct`;
+        lineas.push(`• <b>${esc(m.mercado)}</b>: n=${m.n} · ${t} · ${roi}`);
+    }
+    lineas.push('<i>Con n<30 no se concluye nada. No es una recomendación de apuesta.</i>');
+    return lineas.join('\n');
+}
+
 function formatearCierre(nombre, r) {
     if (!r) return `No se pudo cerrar ${nombre}.`;
     const clv = r.clvMedioPct !== undefined && r.clvMedioPct !== null
@@ -318,6 +344,7 @@ module.exports = {
     formatearCalibracion,
     formatearEventos,
     formatearVetadas,
+    formatearMercados,
     formatearCierre,
     ejecutarPre,
     ejecutarRadar,
