@@ -885,13 +885,31 @@ function aplicarContextoFotMobYTabla(info, fm, tablaExt, plantillaL, plantillaV)
  * Análisis pre-partido real con forma reciente ESPN, tabla y cuotas previas.
  * Nunca escribe en predicciones_ia ni observaciones_vivo (separado del live).
  */
+/**
+ * Forma ESPN con reintento y marca honesta de fallo.
+ * Un error de red NO es lo mismo que "equipo sin historial": si falla tras el
+ * reintento se marca `formaDesconocida` para no mostrar un falso "0 PJ".
+ */
+async function obtenerFormaConReintento(teamId) {
+    try {
+        return await obtenerFormaEquipoESPN(teamId, 10);
+    } catch (_) {
+        try {
+            await new Promise(r => setTimeout(r, 700));
+            return await obtenerFormaEquipoESPN(teamId, 10);
+        } catch (__) {
+            return { pj: 0, gfMedio: null, gcMedio: null, formaDesconocida: true };
+        }
+    }
+}
+
 async function analizarPartidoPrevia(partidoBase, opts = {}) {
     const ligaBase = partidoBase.ligaId || '';
     const esSlugCortoLiga = s => /^[a-z]{2,6}\.[a-z0-9._-]+$/i.test(String(s || ''));
     const cargarPlantilla = !opts.omitirPlantillaEnPool;
     let [formaL, formaV, resumen, plantillaL, plantillaV] = await Promise.all([
-        obtenerFormaEquipoESPN(partidoBase.local?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
-        obtenerFormaEquipoESPN(partidoBase.visitante?.id, 10).catch(() => ({ pj: 0, gfMedio: null, gcMedio: null })),
+        obtenerFormaConReintento(partidoBase.local?.id),
+        obtenerFormaConReintento(partidoBase.visitante?.id),
         (!partidoBase.esPreviaDirecta && partidoBase.id)
             ? obtenerResumenEnVivoESPN(partidoBase.id, {
                 usarFiveDollar: opts.usarFiveDollar ?? !opts.silencioso,
@@ -1120,13 +1138,24 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
 }
 
 function resumenTresPreguntasPrevia(analisis) {
-    const { info, estado } = analisis;
+    const { info, estado, formaL, formaV } = analisis;
     const p = estado?.probs || {};
     const h = estado?.ht || null;
     const loc = info.local?.nombre || 'Local';
-    const vis = info.visitante?.nombre || 'Visitante';
+    const vis = info.visitante?.nombre || 'Visita';
     const lamL = estado.lambdaBaseL ?? estado.lambdaVivoL ?? 1.2;
     const lamV = estado.lambdaBaseV ?? estado.lambdaVivoV ?? 1.0;
+
+    // Guardia anti-basura: si NO hay cuotas de mercado que anclen el modelo, una
+    // lectura direccional requiere muestra mínima (>= 3 PJ) del equipo involucrado.
+    // Con cuotas reales la lectura queda anclada al precio y no se degrada.
+    const sinCuotasMercado = !(Number(info?.cuotas?.H) > 1.01 && Number(info?.cuotas?.A) > 1.01);
+    const muestraInsuficiente = (forma) => sinCuotasMercado &&
+        (Boolean(forma?.formaDesconocida) || (Number(forma?.pj) || 0) < 3);
+    const notaMuestra = (forma, nombre) =>
+        `(muestra insuficiente de ${nombre}: ${forma?.formaDesconocida ? 'sin datos' : `${forma?.pj || 0} PJ`} · sin cuotas de mercado)`;
+    const hayMuestraInsuficiente = muestraInsuficiente(formaL) || muestraInsuficiente(formaV);
+    const marNeutro = (p.btts >= 0.52 || p.over25 >= 0.52) ? '1-1' : '0-0';
 
     // 1. Quién gana (FT) + marcador final coherente
     let quienGana = 'Duelo parejo en 90 min (sin ganador claro)';
@@ -1134,8 +1163,17 @@ function resumenTresPreguntasPrevia(analisis) {
     let [ftL, ftV] = String(marFT).split('-').map(Number);
     if (!Number.isFinite(ftL) || !Number.isFinite(ftV)) { ftL = 1; ftV = 1; }
 
+    const favL = p.L >= 0.55 || (p.L - p.V >= 0.11 && p.L >= 0.42);
+    const favV = p.V >= 0.55 || (p.V - p.L >= 0.11 && p.V >= 0.42);
+
     let ladoFT = 'EMPATE';
-    if (p.L >= 0.55) {
+    if (favL && muestraInsuficiente(formaL)) {
+        quienGana = `Sin señal clara ${notaMuestra(formaL, loc)}`;
+        marFT = marNeutro;
+    } else if (favV && muestraInsuficiente(formaV)) {
+        quienGana = `Sin señal clara ${notaMuestra(formaV, vis)}`;
+        marFT = marNeutro;
+    } else if (p.L >= 0.55) {
         quienGana = `Favorito claro ${loc} a ganar`;
         ladoFT = 'L';
         if (ftL <= ftV) marFT = p.btts >= 0.54 ? '2-1' : (lamL >= 2.0 ? '2-0' : '1-0');
@@ -1157,16 +1195,18 @@ function resumenTresPreguntasPrevia(analisis) {
 
     // 2. Ambos equipos marcan (BTTS): solo opinar cuando hay ventaja real (evita 50/50)
     let bttsTexto = `Sin señal clara (no operar BTTS · ${loc} ${lamL.toFixed(2)} vs ${vis} ${lamV.toFixed(2)} xG)`;
-    if (p.btts >= 0.66 && lamL >= 1.25 && lamV >= 1.15) {
-        bttsTexto = `SÍ (${loc} ${lamL.toFixed(2)} y ${vis} ${lamV.toFixed(2)} xG)`;
-    } else if ((1 - p.btts) >= 0.68 && Math.min(lamL, lamV) <= 0.72) {
-        const debil = lamL < lamV ? loc : vis;
-        bttsTexto = `NO (${debil} con baja producción: ${Math.min(lamL, lamV).toFixed(2)} xG)`;
+    if (!hayMuestraInsuficiente) {
+        if (p.btts >= 0.66 && lamL >= 1.25 && lamV >= 1.15) {
+            bttsTexto = `SÍ (${loc} ${lamL.toFixed(2)} y ${vis} ${lamV.toFixed(2)} xG)`;
+        } else if ((1 - p.btts) >= 0.68 && Math.min(lamL, lamV) <= 0.72) {
+            const debil = lamL < lamV ? loc : vis;
+            bttsTexto = `NO (${debil} con baja producción: ${Math.min(lamL, lamV).toFixed(2)} xG)`;
+        }
     }
 
     // 3. Primera mitad (1T): solo proyectar ganador 1T cuando hay brecha real muy clara
     let htTexto = 'Sin señal clara en 1T (evitar 1er tiempo)';
-    if (h) {
+    if (h && !hayMuestraInsuficiente) {
         const diffHT = h.pL - h.pV;
         if (diffHT >= 0.18 && ladoFT !== 'V' && h.pGolAntesDescanso >= 0.72) {
             htTexto = `Ventaja clara de ${loc} al descanso (1-0)`;
@@ -1203,10 +1243,14 @@ function formatearAnalisisPrevia(analisis) {
     }
 
     const basePartes = [];
-    if ((formaL?.pj || 0) > 0 || (formaV?.pj || 0) > 0) {
-        const splitL = (formaL?.pjCasa >= 3 && Number.isFinite(formaL.gfCasa)) ? `, Casa ${formaL.gfCasa}/${formaL.gcCasa}` : '';
-        const splitV = (formaV?.pjFuera >= 3 && Number.isFinite(formaV.gfFuera)) ? `, Visita ${formaV.gfFuera}/${formaV.gcFuera}` : '';
-        basePartes.push(`${loc} (${formaL?.pj || 0} PJ: ${formaL?.gfMedio ?? '-'} GF/${formaL?.gcMedio ?? '-'} GC${splitL}) vs ${vis} (${formaV?.pj || 0} PJ: ${formaV?.gfMedio ?? '-'} GF/${formaV?.gcMedio ?? '-'} GC${splitV})`);
+    const formaTxt = (forma, nombre) => {
+        if (forma?.formaDesconocida) return `${nombre} (forma no disponible)`;
+        const split = (forma?.pjCasa >= 3 && Number.isFinite(forma?.gfCasa)) ? `, Casa ${forma.gfCasa}/${forma.gcCasa}`
+            : (forma?.pjFuera >= 3 && Number.isFinite(forma?.gfFuera)) ? `, Visita ${forma.gfFuera}/${forma.gcFuera}` : '';
+        return `${nombre} (${forma?.pj || 0} PJ: ${forma?.gfMedio ?? '-'} GF/${forma?.gcMedio ?? '-'} GC${split})`;
+    };
+    if ((formaL?.pj || 0) > 0 || (formaV?.pj || 0) > 0 || formaL?.formaDesconocida || formaV?.formaDesconocida) {
+        basePartes.push(`${formaTxt(formaL, loc)} vs ${formaTxt(formaV, vis)}`);
     }
     if (info.tabla?.local?.rank && info.tabla?.visita?.rank) {
         const mot = info.tabla?.motivacion ? ` · ${info.tabla.motivacion}` : '';
@@ -1268,7 +1312,9 @@ function formatearAnalisisPrevia(analisis) {
         }
     } else if (seleccion?.inclinacion) {
         const inc = seleccion.inclinacion;
-        msg += `<b>JUGADA PRE-PARTIDO:</b> ${inc.jugadaLimpia} | Riesgo: ALTO\n`;
+        // Es solo una inclinación (el filtro no la aprobó): NO usar la etiqueta de jugada
+        // oficial para no contradecir al ranking que dice SIN JUGADA.
+        msg += `<b>Inclinación del modelo (no recomendada):</b> ${inc.jugadaLimpia} | Riesgo: ALTO\n`;
     } else {
         msg += `<b>Estado:</b> Sin datos suficientes para pronosticar.\n`;
     }

@@ -74,27 +74,67 @@ function etiquetaClave(clave, info = null) {
     return c || 'Mercado';
 }
 
-function cuotaParaClave(cuotas, clave) {
+/**
+ * Resuelve la cuota de un mercado SIN mezclar precios: en vivo usa solo el
+ * feed live (misma regla que resolverCuotaDetalleParaMercado: si hay feed
+ * live, o pasaron 10 min, o hubo goles, jamás caer al precio pre-partido).
+ * ctx: { minuto, golesActuales } para aplicar la regla de obsolescencia.
+ */
+function cuotaParaClave(cuotas, clave, ctx = {}) {
     if (!cuotas) return null;
     const c = String(clave || '').toUpperCase();
     const n = (v) => (Number(v) > 1.01 ? Number(v) : null);
-    if (c === 'L') return n(cuotas.H);
-    if (c === 'E') return n(cuotas.D);
-    if (c === 'V') return n(cuotas.A);
-    if (c === 'BTTS_SI') return n(cuotas.bttsSi) ?? n(cuotas.BTTS_Si);
-    if (c === 'BTTS_NO') return n(cuotas.bttsNo) ?? n(cuotas.BTTS_No);
-    const m = c.match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
-    if (m) {
-        const lado = m[1];
-        const linea = m[2];
-        const porLinea = cuotas.totalesPorLinea?.[linea];
-        if (porLinea) return n(porLinea[lado === 'OVER' ? 'Over' : 'Under']);
-        if (Number(cuotas.lineaTotales) === Number(linea)) {
-            return n(lado === 'OVER' ? cuotas.Over : cuotas.Under);
+
+    const deFuente = (src) => {
+        if (!src) return null;
+        if (c === 'L') return n(src.H);
+        if (c === 'E') return n(src.D);
+        if (c === 'V') return n(src.A);
+        if (c === 'BTTS_SI') return n(src.bttsSi) ?? n(src.BTTS_Si);
+        if (c === 'BTTS_NO') return n(src.bttsNo) ?? n(src.BTTS_No);
+        const m = c.match(/^(OVER|UNDER)_(\d+(?:\.\d+)?)$/);
+        if (m) {
+            const lado = m[1];
+            const linea = m[2];
+            const porLinea = src.totalesPorLinea?.[linea];
+            if (porLinea) return n(porLinea[lado === 'OVER' ? 'Over' : 'Under']);
+            if (Number(src.lineaTotales) === Number(linea)) {
+                return n(lado === 'OVER' ? src.Over : src.Under);
+            }
+            return null;
         }
         return null;
+    };
+
+    const golesAct = Number(ctx.golesActuales) || 0;
+    const minAct = Number(ctx.minuto) || 0;
+    const live = cuotas.live || null;
+    const hayLive = !!(live && (n(live.H) || n(live.D) || n(live.A) || n(live.Over) || n(live.Under)));
+
+    if (!hayLive) {
+        // Sin feed live: el precio pre solo es válido al inicio del partido.
+        if (minAct >= 10 || golesAct > 0) return null;
+        return deFuente(cuotas);
     }
-    return null;
+
+    // Detectar feed live congelado (repite exactamente la línea pre ya con goles).
+    const live1X2Congelada = Boolean(
+        golesAct > 0 && n(cuotas.H) && n(cuotas.D) && n(cuotas.A) &&
+        n(live.H) && n(live.D) && n(live.A) &&
+        Math.abs(Number(live.H) - Number(cuotas.H)) < 1e-3 &&
+        Math.abs(Number(live.D) - Number(cuotas.D)) < 1e-3 &&
+        Math.abs(Number(live.A) - Number(cuotas.A)) < 1e-3
+    );
+    const liveTotCongelada = Boolean(
+        golesAct > 0 && Number.isFinite(Number(cuotas.lineaTotales)) && Number.isFinite(Number(live.lineaTotales)) &&
+        Math.abs(Number(live.lineaTotales) - Number(cuotas.lineaTotales)) < 0.05 &&
+        n(cuotas.Over) && n(cuotas.Under) && n(live.Over) && n(live.Under) &&
+        Math.abs(Number(live.Over) - Number(cuotas.Over)) < 1e-3 &&
+        Math.abs(Number(live.Under) - Number(cuotas.Under)) < 1e-3
+    );
+    if (live1X2Congelada && ['L', 'E', 'V', '1X', 'X2', 'DNB_L', 'DNB_V'].includes(c)) return null;
+    if (liveTotCongelada && /^(OVER|UNDER)_/.test(c)) return null;
+    return deFuente(live);
 }
 
 function fusionar(a, b) {
@@ -117,7 +157,11 @@ function normalizarCandidato(c, info = null) {
     const clave = String(c.clave || c.claveJugada || '').toUpperCase();
     if (!clave) return null;
     const prob = num(c.prob ?? c.probModelo ?? c.probBruta ?? c.probabilidad);
-    const cuota = num(c.cuotaMercado ?? c.cuota) ?? cuotaParaClave(info?.cuotas, clave);
+    const ctxCuota = info?.esEnVivo ? {
+        minuto: Number(info.minuto) || 0,
+        golesActuales: (Number(info.local?.goles) || 0) + (Number(info.visitante?.goles) || 0)
+    } : {};
+    const cuota = num(c.cuotaMercado ?? c.cuota) ?? cuotaParaClave(info?.cuotas, clave, ctxCuota);
     const evDirecto = num(c.ev);
     const ev = evDirecto !== null
         ? evDirecto
@@ -197,7 +241,8 @@ function construirRanking(analisis = {}) {
         : null;
 
     const alternativa = porProb
-        .filter(c => c.clave !== masProbable?.clave && c.clave !== recomendada?.clave && !c.bloqueo)
+        .filter(c => c.clave !== masProbable?.clave && c.clave !== recomendada?.clave &&
+            c.clave !== mejorValor?.clave && !c.bloqueo)
         .find(c => c.cuota >= PISO_CUOTA) || null;
 
     return {
