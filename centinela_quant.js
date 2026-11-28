@@ -293,8 +293,17 @@ async function procesarUpdateTelegram(item, conf) {
                 }).catch(() => {});
             }, 4000);
             try {
-                respuesta = await responderEnVivo(textoOriginal);
-                registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
+                // Los comandos de menú y la selección numérica van al router de
+                // analitica_futbol. Antes caían en responderEnVivo y buscaban
+                // un partido llamado "vivo", "partidos" o "paper".
+                const esComandoMenu = /^\/(vivo|partidos|paper)\b/i.test(textoOriginal.trim());
+                if (esComandoMenu || esSeleccionMenu) {
+                    respuesta = await procesarConsulta(texto, [], { chatId: msg.chat.id });
+                    registrarLog(`[RESPUESTA] fuente=MENU | "${textoOriginal}"`);
+                } else {
+                    respuesta = await responderEnVivo(textoOriginal);
+                    registrarLog(`[RESPUESTA] fuente=VIVO_GLOBAL | "${textoOriginal}"`);
+                }
             } catch (e) {
                 respuesta = `Error consultando partido: ${e.message}`;
             } finally {
