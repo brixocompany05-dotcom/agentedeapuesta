@@ -33,6 +33,41 @@ const SLEEP_MS = Math.max(500, Number(process.env.SLEEP_MS) || 2000);
 const VENTANA_MIN_H = 2;
 const VENTANA_MAX_H = 36;
 const EXCLUIDAS = /england premier|spain la ?liga|italy serie a\b|germany bundesliga i\b|france ligue 1/i;
+// Query dirigida a shocks: términos ES+EN combinados (URL corta) y exclusión de spam SEO de apuestas
+const TERMINOS_SHOCK = '(lesión OR baja OR rotación OR suplentes OR descartado OR arquero OR suspendido OR brote OR injured OR "ruled out" OR rotation OR rested OR goalkeeper OR suspended OR illness)';
+const EXCLUIR_SEO = '-pronóstico -pronósticos -apuestas -cuotas -"dónde ver" -prediction -odds -"live stream"';
+
+function leerJSONL(ruta) {
+    const out = [];
+    try {
+        for (const l of fs.readFileSync(ruta, 'utf8').split('\n')) {
+            if (!l.trim()) continue;
+            try { out.push(JSON.parse(l)); } catch (_) {}
+        }
+    } catch (_) {}
+    return out;
+}
+
+function idsConShock(ruta) {
+    const set = new Set();
+    for (const r of leerJSONL(ruta)) {
+        if (r.shock === true && r.fixture_id !== undefined) set.add(String(r.fixture_id));
+    }
+    return set;
+}
+
+function devig_power(odds) {
+    if (odds.some(o => !Number.isFinite(o) || o <= 1.01)) return null;
+    const s = odds.reduce((a, o) => a + 1 / o, 0);
+    if (Math.abs(s - 1) < 1e-12) return odds.map(o => 1 / o);
+    let lo = 1e-6, hi = 5.0;
+    for (let i = 0; i < 100; i++) {
+        const k = (lo + hi) / 2;
+        if (odds.reduce((a, o) => a + Math.pow(o, -k), 0) > 1.0) lo = k; else hi = k;
+    }
+    const k = (lo + hi) / 2;
+    return odds.map(o => Math.pow(o, -k));
+}
 
 function leerClave(nombre, rutaCfg) {
     const env = String(process.env[nombre] || '').trim();
@@ -99,7 +134,7 @@ function parsearRss(xml) {
 }
 
 async function titularesEquipo(equipo) {
-    const q = encodeURIComponent(`"${equipo}" when:2d`);
+    const q = encodeURIComponent(`"${equipo}" ${TERMINOS_SHOCK} when:2d ${EXCLUIR_SEO}`);
     const url = `https://news.google.com/rss/search?q=${q}&hl=es&gl=US&ceid=US:es`;
     const r = await fetchTexto(url);
     if (!r.ok) return { items: [], ms: r.ms, error: `HTTP ${r.status}` };
@@ -175,6 +210,47 @@ async function pedirMimo(prompt) {
 }
 
 // ----------------------------------------------------------------------------
+// MODO --eval-clv: cruza shocks con cuota de cierre del dataset de cosecha
+// ----------------------------------------------------------------------------
+
+function evalClv() {
+    const shocks = leerJSONL(SALIDA);
+    const dataset = leerJSONL(path.join(RAIZ, 'datos', 'dataset_tarjetas_corners.jsonl'));
+    const cierres = new Map(dataset.map(r => [String(r.fixture_id), r]));
+    console.log(`=== EVAL-CLV · shocks registrados: ${shocks.length} · partidos con cierre en dataset: ${cierres.size} ===`);
+
+    const filas = [];
+    for (const s of shocks) {
+        const cierre = cierres.get(String(s.fixture_id));
+        if (!cierre) { console.log(`  · #${s.fixture_id} (${s.categoria}) sin cuota de cierre en el dataset aún`); continue; }
+        const mom = s.odds_momento?.['1x2'] || null;
+        const cierre1x2 = cierre.odds?.['1x2'] || null;
+        const faseMom = mom?.closing || mom?.opening || null;
+        const faseCierre = cierre1x2?.closing || cierre1x2?.opening || null;
+        if (!faseMom || !faseCierre) { console.log(`  · #${s.fixture_id} (${s.categoria}) sin 1x2 comparable (momento o cierre vacío)`); continue; }
+        const pMom = devig_power([faseMom.H ?? faseMom.home, faseMom.D ?? faseMom.draw, faseMom.A ?? faseMom.away]);
+        const pCie = devig_power([faseCierre.H ?? faseCierre.home, faseCierre.D ?? faseCierre.draw, faseCierre.A ?? faseCierre.away]);
+        if (!pMom || !pCie) { console.log(`  · #${s.fixture_id} cuotas inválidas para de-vig`); continue; }
+        const cuotasMom = { L: faseMom.H ?? faseMom.home, E: faseMom.D ?? faseMom.draw, V: faseMom.A ?? faseMom.away };
+        const clv = {};
+        const dpp = {};
+        for (const k of ['L', 'E', 'V']) {
+            clv[k] = +(pCie[k] * cuotasMom[k] - 1).toFixed(4);
+            dpp[k] = +((pCie[k] - pMom[k]) * 100).toFixed(2);
+        }
+        filas.push({ fixture_id: s.fixture_id, categoria: s.categoria, partido: `${s.home} vs ${s.away}`, pMomento: pMom.map(v => +(v * 100).toFixed(1)), pCierre: pCie.map(v => +(v * 100).toFixed(1)), dpp, clv, detectado: s.detectado_en });
+        console.log(`  · #${s.fixture_id} [${s.categoria}] ${s.home} vs ${s.away}`);
+        console.log(`      p devig momento L/E/V: ${pMom.map(v => (v * 100).toFixed(1) + '%').join(' / ')} → cierre: ${pCie.map(v => (v * 100).toFixed(1) + '%').join(' / ')}`);
+        console.log(`      Δpp (cierre−momento): L${dpp.L >= 0 ? '+' : ''}${dpp.L} E${dpp.E >= 0 ? '+' : ''}${dpp.E} V${dpp.V >= 0 ? '+' : ''}${dpp.V}`);
+        console.log(`      CLV (p_cierre × cuota_momento − 1): L${(clv.L * 100).toFixed(1)}% E${(clv.E * 100).toFixed(1)}% V${(clv.V * 100).toFixed(1)}%`);
+    }
+    if (!filas.length) console.log('\nSin pares shock↔cierre comparables todavía: el cruce se llenará cuando los partidos con shock entren a la cosecha (cuota de cierre).');
+    const ruta = path.join(RAIZ, 'scripts', 'eval_shocks_clv_resultado.json');
+    fs.writeFileSync(ruta, JSON.stringify({ generado_en: new Date().toISOString(), filas }, null, 1));
+    console.log(`Resumen guardado en ${path.basename(ruta)}`);
+}
+
+// ----------------------------------------------------------------------------
 // MAIN
 // ----------------------------------------------------------------------------
 
@@ -193,7 +269,10 @@ async function main() {
     if (!key5d) { console.error('FIVE_DOLLAR_API_KEY no encontrada.'); process.exit(1); }
 
     const ahora = Date.now();
+    if (process.argv.includes('--eval-clv')) { evalClv(); return; }
     console.log(`=== DETECTOR DE SHOCKS · ${new Date().toISOString()} · ventana +${VENTANA_MIN_H}h..+${VENTANA_MAX_H}h · tope ${MAX_PARTIDOS} partidos ===\n`);
+    const yaShock = idsConShock(SALIDA);
+    if (yaShock.size) console.log(`dedupe: ${yaShock.size} partidos ya marcados con shock (se saltan)`);
 
     // 1) fixtures (7s entre páginas; reintento único ante 429)
     const fixtures = [];
@@ -233,7 +312,9 @@ async function main() {
         kickoff_ts: Number(f.kickoff_ts)
     }));
     console.log(`upcoming en ventana (+2h..+36h, excluidas las 5 grandes): ${candidatos.length}`);
-    const lote = candidatos.slice(0, MAX_PARTIDOS);
+    const sinRepetir = candidatos.filter(c => !yaShock.has(String(c.id)));
+    if (candidatos.length !== sinRepetir.length) console.log(`saltados por shock ya registrado: ${candidatos.length - sinRepetir.length}`);
+    const lote = sinRepetir.slice(0, MAX_PARTIDOS);
     const porLiga = {};
     for (const c of lote) porLiga[c.league] = (porLiga[c.league] || 0) + 1;
     console.log(`muestra a procesar (${lote.length}): ${JSON.stringify(porLiga)}\n`);
@@ -304,6 +385,9 @@ async function main() {
 
         console.log(`· ${c.home} vs ${c.away} (${c.league})`);
         console.log(`   RSS: local=${itemsL.length} visita=${itemsV.length} (${rssL.ms + rssV.ms}ms) · MiMo: ${msMimo}ms`);
+        const muestra = [...itemsL.slice(0, 2), ...itemsV.slice(0, 2)]
+            .map(t => `"${t.title.slice(0, 85)}"${t.source ? ` [${t.source}]` : ''}`);
+        if (muestra.length) console.log(`   titulares limpios: ${muestra.join(' | ')}`);
         if (jsonMimo) {
             const tit = Array.isArray(jsonMimo.titulares) ? jsonMimo.titulares.map(t => `"${String(t.texto || '').slice(0, 90)}"`).join(' | ') : '';
             console.log(`   → shock=${jsonMimo.shock} · categoria=${jsonMimo.categoria}${tit ? ` · titulares: ${tit}` : ''}${odds ? ' · odds guardadas' : ''}`);

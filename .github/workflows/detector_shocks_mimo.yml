@@ -1,0 +1,49 @@
+name: Detector de shocks de noticias (MiMo)
+
+on:
+  schedule:
+    # 3 corridas diarias antes de las olas principales de partidos
+    - cron: '15 10,16,22 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: detector-shocks-mimo
+  cancel-in-progress: false
+
+jobs:
+  detectar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Detectar shocks (Google News RSS -> MiMo -> odds)
+        env:
+          # SECRET requerido: MIMO_API_KEY (clave de api.xiaomimimo.com).
+          # Complementa a FIVE_DOLLAR_API_KEY (ya configurada).
+          FIVE_DOLLAR_API_KEY: ${{ secrets.FIVE_DOLLAR_API_KEY }}
+          MIMO_API_KEY: ${{ secrets.MIMO_API_KEY }}
+          MAX_PARTIDOS: 25
+        run: node scripts/detector_shocks_mimo.js
+
+      - name: Persistir shocks (add + commit, luego pull --rebase y push)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # patrón fab8513: commit ANTES del rebase (un pull --rebase con cambios
+          # unstaged aborta con exit 128); sin cambios sale con exit 0
+          git add datos/shocks_mimo.jsonl
+          if git diff --cached --quiet; then
+            echo "Sin shocks nuevos: nada que commitear."
+            exit 0
+          fi
+          git commit -m "shocks mimo $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull --rebase origin main
+          git push
