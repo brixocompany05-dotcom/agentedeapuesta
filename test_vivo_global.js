@@ -4193,6 +4193,22 @@ test('67. Integración 5DollarFootballAPI: normalización de cuotas multi-mercad
     assert.equal(merged.live.H, 1.85);
 });
 
+test('combinarCuotas: prioriza 5Dollar cuando tiene 1X2 live y cae a ESPN si falta', () => {
+    const espnLive = { H: 2.00, D: 3.00, A: 3.00, Over: 2.00, Under: 2.00, lineaTotales: 2.5, completo1X2: true, completosTotales: true, proveedor: 'DraftKings - Live Odds' };
+    const c5Live = { H: 1.85, D: 3.20, A: 4.40, Over: 1.72, Under: 2.10, lineaTotales: 1.5, completo1X2: true, completosTotales: true, proveedor: '5Dollar Live (bet365)' };
+    const base = { H: 1.50, D: 3.80, A: 6.50, live: espnLive, esPrecioEnVivoVerificado: true };
+    const c5 = { H: 1.45, D: 4.30, A: 8.50, live: c5Live, esPrecioEnVivoVerificado: true };
+    const m1 = VIVO.combinarCuotasConFiveDollar(base, c5);
+    assert.equal(m1.live.H, 1.85, 'Usa 5Dollar como primaria si trae 1X2 live');
+    assert.equal(m1.fuenteLive, '5dollar');
+    assert.equal(m1.live.fuenteLive, '5dollar');
+    assert.equal(m1.H, 1.50, 'El pre-partido sigue de ESPN');
+    const c5SinLive = { H: 1.45, D: 4.30, A: 8.50, live: null, esPrecioEnVivoVerificado: false };
+    const m2 = VIVO.combinarCuotasConFiveDollar(base, c5SinLive);
+    assert.equal(m2.live.H, 2.00, 'Cae a ESPN/DraftKings si 5Dollar no tiene live');
+    assert.equal(m2.fuenteLive, 'espn');
+});
+
 test('68. Motor de combos acertables: prioriza patas prob>=0.56 en Ticket 1 (3-4.5), rechaza <0.48 y usa dangerousAttacks', () => {
     const mkC = (id, liga, clave, prob, cuota, ev) => ({
         info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `L_${id}` }, visitante: { nombre: `V_${id}` } },

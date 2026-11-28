@@ -1181,8 +1181,16 @@ function extraerContextoEliminatoriaESPN(data, nombreLocal = 'Local', nombreVisi
 }
 
 function combinarCuotasConFiveDollar(base, c5) {
-    if (!c5) return base;
-    if (!base) return c5;
+    const hasLive1X2 = (live) => !!(live && (live.completo1X2 || (live.H > 1.01 && live.D > 1.01 && live.A > 1.01)));
+    if (!c5) {
+        if (!base) return base;
+        const fuente = base.live ? 'espn' : null;
+        return { ...base, fuenteLive: fuente, live: base.live ? { ...base.live, fuenteLive: fuente } : base.live };
+    }
+    if (!base) {
+        const fuente = c5.live ? '5dollar' : null;
+        return { ...c5, fuenteLive: fuente, live: c5.live ? { ...c5.live, fuenteLive: fuente } : c5.live };
+    }
     const merged = {
         ...c5,
         ...base,
@@ -1215,77 +1223,66 @@ function combinarCuotasConFiveDollar(base, c5) {
             : null,
         movimientoPp: base.movimientoPp || c5.movimientoPp
     };
-    if (c5.live) {
-        if (base.live) {
-            const pOverBase = (base.live.Over > 1.01 && base.live.Under > 1.01)
-                ? ((1 / base.live.Over) / ((1 / base.live.Over) + (1 / base.live.Under)))
-                : null;
-            const c5PairBaseLine = (Number.isFinite(Number(base.live.lineaTotales)) && c5.live.totalesPorLinea)
-                ? c5.live.totalesPorLinea[String(Number(base.live.lineaTotales))]
-                : null;
-            const pOverC5EnLineaBase = (c5PairBaseLine?.Over > 1.01 && c5PairBaseLine?.Under > 1.01)
-                ? ((1 / c5PairBaseLine.Over) / ((1 / c5PairBaseLine.Over) + (1 / c5PairBaseLine.Under)))
-                : null;
-            const pHBase = (base.live.H > 1.01 && base.live.D > 1.01 && base.live.A > 1.01)
-                ? ((1 / base.live.H) / ((1 / base.live.H) + (1 / base.live.D) + (1 / base.live.A)))
-                : null;
-            const pHC5 = (c5.live.H > 1.01 && c5.live.D > 1.01 && c5.live.A > 1.01)
-                ? ((1 / c5.live.H) / ((1 / c5.live.H) + (1 / c5.live.D) + (1 / c5.live.A)))
-                : null;
-
-            // Detectar cuando DraftKings/ESPN quedó congelado tras un gol reciente respecto a Bet365 en vivo
-            const totalesDesfasados = Boolean(
-                (Number.isFinite(Number(c5.live.lineaTotales)) && Number.isFinite(Number(base.live.lineaTotales)) && c5.live.lineaTotales > base.live.lineaTotales + 0.45) ||
-                (pOverBase !== null && pOverC5EnLineaBase !== null && Math.abs(pOverC5EnLineaBase - pOverBase) >= 0.16)
-            );
-            const unoX2Desfasado = Boolean(pHBase !== null && pHC5 !== null && Math.abs(pHC5 - pHBase) >= 0.14);
-            const baseDesfasada = totalesDesfasados || unoX2Desfasado;
-
-            // Nunca mezclar Over de una casa con Under de otra en la misma línea: cada línea queda íntegra de un solo proveedor
-            const mapaTotales = { ...(c5.live.totalesPorLinea || {}) };
-            if (!baseDesfasada && Number.isFinite(Number(base.live.lineaTotales)) && base.live.Over > 1.01 && base.live.Under > 1.01) {
-                const kBase = String(Number(base.live.lineaTotales));
-                if (!mapaTotales[kBase]) {
-                    mapaTotales[kBase] = { Over: base.live.Over, Under: base.live.Under };
-                }
-            }
-
-            if (baseDesfasada) {
-                merged.live = {
-                    ...c5.live,
-                    totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
-                    spreadEsMarcadorFinal: false,
-                    baseESPNDesfasada: true
-                };
-            } else {
-                const tieneSpreadBase = Number.isFinite(Number(base.live.spreadLinea)) && (base.live.spreadLocal > 1.01 || base.live.spreadVisita > 1.01);
-                merged.live = {
-                    ...c5.live,
-                    ...base.live,
-                    H: base.live.H || c5.live.H,
-                    D: base.live.D || c5.live.D,
-                    A: base.live.A || c5.live.A,
-                    Over: base.live.Over || c5.live.Over,
-                    Under: base.live.Under || c5.live.Under,
-                    lineaTotales: base.live.lineaTotales ?? c5.live.lineaTotales,
-                    bttsSi: base.live.bttsSi || c5.live.bttsSi,
-                    bttsNo: base.live.bttsNo || c5.live.bttsNo,
-                    totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
-                    htTotalesPorLinea: base.live.htTotalesPorLinea || c5.live.htTotalesPorLinea,
-                    spreadEsMarcadorFinal: tieneSpreadBase ? (base.live.spreadEsMarcadorFinal !== false) : false,
-                    completo1X2: !!( (base.live.H || c5.live.H) && (base.live.D || c5.live.D) && (base.live.A || c5.live.A) ),
-                    completosTotales: !!( (base.live.Over || c5.live.Over) && (base.live.Under || c5.live.Under) )
-                };
-            }
-        } else {
-            merged.live = {
-                ...c5.live,
-                spreadEsMarcadorFinal: false
-            };
-        }
+    // Prioridad 5Dollar (Bet365) cuando trae 1X2 live valido; ESPN solo fallback.
+    if (c5.live && hasLive1X2(c5.live)) {
+        const mapaTotales = { ...(base.live?.totalesPorLinea || {}), ...(c5.live.totalesPorLinea || {}) };
+        merged.live = {
+            ...base.live,
+            ...c5.live,
+            H: c5.live.H || base.live?.H || null,
+            D: c5.live.D || base.live?.D || null,
+            A: c5.live.A || base.live?.A || null,
+            Over: c5.live.Over || base.live?.Over || null,
+            Under: c5.live.Under || base.live?.Under || null,
+            lineaTotales: c5.live.lineaTotales ?? base.live?.lineaTotales ?? null,
+            bttsSi: c5.live.bttsSi || base.live?.bttsSi || null,
+            bttsNo: c5.live.bttsNo || base.live?.bttsNo || null,
+            spreadLinea: c5.live.spreadLinea ?? base.live?.spreadLinea ?? null,
+            spreadLocal: c5.live.spreadLocal || base.live?.spreadLocal || null,
+            spreadVisita: c5.live.spreadVisita || base.live?.spreadVisita || null,
+            totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
+            htTotalesPorLinea: c5.live.htTotalesPorLinea || base.live?.htTotalesPorLinea || null,
+            spreadEsMarcadorFinal: false,
+            completo1X2: !!(c5.live.H && c5.live.D && c5.live.A),
+            completosTotales: !!((c5.live.Over || base.live?.Over) && (c5.live.Under || base.live?.Under)),
+            fuenteLive: '5dollar',
+            proveedor: c5.live.proveedor
+        };
+        merged.fuenteLive = '5dollar';
+    } else if (base.live) {
+        // 5Dollar sin cobertura 1X2 live: ESPN/DraftKings como fallback, 5Dollar solo rellena huecos.
+        const mapaTotales = { ...(c5.live?.totalesPorLinea || {}), ...(base.live.totalesPorLinea || {}) };
+        merged.live = {
+            ...c5.live,
+            ...base.live,
+            H: base.live.H || c5.live?.H || null,
+            D: base.live.D || c5.live?.D || null,
+            A: base.live.A || c5.live?.A || null,
+            Over: base.live.Over || c5.live?.Over || null,
+            Under: base.live.Under || c5.live?.Under || null,
+            lineaTotales: base.live.lineaTotales ?? c5.live?.lineaTotales ?? null,
+            bttsSi: base.live.bttsSi || c5.live?.bttsSi || null,
+            bttsNo: base.live.bttsNo || c5.live?.bttsNo || null,
+            totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
+            htTotalesPorLinea: base.live.htTotalesPorLinea || c5.live?.htTotalesPorLinea || null,
+            spreadEsMarcadorFinal: base.live.spreadEsMarcadorFinal !== false,
+            completo1X2: !!( (base.live.H || c5.live?.H) && (base.live.D || c5.live?.D) && (base.live.A || c5.live?.A) ),
+            completosTotales: !!( (base.live.Over || c5.live?.Over) && (base.live.Under || c5.live?.Under) ),
+            fuenteLive: 'espn',
+            proveedor: base.live.proveedor
+        };
+        merged.fuenteLive = 'espn';
+    } else if (c5.live) {
+        merged.live = { ...c5.live, spreadEsMarcadorFinal: false, fuenteLive: '5dollar' };
+        merged.fuenteLive = '5dollar';
+    } else {
+        merged.fuenteLive = null;
+    }
+    if (merged.live) {
         merged.esPrecioEnVivoVerificado = Boolean(
             merged.live && (merged.live.completo1X2 || merged.live.completosTotales || merged.live.totalesPorLinea || merged.live.bttsSi)
         );
+        if (!merged.fuenteLive) merged.fuenteLive = merged.live.fuenteLive || null;
     }
     return merged;
 }
