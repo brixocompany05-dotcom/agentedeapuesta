@@ -119,6 +119,31 @@ test('paper mercados muestra acierto y ROI por mercado', () => {
     assert.match(txt, /n<30/);
 });
 
+test('paper stats resume los últimos días del motor', () => {
+    const txt = PT.formatearStats({
+        dias: 7,
+        partidos: 12,
+        candidatos: 48,
+        cerrados: 30,
+        pendientes: 18,
+        aciertos: 18,
+        fallos: 12,
+        tasaAciertoPct: 60,
+        roiMedio: 0.021,
+        porFase: [{ fase: 'PREVIA', partidos: 8, candidatos: 30 }, { fase: 'VIVO', partidos: 4, candidatos: 18 }],
+        vetos: { total: 5, evaluados: 3, acertados: 2 },
+        eventos: 40,
+        topMercados: [{ mercado: 'Ambos equipos anotan (Sí)', n: 10, tasaAciertoPct: 70, roiMedio: 0.08 }],
+        nota: 'Muestra pequeña = no concluyente.'
+    });
+    assert.match(txt, /ESTADÍSTICAS DEL MOTOR/);
+    assert.match(txt, /12/);
+    assert.match(txt, /60 pct/);
+    assert.match(txt, /ROI medio: <b>\+2\.1 pct/);
+    assert.match(txt, /Ambos equipos anotan/);
+    assert.match(txt, /no concluyente/);
+});
+
 test('paper cierre formatea profit y yield', () => {
     const txt = PT.formatearCierre('Pre-partido', {
         resueltas: 3, ganadas: 2, perdidas: 1, nulas: 0,

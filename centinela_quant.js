@@ -724,6 +724,11 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                 WHERE cerrado = 0 AND partido_id IS NOT NULL AND partido_id <> ''
                 GROUP BY partido_id
                 UNION ALL
+                SELECT partido_id, 1 AS prio, MAX(fecha) AS ult
+                FROM candidatos_jugadas
+                WHERE cerrado = 0 AND partido_id IS NOT NULL AND partido_id <> ''
+                GROUP BY partido_id
+                UNION ALL
                 SELECT partido_id, 0 AS prio, MAX(fecha) AS ult
                 FROM observaciones_vivo
                 WHERE cerrado = 0 AND partido_id IS NOT NULL AND partido_id <> ''

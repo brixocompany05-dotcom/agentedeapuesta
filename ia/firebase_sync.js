@@ -246,6 +246,16 @@ function syncPrediccionesPartido(partidoId, dbSqlite) {
     } catch (e) {}
 }
 
+function syncCandidatosPartido(partidoId, dbSqlite) {
+    if (!partidoId || !dbSqlite || syncDeshabilitado()) return;
+    if (TURSO.tursoConfigurado()) { TURSO.syncCandidatosPartido(dbSqlite, partidoId); return; }
+    try {
+        const filas = dbSqlite.prepare(`SELECT * FROM candidatos_jugadas WHERE partido_id = ?`).all(String(partidoId));
+        if (!filas.length) return;
+        encolarSync(() => escribirLote(filas.map(f => ({ coleccion: 'candidatos_jugadas', id: f.id, data: f }))));
+    } catch (e) {}
+}
+
 function syncCalibracionLiga(ligaId, dbSqlite) {
     if (!ligaId || !dbSqlite || syncDeshabilitado()) return;
     if (TURSO.tursoConfigurado()) { TURSO.syncCalibracionLiga(dbSqlite, ligaId); return; }
@@ -453,6 +463,7 @@ module.exports = {
     syncCierrePartidoObservaciones,
     syncPrediccionPorId,
     syncPrediccionesPartido,
+    syncCandidatosPartido,
     syncCalibracionLiga,
     syncEventoAprendizaje,
     syncConversacion,

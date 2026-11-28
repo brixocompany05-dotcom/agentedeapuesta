@@ -11,6 +11,7 @@
  * - /paper eventos   -> eventos live y su impacto preliminar
  * - /paper vetadas   -> historial de vetos IA y acierto del modelo
  * - /paper mercados  -> acierto y ROI por mercado (todos los candidatos)
+ * - /paper stats     -> resumen de los últimos 7 días del motor
  * - /paper radar     -> corre el radar live en paper
  * - /paper radar cierre -> liquida el live
  *
@@ -68,7 +69,7 @@ function formatearEstado(preResumen = null, radarResumen = null) {
         `<b>Live:</b> ${r.decisiones || 0} jugadas · ${r.resueltas || 0} resueltas`,
         '<i>Sin dinero real · Gate cerrado</i>',
         '',
-        'Comandos: /paper lista · /paper run · /paper cierre · /paper calibracion · /paper eventos · /paper vetadas · /paper mercados · /paper radar · /paper radar cierre'
+        'Comandos: /paper lista · /paper run · /paper cierre · /paper calibracion · /paper eventos · /paper vetadas · /paper mercados · /paper stats · /paper radar · /paper radar cierre'
     ].join('\n');
 }
 
@@ -259,6 +260,33 @@ function formatearMercados(resumen = null) {
     return lineas.join('\n');
 }
 
+function formatearStats(resumen = null) {
+    let r = resumen;
+    if (!r) {
+        try { r = require('./ranking_jugadas').resumenMotor({ dias: 7 }); } catch (_) { r = null; }
+    }
+    if (!r) return '📈 <b>ESTADÍSTICAS DEL MOTOR</b>\nNo se pudieron leer las estadísticas.';
+    const pct = (v) => (v === null || v === undefined) ? 'n/d' : `${v} pct`;
+    const roi = (v) => (v === null || v === undefined) ? 'n/d' : `${v >= 0 ? '+' : ''}${(v * 100).toFixed(1)} pct`;
+    const fases = (r.porFase || []).map(f => `${esc(f.fase)}: ${f.partidos} partidos / ${f.candidatos} candidatos`).join(' · ') || 'sin datos';
+    const lineas = [
+        `📈 <b>ESTADÍSTICAS DEL MOTOR — últimos ${r.dias || 7} días</b>`,
+        `Partidos analizados: <b>${r.partidos || 0}</b> · ${fases}`,
+        `Candidatos: <b>${r.candidatos || 0}</b> · Cerrados: <b>${r.cerrados || 0}</b> · Pendientes: <b>${r.pendientes || 0}</b>`,
+        `Aciertos: <b>${r.aciertos || 0}/${(r.aciertos || 0) + (r.fallos || 0)}</b> (${pct(r.tasaAciertoPct)}) · ROI medio: <b>${roi(r.roiMedio)}</b>`,
+        `Vetos IA: ${r.vetos?.total || 0} · evaluados: ${r.vetos?.evaluados || 0} · correctos: ${r.vetos?.acertados || 0}`,
+        `Eventos live: ${r.eventos || 0}`
+    ];
+    if (Array.isArray(r.topMercados) && r.topMercados.length) {
+        lineas.push('<b>Mejores mercados por ROI:</b>');
+        for (const m of r.topMercados) {
+            lineas.push(`• ${esc(m.mercado)}: n=${m.n} · ${pct(m.tasaAciertoPct)} · ROI ${roi(m.roiMedio)}`);
+        }
+    }
+    lineas.push(`<i>${r.nota || 'Muestra pequeña = no concluyente.'}</i>`);
+    return lineas.join('\n');
+}
+
 function formatearCierre(nombre, r) {
     if (!r) return `No se pudo cerrar ${nombre}.`;
     const clv = r.clvMedioPct !== undefined && r.clvMedioPct !== null
@@ -345,6 +373,7 @@ module.exports = {
     formatearEventos,
     formatearVetadas,
     formatearMercados,
+    formatearStats,
     formatearCierre,
     ejecutarPre,
     ejecutarRadar,

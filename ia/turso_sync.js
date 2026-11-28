@@ -346,6 +346,15 @@ function syncPrediccionesPartido(dbSqlite, partidoId) {
     } catch (e) {}
 }
 
+function syncCandidatosPartido(dbSqlite, partidoId) {
+    if (!tursoConfigurado() || !dbSqlite || !partidoId) return;
+    try {
+        const rows = dbSqlite.prepare(`SELECT * FROM candidatos_jugadas WHERE partido_id = ?`).all(String(partidoId));
+        if (!rows.length) return;
+        upsertFilas('candidatos_jugadas', rows, dbSqlite).catch(() => {});
+    } catch (e) {}
+}
+
 function syncCalibracionLiga(dbSqlite, ligaId) {
     if (!tursoConfigurado() || !dbSqlite || !ligaId) return;
     try {
@@ -513,6 +522,7 @@ module.exports = {
     syncCierrePartidoObservaciones,
     syncPrediccionPorId,
     syncPrediccionesPartido,
+    syncCandidatosPartido,
     syncCalibracionLiga,
     syncEventoAprendizaje,
     syncConversacion,

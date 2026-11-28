@@ -41,6 +41,10 @@ function slug(s) {
         .slice(0, 48) || 'x';
 }
 
+function fbSync() {
+    try { return require('./firebase_sync'); } catch (_) { return null; }
+}
+
 function etiquetaClave(clave, info = null) {
     const c = String(clave || '').toUpperCase();
     const loc = info?.local?.nombre || 'Local';
@@ -290,6 +294,7 @@ function guardarCandidatos(analisis = {}, { fase = null, origen = null, dbOverri
             );
             if (res.changes) guardados++;
         }
+        if (!dbOverride) fbSync()?.syncCandidatosPartido(String(info.partidoId), db);
         return guardados;
     } catch (_) {
         return 0;
@@ -346,6 +351,7 @@ function cerrarCandidatosPartido({
             stmt.run(Number(gL), Number(gV), outcome, acierto, roi, ahora, r.id);
             cerrados++;
         }
+        if (!dbOverride) fbSync()?.syncCandidatosPartido(String(partidoId), db);
         return cerrados;
     } catch (_) {
         return 0;
@@ -412,6 +418,112 @@ function resumenMercados({ limite = 8, dbOverride = null } = {}) {
     }
 }
 
+function resumenMotor({ dias = 7, dbOverride = null } = {}) {
+    const vacio = {
+        dias, partidos: 0, candidatos: 0, cerrados: 0, pendientes: 0,
+        aciertos: 0, fallos: 0, tasaAciertoPct: null, roiMedio: null,
+        porFase: [], topMercados: [], vetos: { total: 0, evaluados: 0, acertados: 0 },
+        eventos: 0, nota: 'Muestra pequeña = no concluyente.'
+    };
+    try {
+        const db = dbOverride || require('../base_datos_quant').obtenerDB();
+        asegurarTabla(db);
+        const desde = new Date(Date.now() - Math.max(1, Number(dias) || 7) * 86400000).toISOString();
+        const global = db.prepare(`
+            SELECT COUNT(*) AS candidatos,
+                   COUNT(DISTINCT partido_id) AS partidos,
+                   SUM(CASE WHEN cerrado=1 THEN 1 ELSE 0 END) AS cerrados,
+                   SUM(CASE WHEN acierto=1 THEN 1 ELSE 0 END) AS aciertos,
+                   SUM(CASE WHEN acierto=0 THEN 1 ELSE 0 END) AS fallos,
+                   AVG(CASE WHEN roi IS NOT NULL THEN roi END) AS roiMedio
+            FROM candidatos_jugadas WHERE fecha >= ?
+        `).get(desde);
+        const porFase = db.prepare(`
+            SELECT fase, COUNT(DISTINCT partido_id) AS partidos, COUNT(*) AS candidatos,
+                   SUM(CASE WHEN cerrado=1 THEN 1 ELSE 0 END) AS cerrados,
+                   SUM(CASE WHEN acierto=1 THEN 1 ELSE 0 END) AS aciertos,
+                   SUM(CASE WHEN acierto=0 THEN 1 ELSE 0 END) AS fallos
+            FROM candidatos_jugadas WHERE fecha >= ?
+            GROUP BY fase ORDER BY candidatos DESC
+        `).all(desde).map(f => {
+            const resueltos = (Number(f.aciertos) || 0) + (Number(f.fallos) || 0);
+            return {
+                fase: f.fase,
+                partidos: Number(f.partidos) || 0,
+                candidatos: Number(f.candidatos) || 0,
+                cerrados: Number(f.cerrados) || 0,
+                aciertos: Number(f.aciertos) || 0,
+                fallos: Number(f.fallos) || 0,
+                tasaAciertoPct: resueltos ? +(((Number(f.aciertos) || 0) / resueltos) * 100).toFixed(1) : null
+            };
+        });
+        const topMercados = db.prepare(`
+            SELECT clave, MAX(mercado) AS mercado, COUNT(*) AS n,
+                   SUM(CASE WHEN acierto=1 THEN 1 ELSE 0 END) AS aciertos,
+                   SUM(CASE WHEN acierto=0 THEN 1 ELSE 0 END) AS fallos,
+                   AVG(CASE WHEN roi IS NOT NULL THEN roi END) AS roiMedio
+            FROM candidatos_jugadas WHERE fecha >= ?
+            GROUP BY clave
+            HAVING SUM(CASE WHEN acierto IS NOT NULL THEN 1 ELSE 0 END) > 0
+            ORDER BY AVG(CASE WHEN roi IS NOT NULL THEN roi END) DESC, COUNT(*) DESC
+            LIMIT 3
+        `).all(desde).map(m => {
+            const resueltos = (Number(m.aciertos) || 0) + (Number(m.fallos) || 0);
+            return {
+                clave: m.clave,
+                mercado: m.mercado || etiquetaClave(m.clave),
+                n: Number(m.n) || 0,
+                aciertos: Number(m.aciertos) || 0,
+                fallos: Number(m.fallos) || 0,
+                tasaAciertoPct: resueltos ? +(((Number(m.aciertos) || 0) / resueltos) * 100).toFixed(1) : null,
+                roiMedio: m.roiMedio === null || m.roiMedio === undefined ? null : +Number(m.roiMedio).toFixed(3)
+            };
+        });
+
+        let vetos = { total: 0, evaluados: 0, acertados: 0 };
+        try {
+            const v = db.prepare(`
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN veto_acertado IS NOT NULL THEN 1 ELSE 0 END) AS evaluados,
+                       SUM(CASE WHEN veto_acertado = 1 THEN 1 ELSE 0 END) AS acertados
+                FROM decisiones_ia WHERE tipo = 'VETO' AND creado_el >= ?
+            `).get(desde);
+            vetos = {
+                total: Number(v?.total) || 0,
+                evaluados: Number(v?.evaluados) || 0,
+                acertados: Number(v?.acertados) || 0
+            };
+        } catch (_) {}
+
+        let eventos = 0;
+        try {
+            eventos = Number(db.prepare('SELECT COUNT(*) AS n FROM eventos_vivo WHERE fecha >= ?').get(desde)?.n) || 0;
+        } catch (_) {}
+
+        const resueltos = (Number(global?.aciertos) || 0) + (Number(global?.fallos) || 0);
+        const candidatos = Number(global?.candidatos) || 0;
+        const cerrados = Number(global?.cerrados) || 0;
+        return {
+            dias: Number(dias) || 7,
+            partidos: Number(global?.partidos) || 0,
+            candidatos,
+            cerrados,
+            pendientes: Math.max(0, candidatos - cerrados),
+            aciertos: Number(global?.aciertos) || 0,
+            fallos: Number(global?.fallos) || 0,
+            tasaAciertoPct: resueltos ? +(((Number(global?.aciertos) || 0) / resueltos) * 100).toFixed(1) : null,
+            roiMedio: global?.roiMedio === null || global?.roiMedio === undefined ? null : +Number(global.roiMedio).toFixed(3),
+            porFase,
+            topMercados,
+            vetos,
+            eventos,
+            nota: 'Muestra pequeña = no concluyente. No es una recomendación de apuesta.'
+        };
+    } catch (_) {
+        return vacio;
+    }
+}
+
 module.exports = {
     PISO_CUOTA,
     etiquetaClave,
@@ -421,5 +533,6 @@ module.exports = {
     formatearRanking,
     guardarCandidatos,
     cerrarCandidatosPartido,
-    resumenMercados
+    resumenMercados,
+    resumenMotor
 };

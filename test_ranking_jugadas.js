@@ -98,5 +98,14 @@ test('guarda todos los candidatos y los cierra con el resultado real', () => {
     assert.equal(resumen.total, filas.length);
     assert.ok(resumen.cerrados >= 6);
     assert.ok(resumen.porMercado.some(m => m.clave === 'BTTS_SI' && m.tasaAciertoPct === 100));
+
+    const motor = R.resumenMotor({ dbOverride: db, dias: 7 });
+    assert.equal(motor.partidos, 1);
+    assert.equal(motor.candidatos, filas.length);
+    assert.equal(motor.cerrados, filas.length);
+    assert.ok(motor.tasaAciertoPct !== null);
+    assert.ok(motor.roiMedio !== null);
+    assert.ok(motor.porFase.some(f => f.fase === 'PREVIA'));
+    assert.ok(motor.topMercados.length > 0);
     db.close();
 });

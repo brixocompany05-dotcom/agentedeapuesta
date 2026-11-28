@@ -59,6 +59,7 @@ Igual con `/vivo` para partidos en curso. La lista queda guardada por chat 15 mi
 - `/paper eventos` - eventos live registrados (penales, rojas, cambios, lesiones, VAR) y su impacto preliminar.
 - `/paper vetadas` - historial de vetos IA: si el modelo acertaba y si el veto fue correcto.
 - `/paper mercados` - historial por mercado: acierto y ROI de todos los candidatos, no solo del elegido.
+- `/paper stats` - resumen de los últimos 7 días: partidos, candidatos, cierres, aciertos, ROI, vetos y eventos.
 - `/paper radar` — corre el radar live en paper.
 - `/paper radar cierre` — liquida el live por resultado final (sin CLV).
 
@@ -76,7 +77,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 154 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 155 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -171,6 +172,8 @@ Cada análisis (pre-partido y vivo) ahora devuelve cuatro líneas:
 Además, `candidatos_jugadas` guarda **todos** los mercados evaluados, no solo el elegido: 1X2, doble oportunidad, DNB, totales, BTTS, 1T, hándicap, etc. Al cerrar el partido se evalúa cada uno con el resultado real y se calcula acierto y ROI.
 
 `/paper mercados` muestra qué mercados están funcionando. Con menos de 30 casos por mercado no se concluye nada.
+
+`/paper stats` resume los últimos 7 días: partidos analizados, candidatos guardados, cerrados, aciertos, ROI medio, vetos IA y eventos live. La tabla `candidatos_jugadas` se sincroniza con Turso/Firebase y se hidrata al arrancar Render, así el historial no se pierde cuando el servicio se reinicia.
 
 Esto separa dos cosas que antes se confundían:
 
