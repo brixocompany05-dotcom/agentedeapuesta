@@ -407,11 +407,14 @@ async function configurarComandosBot() {
 
         const url = `https://api.telegram.org/bot${conf.botToken}/setMyCommands`;
         const comandos = [
-            { command: "radar", description: "Jugadas en vivo ahora" },
-            { command: "hoy", description: "Tickets pre-partido de hoy" },
+            { command: "partidos", description: "Lista pre-partido (elegís número)" },
+            { command: "vivo", description: "Lista en vivo (elegís número)" },
+            { command: "paper", description: "Paper multi-mercado (sin dinero real)" },
             { command: "ticket", description: "Ticket combinado (cuota 3 a 7)" },
+            { command: "banca", description: "Tu capital y stake" },
             { command: "encurso", description: "Mis jugadas activas/pendientes" },
-            { command: "historial", description: "Mis resultados cerrados" }
+            { command: "historial", description: "Mis resultados cerrados" },
+            { command: "start", description: "Panel principal" }
         ];
 
         const res = await fetch(url, {
