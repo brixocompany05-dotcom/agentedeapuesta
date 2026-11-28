@@ -1,0 +1,44 @@
+name: Paper Motor 3 · Dominio en vivo
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paper-motor3-dominio
+  cancel-in-progress: false
+
+jobs:
+  correr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Escanear en vivo, persistir señales y liquidar (paper)
+        env:
+          FIVE_DOLLAR_API_KEY: ${{ secrets.FIVE_DOLLAR_API_KEY }}
+        run: node scripts/correr_motor3_paper.js
+
+      - name: Persistir señales paper (add + commit, luego pull --rebase y push)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # patrón fab8513: commit ANTES del rebase (un pull --rebase con cambios
+          # unstaged aborta con exit 128); sin cambios sale con exit 0
+          git add datos/motor3_dominio_paper.jsonl
+          if git diff --cached --quiet; then
+            echo "Sin señales ni liquidaciones nuevas: nada que commitear."
+            exit 0
+          fi
+          git commit -m "motor3 paper $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull --rebase origin main
+          git push

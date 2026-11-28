@@ -43,3 +43,5 @@ ia/registro_modelos.json
 backups/
 ia/piloto_xi_datos.json
 ia/paper_radar_decisiones.json
+resultado_vivo.json
+eval_shocks_clv_resultado.json
