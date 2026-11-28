@@ -1415,8 +1415,22 @@ test('28. Medición real de riesgo (BAJO/MEDIO/ALTO) y sugerencia de si arriesga
     const selNoOp = VIVO.seleccionarJugadaEnVivo({ info: infoNoOp, estado: estNoOp });
     const htmlNoOp = VIVO.formatearAnalisisEnVivo({ info: infoNoOp, estado: estNoOp, seleccion: selNoOp });
     assert.match(htmlNoOp, /Riesgo: (BAJO|MEDIO|ALTO)/);
-    assert.match(htmlNoOp, /PROYECCIÓN \(SIN APUESTA\):/);
+    assert.match(htmlNoOp, /SIN JUGADA/);
     assert.equal(/JUGADA:/.test(htmlNoOp), false);
+
+    const htmlVeto = VIVO.formatearAnalisisEnVivo({
+        info: infoNoOp,
+        estado: estNoOp,
+        seleccion: {
+            operar: false,
+            decision: 'VETADO POR IA EN TIEMPO REAL',
+            razonIA: 'Sin candidatos válidos.',
+            inclinacion: { jugadaLimpia: 'Más de 3.5 Goles' }
+        }
+    });
+    assert.match(htmlVeto, /VETADO POR IA EN TIEMPO REAL/);
+    assert.match(htmlVeto, /SIN JUGADA/);
+    assert.equal(htmlVeto.includes('3.5 Goles'), false);
     assert.equal(htmlNoOp.includes('%'), false);
     assert.equal(/@\d/.test(htmlNoOp), false);
 });
