@@ -46,8 +46,18 @@ function short(s, n = 140) {
 }
 
 function formatearEstado(preResumen = null, radarResumen = null) {
-    const p = preResumen || leerJSON(RUTA_PRE_RES, {});
-    const r = radarResumen || leerJSON(RUTA_RADAR_RES, {});
+    const preDec = preResumen ? null : (leerJSON(RUTA_PRE, {})?.decisiones || []);
+    const liveDec = radarResumen ? null : (leerJSON(RUTA_RADAR, {})?.decisiones || []);
+    const p = preResumen || (preDec?.length ? {
+        decisiones: preDec.length,
+        conJugada: preDec.filter(d => d.final).length,
+        pendientes: preDec.filter(d => d.final && !d.resultado).length,
+        resueltas: preDec.filter(d => d.resultado).length
+    } : leerJSON(RUTA_PRE_RES, {}));
+    const r = radarResumen || (liveDec?.length ? {
+        decisiones: liveDec.length,
+        resueltas: liveDec.filter(d => d.resultado).length
+    } : leerJSON(RUTA_RADAR_RES, {}));
     return [
         '📊 <b>PAPER TRADING</b>',
         `<b>Pre-partido:</b> ${p.decisiones || 0} decisiones · ${p.conJugada || 0} jugadas · ${p.pendientes || 0} pendientes · ${p.resueltas || 0} resueltas`,
