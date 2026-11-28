@@ -1,8 +1,8 @@
 {
-  "generadoEn": "2026-11-27T23:34:04.200Z",
+  "generadoEn": "2026-11-28T14:33:23.329Z",
   "paper": true,
   "iaPermitirCambios": true,
-  "total": 9,
+  "total": 12,
   "decisiones": [
     {
       "partidoId": "401882796",
@@ -987,6 +987,356 @@
         "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
       },
       "registradoEn": "2026-11-27T23:34:04.200Z"
+    },
+    {
+      "partidoId": "401934478",
+      "fecha": "2026-11-28T12:30:00.000Z",
+      "local": "Olympique Charleville Prix AM",
+      "visita": "Stade de Reims",
+      "liga": "Coupe de France",
+      "estado": "Sat, November 28th at 7:30 AM EST",
+      "candidatos": 0,
+      "candidatosTop": 0,
+      "candidatosDetalle": [],
+      "modelo": null,
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "PREVIA DESCARTADA POR IA",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "Sin candidatos disponibles y veredicto del modelo en SIN DATOS PREVIOS SUFICIENTES; no hay precio ni evidencia que justifique operar.",
+        "lectura": "Partido de Copa entre un equipo de nivel muy inferior y el Stade de Reims, pero sin cuotas ni historial compartido fiable: solo 1 partido del local frente a 10 del visitante, muestra insuficiente.",
+        "riesgos": "Datos de forma sesgados por muestra mínima del local; cualquier apuesta sería especulación sin respaldo estadístico.",
+        "confianza": "BAJA"
+      },
+      "final": null,
+      "cuotas": null,
+      "origen": "PARTIDOS",
+      "registradoEn": "2026-11-28T14:15:33.066Z"
+    },
+    {
+      "partidoId": "401884722",
+      "fecha": "2026-11-28T14:30:00.000Z",
+      "local": "Hamburg SV",
+      "visita": "Bayern Munich",
+      "liga": "German Bundesliga",
+      "estado": "Sat, November 28th at 9:30 AM EST",
+      "candidatos": 5,
+      "candidatosTop": 0,
+      "candidatosDetalle": [
+        {
+          "clave": "V",
+          "prob": 0.625021820777372,
+          "cuota": 1.364,
+          "ev": 0,
+          "bloqueo": "Baja crítica visitante: vetado ir a favor del visitante."
+        },
+        {
+          "clave": "DNB_V",
+          "prob": 0.7980500487484258,
+          "cuota": 1.116,
+          "ev": 0,
+          "bloqueo": "Baja crítica visitante: vetado ir a favor del visitante."
+        },
+        {
+          "clave": "OVER_2.5",
+          "prob": 0.6082804952872187,
+          "cuota": 1.4,
+          "ev": 0,
+          "bloqueo": "Cuota 1.40 < 1.45."
+        },
+        {
+          "clave": "UNDER_3.5",
+          "prob": 0.5862,
+          "cuota": 1.8,
+          "ev": 0.0552,
+          "bloqueo": "Arquero titular fuera: vetado Under/BTTS No."
+        },
+        {
+          "clave": "AH_L_1.5",
+          "prob": 0.6,
+          "cuota": 1.925,
+          "ev": 0.155,
+          "bloqueo": "Baja crítica local: vetado ir a favor del local."
+        }
+      ],
+      "modelo": null,
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "PREVIA DESCARTADA POR IA",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "Sin candidatos en la lista y sin mercado con cuota rentable y ventaja clara. El modelo marca EV negativo en las favoritas lógicas; operar sería forzar.",
+        "lectura": "Partido en fase previa, sin datos en vivo: no hay flujo real que evaluar. Bayern domina el modelo sin Kane, Olise ni Neuer, con 7 bajas y un once muy experimental.",
+        "riesgos": "Once de Bayern de juveniles sin referencias ofensivas; Hamburg en casa con Daka puede complicar cualquier favorita barata.",
+        "confianza": "BAJA"
+      },
+      "final": null,
+      "cuotas": {
+        "proveedor": "Bet 365",
+        "H": 7.5,
+        "D": 5.5,
+        "A": 1.364,
+        "Over": 2.025,
+        "Under": 1.825,
+        "lineaTotales": 3.5,
+        "Over15": 1.111,
+        "Under15": 6.5,
+        "Over25": 1.4,
+        "Under25": 3,
+        "Over35": 2,
+        "Under35": 1.8,
+        "totalesPorLinea": {
+          "0.5": {
+            "Over": 1.012,
+            "Under": 23
+          },
+          "1.5": {
+            "Over": 1.111,
+            "Under": 6.5
+          },
+          "2.5": {
+            "Over": 1.4,
+            "Under": 3
+          },
+          "3.5": {
+            "Over": 2,
+            "Under": 1.8
+          },
+          "4.5": {
+            "Over": 3.4,
+            "Under": 1.333
+          },
+          "5.5": {
+            "Over": 5.5,
+            "Under": 1.143
+          },
+          "6.5": {
+            "Over": 11,
+            "Under": 1.05
+          },
+          "7.5": {
+            "Over": 21,
+            "Under": 1.015
+          },
+          "8.5": {
+            "Over": 41,
+            "Under": null
+          }
+        },
+        "bttsSi": 1.615,
+        "bttsNo": 2.2,
+        "spreadLinea": 1.5,
+        "spreadLocal": 1.925,
+        "spreadVisita": 1.925,
+        "apertura": {
+          "H": null,
+          "D": null,
+          "A": null,
+          "Over": null,
+          "Under": null,
+          "bttsSi": 1.667,
+          "bttsNo": 2.1,
+          "spreadLinea": 2.5,
+          "spreadLocal": 1.925,
+          "spreadVisita": 1.925
+        },
+        "cierre": {
+          "H": null,
+          "D": null,
+          "A": null,
+          "Over": null,
+          "Under": null,
+          "bttsSi": 1.615,
+          "bttsNo": 2.2,
+          "spreadLinea": 1.5,
+          "spreadLocal": 1.925,
+          "spreadVisita": 1.925
+        },
+        "live": null,
+        "lineaOverUnder": 3.5,
+        "movimientoPp": {
+          "H": null,
+          "D": null,
+          "A": null,
+          "Over": null,
+          "Under": null
+        },
+        "proveedores": [
+          "Bet 365"
+        ],
+        "numProveedores": 1,
+        "completo1X2": false,
+        "completosTotales": false,
+        "fuente": "ESPN summary /odds",
+        "capturadoEn": "2026-11-28T14:16:23.756Z",
+        "esPrecioEnVivoVerificado": false,
+        "ligaId": null,
+        "eventId": "401884722",
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "origen": "PARTIDOS",
+      "registradoEn": "2026-11-28T14:16:38.498Z"
+    },
+    {
+      "partidoId": "401879227",
+      "fecha": "2026-11-28T15:00:00.000Z",
+      "local": "Leeds United",
+      "visita": "Coventry City",
+      "liga": "English Premier League",
+      "estado": "Sat, November 28th at 10:00 AM EST",
+      "candidatos": 3,
+      "candidatosTop": 0,
+      "candidatosDetalle": [
+        {
+          "clave": "L",
+          "prob": 0.6737225386416621,
+          "cuota": 1.476,
+          "ev": 0,
+          "bloqueo": "EV -3.1 pct < 2 pct."
+        },
+        {
+          "clave": "DNB_L",
+          "prob": 0.8372438729805316,
+          "cuota": 1.141,
+          "ev": 0,
+          "bloqueo": "Cuota 1.14 < 1.45."
+        },
+        {
+          "clave": "OVER_2.5",
+          "prob": 0.573,
+          "cuota": 1.769,
+          "ev": 0,
+          "bloqueo": "EV -1.9 pct < 2 pct."
+        }
+      ],
+      "modelo": null,
+      "ia": {
+        "aplicada": true,
+        "fallo": false,
+        "motivoFallo": null,
+        "decision": "PREVIA DESCARTADA POR IA",
+        "origen": null,
+        "rechazoCambio": null,
+        "modeloAprobaba": null,
+        "razon": "Ningún candidato disponible y todos los EV del modelo son negativos; la ventaja de Leeds está plenamente priceada sin margen real.",
+        "lectura": "Partido previo sin iniciar: Leeds local fuerte (2.14 puntos por juego, solo 0.43 goles recibidos en casa) frente a Coventry con 6 bajas confirmadas, pero el mercado ya lo descuenta en cuota 1.476.",
+        "riesgos": "Coventry con 6 bajas podría abrir el partido abierto y castigar cualquier Over mal priceado; sin cuota live no hay edge verificable.",
+        "confianza": "BAJA"
+      },
+      "final": null,
+      "cuotas": {
+        "proveedor": "DraftKings",
+        "H": 1.476,
+        "D": 4.4,
+        "A": 7,
+        "Over": 1.769,
+        "Under": 2.05,
+        "lineaTotales": 2.5,
+        "Over15": 1.2,
+        "Under15": 4.5,
+        "Over25": 1.769,
+        "Under25": 2.05,
+        "Over35": 2.625,
+        "Under35": 1.5,
+        "totalesPorLinea": {
+          "0.5": {
+            "Over": 1.03,
+            "Under": 15
+          },
+          "1.5": {
+            "Over": 1.2,
+            "Under": 4.5
+          },
+          "2.5": {
+            "Over": 1.667,
+            "Under": 2.2
+          },
+          "3.5": {
+            "Over": 2.625,
+            "Under": 1.5
+          },
+          "4.5": {
+            "Over": 4.5,
+            "Under": 1.2
+          },
+          "5.5": {
+            "Over": 9,
+            "Under": 1.071
+          },
+          "6.5": {
+            "Over": 19,
+            "Under": 1.02
+          },
+          "7.5": {
+            "Over": 34,
+            "Under": null
+          },
+          "2.75": {
+            "Over": 1.825,
+            "Under": 2.025
+          }
+        },
+        "bttsSi": 1.8,
+        "bttsNo": 1.95,
+        "spreadLinea": -1.5,
+        "spreadLocal": 2.25,
+        "spreadVisita": 1.588,
+        "apertura": {
+          "H": 1.606,
+          "D": 4,
+          "A": 5,
+          "Over": 1.769,
+          "Under": 1.952,
+          "bttsSi": 1.909,
+          "bttsNo": 1.909,
+          "spreadLinea": -1,
+          "spreadLocal": 1.975,
+          "spreadVisita": 1.875
+        },
+        "cierre": {
+          "H": 1.476,
+          "D": 4.4,
+          "A": 7,
+          "Over": 1.769,
+          "Under": 2.05,
+          "bttsSi": 1.8,
+          "bttsNo": 1.95,
+          "spreadLinea": -1.25,
+          "spreadLocal": 2.05,
+          "spreadVisita": 1.8
+        },
+        "live": null,
+        "lineaOverUnder": 2.5,
+        "movimientoPp": {
+          "H": 5.48,
+          "D": -2.27,
+          "A": -5.71,
+          "Over": 0,
+          "Under": -2.45
+        },
+        "proveedores": [
+          "DraftKings",
+          "Bet 365"
+        ],
+        "numProveedores": 2,
+        "completo1X2": true,
+        "completosTotales": true,
+        "fuente": "ESPN summary /odds",
+        "capturadoEn": "2026-11-28T14:33:07.654Z",
+        "esPrecioEnVivoVerificado": false,
+        "ligaId": null,
+        "eventId": "401879227",
+        "nota": "ESPN entrega línea apertura/cierre/actual del corredor; sin feed Live Odds en este evento."
+      },
+      "origen": "PARTIDOS",
+      "registradoEn": "2026-11-28T14:33:23.329Z"
     }
   ]
 }
