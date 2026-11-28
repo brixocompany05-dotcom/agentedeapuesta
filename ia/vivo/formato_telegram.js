@@ -71,6 +71,11 @@ const {
     formatearAnalisisPrevia,
     escanearPreviaHoy
 } = require('./selector_previa');
+const {
+    evaluarDominioVivo,
+    derivarCuotasMotor3,
+    enVentanaMotor3
+} = require('../../scripts/motor3_dominio_vivo');
 
 /**
  * Formato limpio para el usuario: SIN porcentajes ni @cuota, con lectura clara,
@@ -683,7 +688,7 @@ async function analizarPartidoSeleccionado(partido, { esEnVivo = null, responder
         ultimoContextoVivo.partidoNombre = nombre;
         ultimoContextoVivo.partidoId = info.partidoId || id;
         ultimoContextoVivo.actualizadoMs = Date.now();
-        const texto = formatearVivoLimpio(info, xg);
+        const texto = await formatearVivoLimpio(info, xg);
         registrarTurnoContexto(nombre, texto, nombre);
         return { tipo: 'vivo', texto, analisis: null };
     }
@@ -774,7 +779,91 @@ function lineaDatosCanchaViva(info, xg) {
     return out;
 }
 
-function formatearVivoLimpio(info, xg) {
+/** Estado del partido para Motor 3: mismos campos que scripts/correr_motor3_paper.js. */
+function construirEstadoMotor3(info) {
+    const cv = (info && info.contextoVivo) || {};
+    const shareL = Number(cv.sharePresionRec10L ?? 0.5);
+    const hayPresion = Number(cv.eventosRec10Total ?? 0) >= 3 && Math.abs(shareL - 0.5) >= 0.22;
+    return {
+        fixture_id: String((info && (info.partidoId || info.id)) || ''),
+        liga: (info && (info.ligaNombre || '')) || '',
+        home: (info && info.local && info.local.nombre) || '',
+        away: (info && info.visitante && info.visitante.nombre) || '',
+        minuto: Number(info && info.minuto) || 0,
+        goles_home: (info && info.local && info.local.goles) ?? 0,
+        goles_away: (info && info.visitante && info.visitante.goles) ?? 0,
+        xg_home: Number(info && info.statsL && info.statsL.expectedGoals) >= 0 ? Number(info.statsL.expectedGoals) : null,
+        xg_away: Number(info && info.statsV && info.statsV.expectedGoals) >= 0 ? Number(info.statsV.expectedGoals) : null,
+        tiros_area_home: (info && info.statsL && info.statsL.shotsInsideBox) ?? cv.tirosAreaL ?? null,
+        tiros_area_away: (info && info.statsV && info.statsV.shotsInsideBox) ?? cv.tirosAreaV ?? null,
+        ocasiones_claras_home: Number(cv.ocasionClaraL ?? 0),
+        ocasiones_claras_away: Number(cv.ocasionClaraV ?? 0),
+        rojas_home: Number((info && info.statsL && info.statsL.redCards) ?? 0),
+        rojas_away: Number((info && info.statsV && info.statsV.redCards) ?? 0),
+        presion_home: Boolean(hayPresion && shareL > 0.5),
+        presion_away: Boolean(hayPresion && shareL < 0.5)
+    };
+}
+
+/** bet365 puro desde caché 5Dollar (soloCache: sin request extra a la API). */
+async function obtenerBet365CacheSoloCache(nombreLocal, nombreVisita) {
+    try {
+        const FIVE_DOLLAR = require('./five_dollar_cliente');
+        const c5 = await FIVE_DOLLAR.obtenerCuotasMatch(nombreLocal, nombreVisita, {
+            esEnVivo: true,
+            soloCache: true
+        });
+        return (c5 && c5.live) || null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function motivoMotor3Corto(r, estado) {
+    const motivo = String((r && r.motivo) || '');
+    if (!enVentanaMotor3(estado && estado.minuto)) return `fuera de ventana 45'–74'`;
+    if (/\|diff\|.*>=\s*2|\|\s*diff\s*\|/.test(motivo) || /diff.*>=\s*2/.test(motivo)) return `partido liquidado (diff >= 2)`;
+    if (/xG/.test(motivo)) return `sin telemetría xG real`;
+    if (/tiros al área/.test(motivo)) return `sin telemetría de área`;
+    if (/minuto.*>/.test(motivo)) return `fuera de ventana 45'–74'`;
+    return `dominio/cuota insuficiente`;
+}
+
+const fmt1 = v => (v === null || v === undefined || (typeof v === 'number' && Number.isNaN(v))) ? '?' : Number(v).toFixed(1);
+
+/** Evaluación solo-lectura del Motor 3 para /vivo (nunca escribe paper). */
+async function formatearMotor3Vivo(info) {
+    try {
+        const estado = construirEstadoMotor3(info);
+        const mezclado = (info && info.cuotas && info.cuotas.live) || null;
+        const bet365 = await obtenerBet365CacheSoloCache(estado.home, estado.away);
+        const cuotas = derivarCuotasMotor3({
+            bet365,
+            mezclado,
+            golesHome: estado.goles_home,
+            golesAway: estado.goles_away
+        });
+        const r = evaluarDominioVivo(estado, cuotas);
+        if (!r || !r.disparo) {
+            const corto = motivoMotor3Corto(r, estado);
+            return `Motor 3 (PRUEBA): Sin señal — ${corto}`;
+        }
+        const lineaDato = (r.linea !== null && r.linea !== undefined && !String(r.seleccion || '').includes(String(r.linea)))
+            ? ` línea ${r.linea}`
+            : '';
+        const senal = `• ${r.regla}: ${r.mercado} ${r.seleccion}${lineaDato} @ ${r.cuota} (${r.fuente_cuota || 'sin-fuente'})`;
+        let lectura = `• Lectura: xG ${fmt1(estado.xg_home)}-${fmt1(estado.xg_away)} · área ${estado.tiros_area_home ?? '?'} - ${estado.tiros_area_away ?? '?'} · claras ${estado.ocasiones_claras_home ?? 0} - ${estado.ocasiones_claras_away ?? 0}`;
+        const extras = [];
+        if ((estado.rojas_home || 0) > 0 || (estado.rojas_away || 0) > 0) extras.push(`rojas ${estado.rojas_home || 0}-${estado.rojas_away || 0}`);
+        if (estado.presion_home || estado.presion_away) extras.push(estado.presion_home ? 'presión local' : 'presión visitante');
+        if (extras.length) lectura += ` · ${extras.join(' · ')}`;
+        return `Motor 3 (MODO PRUEBA — NO APOSTAR)\n${senal}\n${lectura}`;
+    } catch (_) {
+        return `Motor 3 (PRUEBA): Sin señal — datos incompletos`;
+    }
+}
+
+async function formatearVivoLimpio(info, xg) {
     const loc = info.local?.nombre || 'Local';
     const vis = info.visitante?.nombre || 'Visita';
     const minutoTxt = info.minuto ? `${info.minuto}'` : (info.estado || '');
@@ -792,7 +881,7 @@ function formatearVivoLimpio(info, xg) {
     if (incidencias) out += `<b>Incidencias:</b> ${incidencias}.\n`;
     if (rojas.length) out += `<b>Expulsiones:</b> ${rojas.join(' · ')}.\n`;
     out += `<b>Datos de cancha:</b> ${lineaDatosCanchaViva(info, xg)}\n`;
-    out += `Motor de señales en validación (Gate RECHAZADO — solo datos en vivo).`;
+    out += await formatearMotor3Vivo(info);
     return out;
 }
 
@@ -979,6 +1068,8 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
 module.exports = {
     ultimoContextoVivo,
     formatearAnalisisEnVivo,
+    formatearVivoLimpio,
+    formatearPreviaLimpio,
     inferirProbMercadoUsuario,
     armarTicketEnVivo,
     formatearListaEnVivo,

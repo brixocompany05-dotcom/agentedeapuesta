@@ -11,6 +11,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const MOTOR = require('../scripts/motor3_dominio_vivo');
+const FORMATO = require('../ia/vivo/formato_telegram');
 
 function estadoBase(extra = {}) {
     return {
@@ -232,4 +233,43 @@ test('enVentanaMotor3: false en 44 y 75, true en 45 y 74', () => {
     assert.equal(MOTOR.enVentanaMotor3(45), true);
     assert.equal(MOTOR.enVentanaMotor3(74), true);
     assert.equal(MOTOR.enVentanaMotor3(75), false);
+});
+
+// ----------------------------------------------------------------------------
+// /vivo solo-lectura: formatearVivoLimpio integra Motor 3 sin Gate ni paper
+// ----------------------------------------------------------------------------
+
+function infoVivoBase(extra = {}) {
+    return {
+        partidoId: 'fx1', ligaId: 'laliga', ligaNombre: 'LaLiga', estado: `55'`, minuto: 55,
+        esEnVivo: true, esFinal: false,
+        local: { nombre: 'Local FC', goles: 1 }, visitante: { nombre: 'Visita FC', goles: 1 },
+        statsL: { expectedGoals: 1.7, totalShots: 12, shotsOnTarget: 6, shotsInsideBox: 8, wonCorners: 5, redCards: 0 },
+        statsV: { expectedGoals: 0.9, totalShots: 7, shotsOnTarget: 2, shotsInsideBox: 2, wonCorners: 2, redCards: 0 },
+        contextoVivo: { ocasionClaraL: 3, ocasionClaraV: 1, tirosAreaL: 0, tirosAreaV: 0, sharePresionRec10L: 0.5, eventosRec10Total: 0, disponible: false },
+        cuotas: { H: 2.80, D: 2.90, A: 2.80, live: { proveedor: 'DraftKings', H: 2.80, D: 2.90, A: 2.80 } },
+        corners: { home: 5, away: 2 },
+        ...extra
+    };
+}
+
+test('formatearVivoLimpio: partido que dispara Motor 3 muestra MODO PRUEBA y cuota', async () => {
+    const info = infoVivoBase();
+    const texto = await FORMATO.formatearVivoLimpio(info, null);
+    assert.match(texto, /MODO PRUEBA — NO APOSTAR/);
+    assert.match(texto, /D1/);
+    assert.match(texto, /1\.834/);
+    assert.match(texto, /dutching_1x2/);
+    assert.match(texto, /Lectura:/);
+    assert.match(texto, /xG/);
+    assert.doesNotMatch(texto, /Motor de señales en validación \(Gate RECHAZADO — solo datos en vivo\)/);
+});
+
+test('formatearVivoLimpio: partido descartado muestra Sin señal con motivo, no el cartel viejo', async () => {
+    const info = infoVivoBase({ minuto: 30, estado: `30'` });
+    const texto = await FORMATO.formatearVivoLimpio(info, null);
+    assert.match(texto, /Motor 3 \(PRUEBA\): Sin señal —/);
+    assert.match(texto, /fuera de ventana/);
+    assert.doesNotMatch(texto, /MODO PRUEBA — NO APOSTAR/);
+    assert.doesNotMatch(texto, /Motor de señales en validación \(Gate RECHAZADO — solo datos en vivo\)/);
 });
