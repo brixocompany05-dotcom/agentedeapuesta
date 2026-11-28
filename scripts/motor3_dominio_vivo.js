@@ -5,8 +5,9 @@
  * =========================================================================
  * Módulo de REGLAS PURAS (sin I/O, sin red, sin estado global). 100% paper.
  * El runner (correr_motor3_paper.js) alimenta `evaluarDominioVivo` con
- * telemetría real (ESPN/FotMob/5Dollar) y cuotas live, y persiste las
- * señales disparadas para liquidación flat 1u.
+ * telemetría real (ESPN/FotMob/5Dollar) y las cuotas que devuelve
+ * `derivarCuotasMotor3`, y persiste las señales disparadas para liquidación
+ * flat 1u.
  *
  * Reglas (una sola señal por partido, en orden de prioridad G1 → D1 → X1):
  *   G1  Over Asiático +0.5/+0.75 sobre marcador actual
@@ -17,7 +18,19 @@
  *   · falta xG o tiros_area reales → descartar
  *   · |diff marcador| >= 2         → descartar
  *   · minuto > 74                  → descartar
- *   · sin cuota live real del mercado → descartar
+ *   · sin cuota real del mercado   → descartar
+ *
+ * Ventana de escaneo: 45 <= minuto <= 74 (enVentanaMotor3), para no gastar
+ * requests ni esperas en partidos donde ninguna regla puede disparar.
+ *
+ * Cuotas: siempre precios REALES y ejecutables (nunca de-vig).
+ *   G1  líneas de goles in-play de bet365 (línea ABSOLUTA: se resta el
+ *       marcador actual)                        → fuente_cuota "bet365_goal_line"
+ *   D1  asian_handicap 0.0 in-play de bet365 (línea RELATIVA al marcador; con
+ *       el partido empatado equivale a DNB)     → fuente_cuota "bet365_ah0"
+ *       si no viene: dutching Home + Empate sobre 1X2
+ *                                               → fuente_cuota "dutching_1x2"
+ *   X1  dutching Home + Empate sobre 1X2        → fuente_cuota "dutching_1x2"
  *
  * Liquidación: liquidarSenalMotor3(senal, marcadorFinal) soporta GANADA /
  * PERDIDA / PUSH (DNB empatado y líneas enteras) y medias ganadas/perdidas
@@ -31,9 +44,132 @@ const G1_CUOTA_MIN = 1.55, G1_CUOTA_MAX = 3.20;
 const D1_CUOTA_MIN = 1.45, D1_CUOTA_MAX = 3.20;
 const X1_CUOTA_MIN = 1.50, X1_CUOTA_MAX = 3.20;
 
+/** Ventana en la que alguna regla puede disparar (unión de las 3). */
+const VENTANA_MIN = Math.min(G1_MIN, D1_MIN, X1_MIN);
+const VENTANA_MAX = Math.max(G1_MAX, D1_MAX, X1_MAX);
+
+const FUENTES_CUOTA = Object.freeze({
+    G1: 'bet365_goal_line',
+    AH0: 'bet365_ah0',
+    DUTCHING: 'dutching_1x2'
+});
+
 function diffMarcador(estado) {
     return (estado.goles_home ?? 0) - (estado.goles_away ?? 0);
 }
+
+/** Minuto dentro de la ventana 45–74 en la que alguna regla puede disparar. */
+function enVentanaMotor3(minuto) {
+    const m = Number(minuto);
+    return Number.isFinite(m) && m >= VENTANA_MIN && m <= VENTANA_MAX;
+}
+
+// ----------------------------------------------------------------------------
+// CUOTAS REALES
+// ----------------------------------------------------------------------------
+
+/** Cuota decimal válida (mismo criterio que el cliente 5Dollar). */
+function esCuota(c) {
+    if (c === null || c === undefined || c === '') return false;
+    const n = Number(c);
+    return Number.isFinite(n) && n > 1.01 && n < 1000;
+}
+
+/** bet365 es el único libro del plan: si el feed trajera otro, no se etiqueta como bet365. */
+function esBet365(live) {
+    return /bet\s*365/i.test(String(live?.proveedor || ''));
+}
+
+function precio(valor, fuente_cuota, libro) {
+    const c = +Number(valor).toFixed(3);
+    return esCuota(c) ? { cuota: c, fuente_cuota, libro } : null;
+}
+
+/**
+ * Deriva las cuotas que consumen las reglas a partir de precios reales.
+ *  - bet365:  bloque `live` normalizado por five_dollar_cliente (libro bet365)
+ *  - mezclado: `cuotas.live` del bot, que prioriza las cuotas de ESPN/DraftKings
+ *              sobre bet365 (por eso no se usa para G1 ni para AH 0)
+ * Devuelve { over_asiatico, dnb_home, dnb_away, dx1_home, dx1_away, insumos }.
+ * Cada precio: { cuota, fuente_cuota, libro } (+ linea / linea_abs en totales).
+ */
+function derivarCuotasMotor3({ bet365 = null, mezclado = null, golesHome = 0, golesAway = 0 } = {}) {
+    const b365 = esBet365(bet365) ? bet365 : null;
+    const m = mezclado || null;
+    const gh = Number(golesHome) || 0;
+    const ga = Number(golesAway) || 0;
+    const completo1x2 = x => esCuota(x?.H) && esCuota(x?.D) && esCuota(x?.A);
+
+    // 1X2 in-play completo: bet365 si viene; si no, el que arma el bot
+    let uno = null;
+    if (completo1x2(b365)) uno = { H: Number(b365.H), D: Number(b365.D), A: Number(b365.A), libro: 'bet365' };
+    else if (completo1x2(m)) uno = { H: Number(m.H), D: Number(m.D), A: Number(m.A), libro: String(m.proveedor || 'desconocido') };
+
+    // DNB: primero AH 0.0 de bet365 (línea relativa ⇒ solo vale DNB con el partido empatado)
+    let dnbHome = null, dnbAway = null;
+    const ah = b365 ? b365.spreadLinea : null;
+    const hayAH0 = gh === ga && ah !== null && ah !== undefined && Number(ah) === 0 &&
+        esCuota(b365.spreadLocal) && esCuota(b365.spreadVisita);
+    if (hayAH0) {
+        dnbHome = precio(Number(b365.spreadLocal), FUENTES_CUOTA.AH0, 'bet365');
+        dnbAway = precio(Number(b365.spreadVisita), FUENTES_CUOTA.AH0, 'bet365');
+    } else if (uno) {
+        // Dutching real (ejecutable): (1 − 1/D) al equipo + 1/D al empate ⇒ el empate devuelve la unidad
+        const alEmpate = 1 / uno.D;
+        if (alEmpate < 1) {
+            dnbHome = precio(uno.H * (1 - alEmpate), FUENTES_CUOTA.DUTCHING, uno.libro);
+            dnbAway = precio(uno.A * (1 - alEmpate), FUENTES_CUOTA.DUTCHING, uno.libro);
+        }
+    }
+
+    // Doble oportunidad: dutching real equipo + empate a retorno igual
+    let dx1Home = null, dx1Away = null;
+    if (uno) {
+        dx1Home = precio(1 / (1 / uno.H + 1 / uno.D), FUENTES_CUOTA.DUTCHING, uno.libro);
+        dx1Away = precio(1 / (1 / uno.A + 1 / uno.D), FUENTES_CUOTA.DUTCHING, uno.libro);
+    }
+
+    // Totales in-play de bet365: líneas ABSOLUTAS ⇒ relativa = línea − goles actuales
+    let overAsiatico = null;
+    if (b365) {
+        const totalActual = gh + ga;
+        const principal = (b365.lineaTotales !== null && b365.lineaTotales !== undefined && Number.isFinite(Number(b365.lineaTotales)))
+            ? Number(b365.lineaTotales)
+            : null;
+        const lineas = new Map();
+        for (const [clave, par] of Object.entries(b365.totalesPorLinea || {})) {
+            const linea = Number(clave);
+            if (Number.isFinite(linea) && par?.Over != null && esCuota(par.Over)) lineas.set(linea, Number(par.Over));
+        }
+        if (principal !== null && esCuota(b365.Over)) lineas.set(principal, Number(b365.Over));
+        // +0.5/+0.75 sobre el marcador; prioridad línea principal, luego +0.5, luego +0.75
+        const esPrincipal = linea => principal !== null && Math.abs(linea - principal) < 1e-6;
+        const candidatas = [...lineas.entries()]
+            .map(([linea, cuota]) => ({ linea: +(linea - totalActual).toFixed(2), linea_abs: linea, cuota }))
+            .filter(c => Math.abs(c.linea - 0.5) < 1e-6 || Math.abs(c.linea - 0.75) < 1e-6)
+            .sort((a, b) => (Number(esPrincipal(b.linea_abs)) - Number(esPrincipal(a.linea_abs))) || (a.linea - b.linea));
+        if (candidatas.length) {
+            overAsiatico = { ...candidatas[0], fuente_cuota: FUENTES_CUOTA.G1, libro: 'bet365' };
+        }
+    }
+
+    return {
+        over_asiatico: overAsiatico,
+        dnb_home: dnbHome,
+        dnb_away: dnbAway,
+        dx1_home: dx1Home,
+        dx1_away: dx1Away,
+        // Insumos crudos para auditar un precio derivado después del hecho
+        insumos: {
+            uno_x_dos: uno,
+            ah: (b365 && ah !== null && ah !== undefined) ? { linea: Number(ah), home: b365.spreadLocal ?? null, away: b365.spreadVisita ?? null } : null
+        }
+    };
+}
+
+// ----------------------------------------------------------------------------
+// REGLAS
+// ----------------------------------------------------------------------------
 
 /** Filtros duros compartidos. Devuelve motivo de descarte o null si pasa. */
 function filtroDuro(estado) {
@@ -49,8 +185,8 @@ function filtroDuro(estado) {
         return `partido ${gh}-${ga} con |diff|=${Math.abs(diff)} >= 2`;
     }
     const min = Number(estado.minuto) || 0;
-    if (min > 74) {
-        return `minuto ${min} > 74`;
+    if (min > VENTANA_MAX) {
+        return `minuto ${min} > ${VENTANA_MAX}`;
     }
     return null;
 }
@@ -58,8 +194,8 @@ function filtroDuro(estado) {
 /** G1: Over Asiático +0.5/+0.75 sobre marcador actual. */
 function evaluarG1(estado, cuotas) {
     const oa = cuotas.over_asiatico;
-    if (!oa || oa.linea == null || !(oa.cuota > 1.01)) {
-        return { disparo: false, motivo: 'sin cuota live real para Over Asiático' };
+    if (!oa || oa.linea == null || !esCuota(oa.cuota)) {
+        return { disparo: false, motivo: 'sin cuota live real para Over Asiático (bet365 goal_line)' };
     }
     if (Math.abs(oa.linea - 0.5) > 1e-6 && Math.abs(oa.linea - 0.75) > 1e-6) {
         return { disparo: false, motivo: `línea relativa ${oa.linea} no es +0.5/+0.75` };
@@ -86,16 +222,20 @@ function evaluarG1(estado, cuotas) {
         mercado: 'Over Asiático (goles)',
         seleccion: `Over ${oa.linea} sobre ${goles} (marcador actual)`,
         linea: oa.linea,
-        cuota: oa.cuota
+        linea_abs: oa.linea_abs ?? null,
+        cuota: Number(oa.cuota),
+        fuente_cuota: oa.fuente_cuota ?? null,
+        libro: oa.libro ?? null
     };
 }
 
 /** D1: DNB equipo A (local) dominando el empate. */
 function evaluarD1(estado, cuotas) {
-    const cuota = cuotas.dnb_home;
-    if (!(cuota > 1.01)) {
-        return { disparo: false, motivo: 'sin cuota live real para DNB local' };
+    const dnb = cuotas.dnb_home;
+    if (!esCuota(dnb?.cuota)) {
+        return { disparo: false, motivo: 'sin cuota real para DNB local' };
     }
+    const cuota = Number(dnb.cuota);
     const min = Number(estado.minuto) || 0;
     const gh = estado.goles_home ?? 0, ga = estado.goles_away ?? 0;
     const empate = (gh === 0 && ga === 0) || (gh === 1 && ga === 1);
@@ -118,16 +258,19 @@ function evaluarD1(estado, cuotas) {
         mercado: 'DNB local',
         seleccion: `DNB ${estado.home}`,
         linea: null,
-        cuota
+        cuota,
+        fuente_cuota: dnb.fuente_cuota ?? null,
+        libro: dnb.libro ?? null
     };
 }
 
 /** X1: Doble Oportunidad equipo A (local), perdiendo por exactamente 1. */
 function evaluarX1(estado, cuotas) {
-    const cuota = cuotas.dx1_home;
-    if (!(cuota > 1.01)) {
-        return { disparo: false, motivo: 'sin cuota live real para Doble Oportunidad local' };
+    const dx = cuotas.dx1_home;
+    if (!esCuota(dx?.cuota)) {
+        return { disparo: false, motivo: 'sin cuota real para Doble Oportunidad local' };
     }
+    const cuota = Number(dx.cuota);
     const min = Number(estado.minuto) || 0;
     const gh = estado.goles_home ?? 0, ga = estado.goles_away ?? 0;
     const perdiendoPor1 = (ga - gh) === 1;
@@ -151,6 +294,8 @@ function evaluarX1(estado, cuotas) {
         seleccion: `1X ${estado.home}`,
         linea: null,
         cuota,
+        fuente_cuota: dx.fuente_cuota ?? null,
+        libro: dx.libro ?? null,
         subcaso: subcasoA ? 'A' : 'B'
     };
 }
@@ -258,10 +403,15 @@ function claveSenal(fixtureId, regla) {
 
 module.exports = {
     evaluarDominioVivo,
+    derivarCuotasMotor3,
+    enVentanaMotor3,
     liquidarSenalMotor3,
     claveSenal,
     partesLineaTotal,
+    FUENTES_CUOTA,
+    VENTANA: Object.freeze({ min: VENTANA_MIN, max: VENTANA_MAX }),
     LIMITES: {
+        ventana: { min: VENTANA_MIN, max: VENTANA_MAX },
         G1: { min: G1_MIN, max: G1_MAX, cuotaMin: G1_CUOTA_MIN, cuotaMax: G1_CUOTA_MAX },
         D1: { min: D1_MIN, max: D1_MAX, cuotaMin: D1_CUOTA_MIN, cuotaMax: D1_CUOTA_MAX },
         X1: { min: X1_MIN, max: X1_MAX, cuotaMin: X1_CUOTA_MIN, cuotaMax: X1_CUOTA_MAX }

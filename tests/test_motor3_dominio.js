@@ -27,9 +27,11 @@ function estadoBase(extra = {}) {
 
 function cuotasBase(extra = {}) {
     return {
-        over_asiatico: { linea: 0.5, cuota: 1.90 },
-        dnb_home: 1.80, dnb_away: 2.10,
-        dx1_home: 1.70, dx1_away: 2.30,
+        over_asiatico: { linea: 0.5, cuota: 1.90, fuente_cuota: 'bet365_goal_line', libro: 'bet365' },
+        dnb_home: { cuota: 1.80, fuente_cuota: 'dutching_1x2', libro: 'bet365' },
+        dnb_away: { cuota: 2.10, fuente_cuota: 'dutching_1x2', libro: 'bet365' },
+        dx1_home: { cuota: 1.70, fuente_cuota: 'dutching_1x2', libro: 'bet365' },
+        dx1_away: { cuota: 2.30, fuente_cuota: 'dutching_1x2', libro: 'bet365' },
         ...extra
     };
 }
@@ -57,7 +59,7 @@ test('G1 dispara con línea +0.75', () => {
 
 test('D1 dispara: empate 1-1, dominio local claro (xG +0.8, área 8 vs 2, claras +2, sin rojas)', () => {
     const estado = estadoBase({ minuto: 55, goles_home: 1, goles_away: 1, xg_home: 1.7, xg_away: 0.9, tiros_area_home: 8, tiros_area_away: 2, ocasiones_claras_home: 3, ocasiones_claras_away: 1, rojas_home: 0 });
-    const r = MOTOR.evaluarDominioVivo(estado, cuotasBase({ dnb_home: 1.75 }));
+    const r = MOTOR.evaluarDominioVivo(estado, cuotasBase({ dnb_home: { cuota: 1.75, fuente_cuota: 'bet365_ah0', libro: 'bet365' } }));
     assert.equal(r.disparo, true);
     assert.equal(r.regla, 'D1');
     assert.equal(r.seleccion, 'DNB Local FC');
@@ -65,7 +67,7 @@ test('D1 dispara: empate 1-1, dominio local claro (xG +0.8, área 8 vs 2, claras
 
 test('X1 subcaso A dispara: local pierde por 1, visita con roja, xG +0.45 a favor y presión', () => {
     const estado = estadoBase({ minuto: 60, goles_home: 0, goles_away: 1, xg_home: 1.0, xg_away: 0.6, tiros_area_home: 5, rojas_away: 1, presion_home: true });
-    const r = MOTOR.evaluarDominioVivo(estado, cuotasBase({ dx1_home: 1.65 }));
+    const r = MOTOR.evaluarDominioVivo(estado, cuotasBase({ dx1_home: { cuota: 1.65, fuente_cuota: 'dutching_1x2', libro: 'bet365' } }));
     assert.equal(r.disparo, true);
     assert.equal(r.regla, 'X1');
     assert.equal(r.subcaso, 'A');
@@ -73,7 +75,7 @@ test('X1 subcaso A dispara: local pierde por 1, visita con roja, xG +0.45 a favo
 
 test('X1 subcaso B dispara: local pierde por 1 con xG +1.0, área 8, claras 3 y presión (sin roja visita)', () => {
     const estado = estadoBase({ minuto: 70, goles_home: 0, goles_away: 1, xg_home: 1.6, xg_away: 0.6, tiros_area_home: 8, ocasiones_claras_home: 3, rojas_away: 0, presion_home: true });
-    const r = MOTOR.evaluarDominioVivo(estado, cuotasBase({ dx1_home: 1.85 }));
+    const r = MOTOR.evaluarDominioVivo(estado, cuotasBase({ dx1_home: { cuota: 1.85, fuente_cuota: 'dutching_1x2', libro: 'bet365' } }));
     assert.equal(r.disparo, true);
     assert.equal(r.regla, 'X1');
     assert.equal(r.subcaso, 'B');
@@ -114,7 +116,7 @@ test('rechazo: cuota fuera de rango (Over 1.40 < 1.55 con resto sin cuota)', () 
     assert.equal(r1.disparo, false);
     const r2 = MOTOR.evaluarDominioVivo(
         estadoBase({ minuto: 55, goles_home: 1, goles_away: 1, xg_home: 1.7, xg_away: 0.9, tiros_area_home: 8, tiros_area_away: 2, ocasiones_claras_home: 3, ocasiones_claras_away: 1 }),
-        cuotasBase({ over_asiatico: null, dnb_home: 3.50, dnb_away: null, dx1_home: null, dx1_away: null })
+        cuotasBase({ over_asiatico: null, dnb_home: { cuota: 3.50, fuente_cuota: 'bet365_ah0', libro: 'bet365' }, dnb_away: null, dx1_home: null, dx1_away: null })
     );
     assert.equal(r2.disparo, false);
 });
@@ -181,4 +183,53 @@ test('liquidación DNB: victoria local = GANADA; derrota local = PERDIDA', () =>
     const perdida = MOTOR.liquidarSenalMotor3(senal, { home: 0, away: 1 });
     assert.equal(perdida.resultado, 'PERDIDA');
     assert.equal(perdida.profit_u, -1);
+});
+
+// ----------------------------------------------------------------------------
+// HOTFIX CUOTAS REALES: derivarCuotasMotor3 / enVentanaMotor3
+// ----------------------------------------------------------------------------
+
+test('derivarCuotasMotor3: D1 prioriza bet365_ah0 cuando viene en empate', () => {
+    const bet365 = {
+        proveedor: '5Dollar Live (bet365)',
+        H: 2.10, D: 3.10, A: 2.90,
+        spreadLinea: 0, spreadLocal: 1.72, spreadVisita: 2.05,
+        lineaTotales: null, Over: null, totalesPorLinea: null
+    };
+    const mezclado = { proveedor: 'DraftKings', H: 2.20, D: 3.00, A: 3.00 };
+    const c = MOTOR.derivarCuotasMotor3({ bet365, mezclado, golesHome: 1, golesAway: 1 });
+    assert.equal(c.dnb_home.fuente_cuota, 'bet365_ah0');
+    assert.equal(c.dnb_home.cuota, 1.72);
+    assert.equal(c.dnb_home.libro, 'bet365');
+    assert.equal(c.dnb_away.fuente_cuota, 'bet365_ah0');
+});
+
+test('derivarCuotasMotor3: D1 fallback dutching 1X2 H=2.80 D=2.90 A=2.80 da ~1.834 y NO 2.00 (de-vig viejo)', () => {
+    const mezclado = { proveedor: 'DraftKings', H: 2.80, D: 2.90, A: 2.80 };
+    const c = MOTOR.derivarCuotasMotor3({ bet365: null, mezclado, golesHome: 1, golesAway: 1 });
+    assert.equal(c.dnb_home.fuente_cuota, 'dutching_1x2');
+    assert.equal(c.dnb_home.cuota, 1.834);
+    assert.notEqual(c.dnb_home.cuota, 2.0);
+    assert.ok(Math.abs(c.dnb_home.cuota - 1.8345) < 0.001);
+});
+
+test('derivarCuotasMotor3: proveedor no-bet365 (DraftKings) NO pasa como bet365_goal_line ni bet365_ah0', () => {
+    const dk = {
+        proveedor: 'DraftKings',
+        H: 2.20, D: 3.10, A: 3.00,
+        spreadLinea: 0, spreadLocal: 1.90, spreadVisita: 1.90,
+        lineaTotales: 2.5, Over: 1.85, Under: 1.95,
+        totalesPorLinea: { '2.5': { Over: 1.85, Under: 1.95 } }
+    };
+    const c = MOTOR.derivarCuotasMotor3({ bet365: dk, mezclado: dk, golesHome: 1, golesAway: 1 });
+    assert.equal(c.over_asiatico, null);
+    assert.notEqual(c.dnb_home?.fuente_cuota, 'bet365_ah0');
+    assert.notEqual(c.dnb_home?.fuente_cuota, 'bet365_goal_line');
+});
+
+test('enVentanaMotor3: false en 44 y 75, true en 45 y 74', () => {
+    assert.equal(MOTOR.enVentanaMotor3(44), false);
+    assert.equal(MOTOR.enVentanaMotor3(45), true);
+    assert.equal(MOTOR.enVentanaMotor3(74), true);
+    assert.equal(MOTOR.enVentanaMotor3(75), false);
 });

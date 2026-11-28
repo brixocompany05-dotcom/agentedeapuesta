@@ -5,10 +5,21 @@
  * =======================================================================
  * 100% PAPER (flat 1u por señal). No toca producción ni envía mensajes.
  *
+ * Hotfix cuotas reales:
+ *   - Cuotas vía derivarCuotasMotor3({bet365, mezclado, golesHome,
+ *     golesAway}); bet365 = bloque `live` puro de 5Dollar desde caché
+ *     (ya poblado por obtenerResumenEnVivoESPN, sin request extra),
+ *     mezclado = `info.cuotas.live` (ESPN/DraftKings) solo como fallback
+ *     de dutching 1X2 para D1/X1. Nunca se etiqueta DraftKings como bet365.
+ *   - Ventana 45–74 con enVentanaMotor3: filtro grueso con parsearMinuto
+ *     sobre el scoreboard antes de llamar a obtenerResumenEnVivoESPN, y
+ *     filtro fino con info.minuto antes de evaluar / sleeping. Fuera de
+ *     ventana no hay fetch ni sleep(7000).
+ *
  * Por corrida:
  *   1. Escanea partidos EN VIVO (ESPN) y construye el estado real por
  *      partido con obtenerResumenEnVivoESPN (stats ESPN + xG FotMob +
- *      contexto 5Dollar + cuotas live 5Dollar ya combinadas).
+ *      contexto 5Dollar + cuotas live ya combinadas).
  *   2. Evalúa las reglas G1/D1/X1 con el módulo puro
  *      scripts/motor3_dominio_vivo.js y persiste señales nuevas en
  *      datos/motor3_dominio_paper.jsonl (antiduplicado fixture_id+regla).
@@ -96,29 +107,38 @@ function construirEstado(f, info) {
     };
 }
 
-/** Cuotas live derivadas del 1x2 inplay y de la línea de goles inplay. */
-function construirCuotas(estado, cuotas) {
-    const live = cuotas?.live || null;
-    if (!live) return { over_asiatico: null, dnb_home: null, dnb_away: null, dx1_home: null, dx1_away: null };
-    const H = Number(live.H), D = Number(live.D), A = Number(live.A);
-    const pH = H > 1.01 ? 1 / H : null;
-    const pD = D > 1.01 ? 1 / D : null;
-    const pA = A > 1.01 ? 1 / A : null;
-    const totalActual = (estado.goles_home ?? 0) + (estado.goles_away ?? 0);
-    const lineaTot = Number(live.lineaTotales);
-
-    let overAsiatico = null;
-    if (Number.isFinite(lineaTot) && Number(live.Over) > 1.01) {
-        const rel = +(lineaTot - totalActual).toFixed(2);
-        if (rel > 0) overAsiatico = { linea: rel, cuota: Number(live.Over) };
+/**
+ * Bloque `live` puro de 5Dollar desde CACHE (sin request de red).
+ * obtenerResumenEnVivoESPN ya pobló cacheOdds/cacheLista vía
+ * obtenerCuotasMatch (fixtures + odds); esta llamada solo lee ese
+ * caché con soloCache:true. Devuelve c5.live o null si no hay caché.
+ * derivarCuotasMotor3 valida con esBet365() que el proveedor sea bet365;
+ * si trae otro libro, no se etiqueta como bet365 (G1/AH0 quedan null y
+ * D1/X1 usan dutching sobre el mezclado).
+ */
+async function obtenerBet365CacheSoloCache(nombreLocal, nombreVisita) {
+    try {
+        const FIVE_DOLLAR = require('../ia/vivo/five_dollar_cliente');
+        const c5 = await FIVE_DOLLAR.obtenerCuotasMatch(nombreLocal, nombreVisita, {
+            esEnVivo: true,
+            soloCache: true
+        });
+        return c5?.live || null;
+    } catch (_) {
+        return null;
     }
-    return {
-        over_asiatico: overAsiatico,
-        dnb_home: (pH && pA) ? +(((pH + pA) / pH)).toFixed(3) : null,
-        dnb_away: (pH && pA) ? +(((pH + pA) / pA)).toFixed(3) : null,
-        dx1_home: (pH && pD) ? +(1 / (pH + pD)).toFixed(3) : null,
-        dx1_away: (pD && pA) ? +(1 / (pD + pA)).toFixed(3) : null
-    };
+}
+
+/** Cuotas vía derivarCuotasMotor3: bet365 puro (caché) + mezclado ESPN. */
+async function construirCuotas(estado, info) {
+    const mezclado = info?.cuotas?.live || null;
+    const bet365 = await obtenerBet365CacheSoloCache(estado.home, estado.away);
+    return MOTOR.derivarCuotasMotor3({
+        bet365,
+        mezclado,
+        golesHome: estado.goles_home,
+        golesAway: estado.goles_away
+    });
 }
 
 function main() {
@@ -137,11 +157,23 @@ function main() {
 
         for (const f of lote) {
             try {
+                // Filtro grueso ANTES de gastar requests: minuto del scoreboard.
+                // Fuera de ventana 45–74: sin fetch, sin sleep (continue salta sleep).
+                const minutoLista = Number(VIVO.parsearMinuto(f.estado)?.minuto ?? 0) || 0;
+                if (!MOTOR.enVentanaMotor3(minutoLista)) {
+                    console.log(`· ${f?.local?.nombre || '?'} (${minutoLista}') fuera de ventana 45–74, sin fetch/sleep`);
+                    continue;
+                }
                 const info = await ESPN.obtenerResumenEnVivoESPN(f.id || f.partidoId);
                 if (!info || info.esFinal || !info.esEnVivo) continue;
 
                 const estado = construirEstado(f, info);
-                const cuotas = construirCuotas(estado, info.cuotas);
+                // Filtro fino ANTES de evaluar/sleep: el resumen puede dar otro minuto.
+                if (!MOTOR.enVentanaMotor3(estado.minuto)) {
+                    console.log(`· ${estado.home} (${estado.minuto}') fuera de ventana 45–74 tras resumen, sin evaluar/sleep`);
+                    continue;
+                }
+                const cuotas = await construirCuotas(estado, info);
                 const r = MOTOR.evaluarDominioVivo(estado, cuotas);
                 if (!r.disparo) {
                     console.log(`· ${estado.home} ${estado.goles_home}-${estado.goles_away} ${estado.away} (${estado.minuto}') → sin señal (${r.motivo})`);
@@ -162,8 +194,11 @@ function main() {
                     regla: r.regla,
                     mercado: r.mercado,
                     seleccion: r.seleccion,
-                    linea: r.linea,
+                    linea: r.linea ?? null,
+                    linea_abs: (r.linea_abs !== undefined ? r.linea_abs : null),
                     cuota: r.cuota,
+                    fuente_cuota: r.fuente_cuota ?? null,
+                    libro: r.libro ?? null,
                     snapshot: {
                         xg_home: estado.xg_home, xg_away: estado.xg_away,
                         tiros_area_home: estado.tiros_area_home, tiros_area_away: estado.tiros_area_away,

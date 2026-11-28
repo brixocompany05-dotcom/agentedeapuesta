@@ -2,7 +2,7 @@ name: Paper Motor 3 · Dominio en vivo
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -34,6 +34,10 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           # patrón fab8513: commit ANTES del rebase (un pull --rebase con cambios
           # unstaged aborta con exit 128); sin cambios sale con exit 0
+          if [ ! -s datos/motor3_dominio_paper.jsonl ]; then
+            echo "JSONL vacío o ausente: nada que commitear."
+            exit 0
+          fi
           git add datos/motor3_dominio_paper.jsonl
           if git diff --cached --quiet; then
             echo "Sin señales ni liquidaciones nuevas: nada que commitear."
