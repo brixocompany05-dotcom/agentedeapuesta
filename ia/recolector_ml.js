@@ -14,10 +14,48 @@ const MEMORIA_CASOS = require('./memoria_casos');
 const CALIBRADOR_VIVO = require('./calibrador_vivo');
 const EVENTOS_VIVO = require('./eventos_vivo');
 const FOTMOB = require('./vivo/fotmob_cliente');
+let MOTOR_1X2 = null;
+try { MOTOR_1X2 = require('./ml/motor_1x2'); } catch (_) { MOTOR_1X2 = null; }
 
 function guardarObservacionTelemetria(info, estado, delta = null, base = null, dbOverride = null, fotmobLiveStats = null) {
     if (!info?.partidoId || !info?.esEnVivo || !info?.telemetriaDisponible || !estado) return false;
     if ((estado.minuto || 0) < 10 || (estado.minuto || 0) > 84) return false;
+    let mlPred = null;
+    try {
+        if (MOTOR_1X2) {
+            const fmXgL = (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.xgL))) ? Number(fotmobLiveStats.xgL) : null;
+            const fmXgV = (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.xgV))) ? Number(fotmobLiveStats.xgV) : null;
+            mlPred = MOTOR_1X2.predecir1X2Hibrido({
+                minuto: estado.minuto,
+                goles_l: info.local?.goles || 0,
+                goles_v: info.visitante?.goles || 0,
+                rojas_l: info.local?.rojas || 0,
+                rojas_v: info.visitante?.rojas || 0,
+                xg_l: fmXgL !== null ? fmXgL : estado.xgVivoL,
+                xg_v: fmXgV !== null ? fmXgV : estado.xgVivoV,
+                xgot_l: fotmobLiveStats?.xgotL ?? null,
+                xgot_v: fotmobLiveStats?.xgotV ?? null,
+                sot_l: info.statsL?.shotsOnTarget ?? null,
+                sot_v: info.statsV?.shotsOnTarget ?? null,
+                tiros_l: info.statsL?.totalShots ?? null,
+                tiros_v: info.statsV?.totalShots ?? null,
+                shots_in_box_l: fotmobLiveStats?.shotsInBoxL ?? null,
+                shots_in_box_v: fotmobLiveStats?.shotsInBoxV ?? null,
+                inside_box_l: Number.isFinite(estado.shotsInsideBoxL) ? estado.shotsInsideBoxL : (info.contextoVivo?.tirosAreaL || 0),
+                inside_box_v: Number.isFinite(estado.shotsInsideBoxV) ? estado.shotsInsideBoxV : (info.contextoVivo?.tirosAreaV || 0),
+                touches_box_l: fotmobLiveStats?.touchesBoxL ?? null,
+                touches_box_v: fotmobLiveStats?.touchesBoxV ?? null,
+                opp_half_passes_l: fotmobLiveStats?.oppHalfPassesL ?? null,
+                opp_half_passes_v: fotmobLiveStats?.oppHalfPassesV ?? null,
+                pre_h: info.cuotas?.H ?? null,
+                pre_d: info.cuotas?.D ?? null,
+                pre_a: info.cuotas?.A ?? null,
+                live_h: info.cuotas?.live?.H ?? null,
+                live_d: info.cuotas?.live?.D ?? null,
+                live_a: info.cuotas?.live?.A ?? null
+            });
+        }
+    } catch (_) { mlPred = null; }
     try {
         MEMORIA_CASOS.guardarObservacionVivo({
             partidoId: info.partidoId,
@@ -71,7 +109,12 @@ function guardarObservacionTelemetria(info, estado, delta = null, base = null, d
             lambdaVivoL: estado.lambdaVivoL ?? null,
             lambdaVivoV: estado.lambdaVivoV ?? null,
             probGolPoisson: estado.probs?.alMenosUnGolMas ?? null,
-            prob1X2Poisson: estado.probs ? [estado.probs.L, estado.probs.E, estado.probs.V] : null
+            prob1X2Poisson: estado.probs ? [estado.probs.L, estado.probs.E, estado.probs.V] : null,
+            mlPL: mlPred ? mlPred.pLocal : null,
+            mlPD: mlPred ? mlPred.pEmpate : null,
+            mlPV: mlPred ? mlPred.pVisita : null,
+            mlEvMax: mlPred ? mlPred.mejorEv : null,
+            mlMercadoTop: mlPred ? mlPred.mejorMercado : null
         }, dbOverride);
         return true;
     } catch (_) {

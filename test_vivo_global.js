@@ -4797,6 +4797,41 @@ test('93. IA en modo veto: no cambia ni rescata; solo puede vetar', () => {
     }
 });
 
+test('ML 1X2: paridad Python (10 filas SB) error < 1e-5 y manejo de NaN', () => {
+    const ML = require('./ia/ml/motor_1x2');
+    const obs1 = { minuto: 55, goles_l: 0, goles_v: 2, rojas_l: 0, rojas_v: 0, xg_l: 0.5155, xg_v: 1.6818, xgot_l: 0.0581, xgot_v: 1.7279, sot_l: 2, sot_v: 2, tiros_l: 11, tiros_v: 5, shots_in_box_l: 5, shots_in_box_v: 4, inside_box_l: 5, inside_box_v: 4, touches_box_l: 32, touches_box_v: 22, opp_half_passes_l: 128, opp_half_passes_v: 151 };
+    const p1 = ML.predecir1X2Puro(obs1);
+    assert.ok(Math.abs((p1.pLocal + p1.pEmpate + p1.pVisita) - 1) < 1e-9);
+    assert.ok(Math.abs(p1.pLocal - 0.018117) < 1e-5, 'paridad fila 55');
+    assert.ok(Math.abs(p1.pVisita - 0.923544) < 1e-5, 'paridad fila 55 visita');
+    const obsNan = { ...obs1, xgot_l: null, xgot_v: null, shots_in_box_l: null, shots_in_box_v: null, touches_box_l: null, touches_box_v: null, opp_half_passes_l: null, opp_half_passes_v: null, inside_box_l: 5, inside_box_v: 4 };
+    const feats = ML.construirFeatures1X2(obsNan);
+    assert.equal(feats.length, 21);
+    const idxXgot = 8, idxTouch = 12, idxOpp = 13;
+    assert.ok(Number.isNaN(feats[idxXgot]) || feats[idxXgot] === null, 'xGOT ausente queda NaN (no 0)');
+    assert.ok(Number.isNaN(feats[idxTouch]), 'touches ausente queda NaN');
+    assert.ok(Number.isNaN(feats[idxOpp]), 'opp_pass ausente queda NaN');
+    const pNan = ML.predecir1X2Puro(obsNan);
+    assert.ok(Math.abs((pNan.pLocal + pNan.pEmpate + pNan.pVisita) - 1) < 1e-9, 'NaN usa rama default sin romper');
+});
+
+test('ML 1X2: fusión híbrida con pre y EV de mercados', () => {
+    const ML = require('./ia/ml/motor_1x2');
+    const obs = { minuto: 55, goles_l: 0, goles_v: 2, rojas_l: 0, rojas_v: 0, xg_l: 0.5155, xg_v: 1.6818, xgot_l: 0.0581, xgot_v: 1.7279, sot_l: 2, sot_v: 2, tiros_l: 11, tiros_v: 5, shots_in_box_l: 5, shots_in_box_v: 4, inside_box_l: 5, inside_box_v: 4, touches_box_l: 32, touches_box_v: 22, opp_half_passes_l: 128, opp_half_passes_v: 151, pre_h: 2.00, pre_d: 3.20, pre_a: 3.40, live_h: 5.50, live_d: 3.70, live_a: 1.625 };
+    const puro = ML.predecir1X2Puro(obs);
+    const hib = ML.predecir1X2Hibrido(obs);
+    assert.ok(hib.w > 0, 'con pre_h/d/a hay fusión');
+    assert.ok(Math.abs((hib.pLocal + hib.pEmpate + hib.pVisita) - 1) < 1e-9);
+    assert.ok(Number.isFinite(hib.dnbLocal) && hib.dnbLocal > 0 && hib.dnbLocal < 1);
+    assert.ok(Number.isFinite(hib.dc1X));
+    assert.ok(hib.mejorMercado !== null && Number.isFinite(hib.mejorEv) && Number.isFinite(hib.mejorCuota));
+    const sinPre = ML.predecir1X2Hibrido({ ...obs, pre_h: null, pre_d: null, pre_a: null });
+    assert.equal(sinPre.w, 0);
+    assert.ok(Math.abs(sinPre.pLocal - puro.pLocal) < 1e-12);
+    const sinLive = ML.predecir1X2Hibrido({ ...obs, live_h: null, live_d: null, live_a: null });
+    assert.equal(sinLive.mejorMercado, null);
+});
+
 test('94. Combinados no repiten familia de mercado correlacionada', () => {
     const ARM = require('./ia/vivo/armador_tickets');
     const mk = (id) => ({

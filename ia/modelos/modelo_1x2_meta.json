@@ -1,0 +1,25 @@
+{
+  "features": [
+    "minuto",
+    "goles_l",
+    "goles_v",
+    "diff_goles",
+    "rojas_l",
+    "rojas_v",
+    "diff_rojas",
+    "diff_xg",
+    "diff_xgot",
+    "diff_sot",
+    "diff_tiros",
+    "diff_box_shots",
+    "diff_box_touches",
+    "diff_opp_pass",
+    "diff_xg_pm",
+    "diff_xgot_pm",
+    "diff_box_shots_pm",
+    "diff_box_touches_pm",
+    "diff_opp_pass_pm",
+    "xg_total_pm",
+    "xgot_total_pm"
+  ]
+}

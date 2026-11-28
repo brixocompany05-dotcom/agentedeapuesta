@@ -114,7 +114,12 @@ function asegurarTablaObservaciones(db) {
         'opp_half_passes_v INTEGER',
         'fuente_cuota_live TEXT',
         'touches_box_l INTEGER',
-        'touches_box_v INTEGER'
+        'touches_box_v INTEGER',
+        'ml_p_l REAL',
+        'ml_p_d REAL',
+        'ml_p_v REAL',
+        'ml_ev_max REAL',
+        'ml_mercado_top TEXT'
     ]) {
         try { db.exec(`ALTER TABLE observaciones_vivo ADD COLUMN ${col}`); } catch (e) {}
     }
@@ -229,10 +234,10 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 delta_min, delta_sot_l, delta_sot_v, delta_shots_l, delta_shots_v, delta_cor_l, delta_cor_v,
                 cambios_of_l, cambios_of_v, presion_rec10_l, presion_rec10_v,
                 xg_l, xg_v, inside_box_l, inside_box_v, es_xg_real,
-                xgot_l, xgot_v, shots_in_box_l, shots_in_box_v, big_chances_l, big_chances_v, big_chances_missed_l, big_chances_missed_v, opp_half_passes_l, opp_half_passes_v, fuente_cuota_live, touches_box_l, touches_box_v,
+                xgot_l, xgot_v, shots_in_box_l, shots_in_box_v, big_chances_l, big_chances_v, big_chances_missed_l, big_chances_missed_v, opp_half_passes_l, opp_half_passes_v, fuente_cuota_live, touches_box_l, touches_box_v, ml_p_l, ml_p_d, ml_p_v, ml_ev_max, ml_mercado_top,
                 lambda_base_l, lambda_base_v, lambda_vivo_l, lambda_vivo_v,
                 jugada_clave, jugada_mercado
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 goles_l=excluded.goles_l, goles_v=excluded.goles_v,
                 sot_l=excluded.sot_l, sot_v=excluded.sot_v,
@@ -278,6 +283,11 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 fuente_cuota_live=COALESCE(excluded.fuente_cuota_live, observaciones_vivo.fuente_cuota_live),
                 touches_box_l=COALESCE(excluded.touches_box_l, observaciones_vivo.touches_box_l),
                 touches_box_v=COALESCE(excluded.touches_box_v, observaciones_vivo.touches_box_v),
+                ml_p_l=COALESCE(excluded.ml_p_l, observaciones_vivo.ml_p_l),
+                ml_p_d=COALESCE(excluded.ml_p_d, observaciones_vivo.ml_p_d),
+                ml_p_v=COALESCE(excluded.ml_p_v, observaciones_vivo.ml_p_v),
+                ml_ev_max=COALESCE(excluded.ml_ev_max, observaciones_vivo.ml_ev_max),
+                ml_mercado_top=COALESCE(excluded.ml_mercado_top, observaciones_vivo.ml_mercado_top),
                 lambda_vivo_l=excluded.lambda_vivo_l, lambda_vivo_v=excluded.lambda_vivo_v,
                 jugada_clave=COALESCE(excluded.jugada_clave, observaciones_vivo.jugada_clave),
                 jugada_mercado=COALESCE(excluded.jugada_mercado, observaciones_vivo.jugada_mercado)
@@ -313,6 +323,7 @@ function guardarObservacionVivo(obs, dbOverride = null) {
             toIntOrNull(bigMissedL), toIntOrNull(bigMissedV),
             toIntOrNull(oppHalfL), toIntOrNull(oppHalfV),
             fuenteLive, toIntOrNull(touchBoxL), toIntOrNull(touchBoxV),
+            U.num(obs.mlPL), U.num(obs.mlPD), U.num(obs.mlPV), U.num(obs.mlEvMax), (obs.mlMercadoTop ? String(obs.mlMercadoTop) : null),
             U.num(obs.lambdaBaseL), U.num(obs.lambdaBaseV),
             U.num(obs.lambdaVivoL), U.num(obs.lambdaVivoV),
             obs.jugadaClave || null, obs.jugadaMercado || null
