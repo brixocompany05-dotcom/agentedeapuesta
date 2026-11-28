@@ -943,8 +943,10 @@ async function ejecutarAuditoriaBatch(oportunidades, {
             const c = chunks[i];
             resultadosChunks[i] = await consultarVeredictoBatchIA(c, {
                 esEnVivo,
-                sinThinking: false,
-                maxTokens: opts.maxTokens || 16384,
+                // Cirugía de latencia (2026-11-28): en vivo sin thinking extendido y
+                // tope compacto; previa conserva 16384 con thinking completo.
+                sinThinking: esEnVivo,
+                maxTokens: opts.maxTokens || (esEnVivo ? 4096 : 16384),
                 responderOverride: opts.responderOverride,
                 memoriaOverride: opts.memoriaOverride,
                 timeoutMs: opts.timeoutMs || timeoutDefecto,
@@ -1077,8 +1079,11 @@ async function evaluarPartidoIndividualIA(analisis, {
     if (!analisis?.info || !analisis?.seleccion) return analisis;
     const res = await consultarVeredictoBatchIA([analisis], {
         esEnVivo,
-        sinThinking: false,
-        maxTokens: maxTokens || 16384,
+        // Cirugía de latencia (2026-11-28): el thinking extendido en vivo demoraba el
+        // Guard de cuota 40-80s. En vivo se responde sin razonamiento extendido y con
+        // tope compacto; previa y ticket manual conservan thinking completo.
+        sinThinking: esEnVivo,
+        maxTokens: maxTokens || (esEnVivo ? 4096 : 16384),
         responderOverride,
         memoriaOverride,
         timeoutMs: timeoutMs || null,

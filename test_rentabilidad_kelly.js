@@ -879,8 +879,10 @@ test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/apro
             return { ok: true, texto: JSON.stringify({ decisiones: [{ id: 'MV1', operar: true, claveElegida: 'OVER_2.5', razon: 'Ritmo real en vivo.' }] }) };
         }
     });
-    assert.equal(vivoOpts.sinThinking, false);
-    assert.equal(vivoOpts.maxTokens, 16384);
+    // Cirugía de latencia (2026-11-28): en vivo sin thinking y tope compacto;
+    // previa y ticket conservan thinking completo (asserts de arriba sin cambios).
+    assert.equal(vivoOpts.sinThinking, true, 'En vivo se corta el thinking extendido');
+    assert.equal(vivoOpts.maxTokens, 4096, 'En vivo tope compacto de respuesta');
 
     // Propuesta 1: Cierre real -> M1 (2-0: DNB_L ganó +0.62u vs OVER_2.5 perdió -1.0u => CAMBIO acertado +1.62u),
     // M2 (1-0: BTTS_SI vetado perdió => VETO acertado +1.0u), M3 (2-2: OVER_2.5 vetado ganó => VETO fallado -0.80u)
