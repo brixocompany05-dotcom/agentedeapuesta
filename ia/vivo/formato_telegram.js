@@ -8,9 +8,12 @@
  */
 
 const U = require('../util');
+const fs = require('fs');
+const path = require('path');
 const ARMADOR = require('./armador_tickets');
 const BANCA = require('./banca_kelly');
 const IA_TR = require('./ia_tiempo_real');
+const FOTMOB = require('./fotmob_cliente');
 const MODO_OP = require('../modo_operacion');
 const RANKING = require('../ranking_jugadas');
 let CONOCIMIENTO = null;
@@ -32,6 +35,7 @@ const {
     norm,
     parsearMinuto,
     obtenerPartidosGlobal,
+    obtenerResumenEnVivoESPN,
     buscarPartidoEnVivoGlobal,
     separarEquiposConsulta,
     esConsultaSoloMercadoOSeguimiento,
@@ -653,45 +657,169 @@ function formatearSeguimientoPartido(pregunta, analisisActual, analisisPrevio = 
  * Analiza exactamente el partido elegido desde el menú numerado.
  * No busca por nombre: evita ambigüedades y garantiza el partido correcto.
  */
+/**
+ * FLUJO LIMPIO SIN DIXON-COLES NI MIMO (2026-11-28):
+ * /vivo y /partidos ya no calculan lambdas ni piden opinión a MiMo.
+ * /vivo   -> snapshot crudo de datos en vivo (ESPN + FotMob xG + cuotas).
+ * /partidos -> cuotas disponibles + bloque de shock de noticias si existe.
+ */
 async function analizarPartidoSeleccionado(partido, { esEnVivo = null, responderOverride = null } = {}) {
+    void responderOverride;
     if (!partido) return { tipo: 'error', texto: 'Partido inválido.', analisis: null };
     const vivo = esEnVivo === null ? Boolean(partido.esEnVivo) : Boolean(esEnVivo);
     const nombre = `${partido.local?.nombre || 'Local'} vs ${partido.visitante?.nombre || 'Visita'}`;
+    const id = partido.id || partido.partidoId;
 
     if (vivo) {
-        const analisis = await analizarPartidoEnVivo(partido, { guardarSnapshot: true });
-        await IA_TR.evaluarPartidoIndividualIA(analisis, { esEnVivo: true, responderOverride });
-        if (analisis.seleccion?.operar && analisis.seleccion?.jugada?.cuotaEsLive) {
-            await revalidarCuotasPostThinkingVivo([analisis], { responderOverride });
+        const info = await obtenerResumenEnVivoESPN(id).catch(() => null);
+        if (!info) {
+            return { tipo: 'vivo', texto: `🔴 <b>MODO: EN VIVO</b>\n⚠️ No pude obtener los datos en vivo de ${nombre}.`, analisis: null };
         }
-        aplicarCoherenciaTesisActiva(analisis);
-        try {
-            require('../paper_registro').registrarLive(
-                { info: analisis.info, seleccion: analisis.seleccion },
-                { origen: 'PARTIDOS_VIVO' }
-            );
-        } catch (_) {}
+        const xg = await FOTMOB.obtenerDatosPartidoFotMob(
+            info.local?.nombre || partido.local?.nombre,
+            info.visitante?.nombre || partido.visitante?.nombre,
+            { esEnVivo: true }
+        ).catch(() => null);
         ultimoContextoVivo.partidoNombre = nombre;
-        ultimoContextoVivo.partidoId = analisis.info?.partidoId || partido.id;
-        ultimoContextoVivo.ultimoAnalisis = analisis;
+        ultimoContextoVivo.partidoId = info.partidoId || id;
         ultimoContextoVivo.actualizadoMs = Date.now();
-        const texto = formatearAnalisisEnVivo(analisis);
+        const texto = formatearVivoLimpio(info, xg);
         registrarTurnoContexto(nombre, texto, nombre);
-        return { tipo: 'vivo', texto, analisis };
+        return { tipo: 'vivo', texto, analisis: null };
     }
 
-    const analisis = await analizarPartidoPrevia(partido);
-    await IA_TR.evaluarPartidoIndividualIA(analisis, { esEnVivo: false, responderOverride });
-    try {
-        require('../paper_registro').registrarPre(analisis, { origen: 'PARTIDOS' });
-    } catch (_) {}
+    // PRE-PARTIDO: cuotas disponibles + shock de noticias si existe
+    const previa = await obtenerResumenEnVivoESPN(id).catch(() => null);
+    const shock = buscarShockDeNoticias(
+        partido.local?.nombre || (previa?.local?.nombre),
+        partido.visitante?.nombre || (previa?.visitante?.nombre)
+    );
     ultimoContextoVivo.partidoNombre = nombre;
-    ultimoContextoVivo.partidoId = analisis.info?.partidoId || partido.id;
-    ultimoContextoVivo.ultimoAnalisis = analisis;
+    ultimoContextoVivo.partidoId = (previa && previa.partidoId) || id;
     ultimoContextoVivo.actualizadoMs = Date.now();
-    const texto = formatearAnalisisPrevia(analisis);
+    const texto = formatearPreviaLimpio(partido, previa, shock);
     registrarTurnoContexto(nombre, texto, nombre);
-    return { tipo: 'previa', texto, analisis };
+    return { tipo: 'previa', texto, analisis: null };
+}
+
+/** Normaliza nombres de equipo para cruzar shocks de 5Dollar con nombres de ESPN. */
+function nombreNormalizadoShock(s) {
+    return String(s || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/['’]/g, '')
+        .replace(/[^a-z0-9]+/g, ' ')
+        .trim();
+}
+
+/** Busca en datos/shocks_mimo.jsonl un shock para este partido (por nombres). */
+function buscarShockDeNoticias(home, away) {
+    try {
+        const ruta = path.join(__dirname, '..', '..', 'datos', 'shocks_mimo.jsonl');
+        if (!fs.existsSync(ruta)) return null;
+        const hN = nombreNormalizadoShock(home);
+        const aN = nombreNormalizadoShock(away);
+        for (const linea of fs.readFileSync(ruta, 'utf8').split('\n')) {
+            if (!linea.trim()) continue;
+            let r;
+            try { r = JSON.parse(linea); } catch (_) { continue; }
+            if (r.shock !== true) continue;
+            const rh = nombreNormalizadoShock(r.home);
+            const ra = nombreNormalizadoShock(r.away);
+            const match =
+                (rh && aN && (hN.includes(rh) || rh.includes(hN)) && (aN.includes(ra) || ra.includes(aN))) ||
+                (rh && aN && (hN.includes(ra) || ra.includes(hN)) && (aN.includes(rh) || rh.includes(aN)));
+            if (match) {
+                return {
+                    categoria: r.categoria || 'n/d',
+                    resumen: r.resumen || '',
+                    titulares: Array.isArray(r.titulares) ? r.titulares.slice(0, 3) : [],
+                    detectado_en: r.detectado_en || null
+                };
+            }
+        }
+    } catch (_) {}
+    return null;
+}
+
+function lineaCuotasLimpias(cuotas) {
+    if (!cuotas) return '';
+    const partes = [];
+    if (Number(cuotas.H) > 1.01 && Number(cuotas.A) > 1.01) {
+        partes.push(`1X2: ${cuotas.H} / ${cuotas.D} / ${cuotas.A}`);
+    }
+    if (Number(cuotas.Over) > 1.01 && Number(cuotas.Under) > 1.01) {
+        partes.push(`O/U ${cuotas.lineaTotales ?? cuotas.lineaOverUnder ?? ''}: ${cuotas.Over}/${cuotas.Under}`);
+    }
+    return partes.length ? `Cuotas: ${partes.join(' · ')}` : '';
+}
+
+function lineaDatosCanchaViva(info, xg) {
+    const stL = info.statsL || {}, stV = info.statsV || {};
+    const piezas = [];
+    piezas.push(`Tiros ${stL.totalShots ?? 0}-${stV.totalShots ?? 0}`);
+    piezas.push(`al arco ${stL.shotsOnTarget ?? 0}-${stV.shotsOnTarget ?? 0}`);
+    if (stL.shotsInsideBox != null || stV.shotsInsideBox != null) {
+        piezas.push(`área ${stL.shotsInsideBox ?? 0}-${stV.shotsInsideBox ?? 0}`);
+    }
+    piezas.push(`córners ${info.corners?.home ?? stL.wonCorners ?? 0}-${info.corners?.away ?? stV.wonCorners ?? 0}`);
+    const desL = stL.effectiveClearance ?? stL.clearances ?? null;
+    const desV = stV.effectiveClearance ?? stV.clearances ?? null;
+    if (desL != null || desV != null) piezas.push(`despejes ${desL ?? 0}-${desV ?? 0}`);
+    let out = piezas.join(' · ');
+    if (xg && (xg.xgL != null || xg.xgV != null)) {
+        out += ` · xG en vivo ${xg.xgL ?? 0}-${xg.xgV ?? 0}`;
+    }
+    return out;
+}
+
+function formatearVivoLimpio(info, xg) {
+    const loc = info.local?.nombre || 'Local';
+    const vis = info.visitante?.nombre || 'Visita';
+    const minutoTxt = info.minuto ? `${info.minuto}'` : (info.estado || '');
+    const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
+    const incidencias = resumirIncidenciasVivas(info);
+    const rojas = [];
+    if ((info.statsL?.redCards || 0) > 0) rojas.push(`${loc} ${info.statsL.redCards}`);
+    if ((info.statsV?.redCards || 0) > 0) rojas.push(`${vis} ${info.statsV.redCards}`);
+    if (rojas.length) rojas.push(`rojas: ${rojas.join(' · ')}`);
+
+    let out = `🔴 <b>MODO: EN VIVO</b>\n`;
+    out += `<b>${loc} ${info.local?.goles ?? 0} - ${info.visitante?.goles ?? 0} ${vis}</b> (${ligaVis} | ${minutoTxt})\n`;
+    const cuotasTxt = lineaCuotasLimpias(info.cuotas);
+    if (cuotasTxt) out += `${cuotasTxt}\n`;
+    if (incidencias) out += `<b>Incidencias:</b> ${incidencias}.\n`;
+    if (rojas.length) out += `<b>Expulsiones:</b> ${rojas.join(' · ')}.\n`;
+    out += `<b>Datos de cancha:</b> ${lineaDatosCanchaViva(info, xg)}\n`;
+    out += `Motor de señales en validación (Gate RECHAZADO — solo datos en vivo).`;
+    return out;
+}
+
+function formatearPreviaLimpio(partido, previa, shock) {
+    const loc = partido.local?.nombre || previa?.local?.nombre || 'Local';
+    const vis = partido.visitante?.nombre || previa?.visitante?.nombre || 'Visita';
+    const ligaVis = etiquetaLigaVisible(partido.ligaId, partido.ligaNombre || previa?.ligaNombre);
+    const horaTxt = partido.fecha
+        ? new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }).format(new Date(partido.fecha)) + ' UTC'
+        : (previa?.estado || 'Programado');
+
+    let out = `📅 <b>MODO: PRE-PARTIDO</b>\n`;
+    out += `<b>${loc} vs ${vis}</b> (${ligaVis} | ${horaTxt})\n`;
+    const cuotasTxt = lineaCuotasLimpias(previa?.cuotas);
+    if (cuotasTxt) out += `${cuotasTxt}\n`;
+
+    if (shock) {
+        out += `\n📰 <b>SHOCK DE NOTICIAS (${shock.categoria})</b>\n`;
+        if (shock.resumen) out += `${shock.resumen}\n`;
+        for (const t of (shock.titulares || [])) {
+            out += `• "${String(t.texto || '').slice(0, 120)}"${t.fuente ? ` (${t.fuente})` : ''}\n`;
+        }
+    } else {
+        out += `Sin shock de noticias detectado.\n`;
+    }
+    out += `Motor de señales en validación (Gate RECHAZADO — solo datos).`;
+    return out;
 }
 
 /**

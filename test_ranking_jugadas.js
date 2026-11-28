@@ -60,7 +60,9 @@ test('formatea las cuatro líneas sin porcentajes ni @', () => {
     assert.match(txt, /Recomendada: <b>SIN JUGADA<\/b>/);
     assert.match(txt, /Más probable: <b>Más de 1.5 goles<\/b>/);
     assert.match(txt, /Mejor valor: <b>Gana Inter Miami<\/b>/);
-    assert.match(txt, /no alcanza/);
+    // Gate RECHAZADO: el EV se oculta del ranking (ruido sin edge demostrado)
+    assert.doesNotMatch(txt, /EV [+-]/);
+    assert.match(txt, /EV oculto \(Gate RECHAZADO\)/);
     assert.equal(txt.includes('%'), false);
     assert.equal(/@\d/.test(txt), false);
 });
