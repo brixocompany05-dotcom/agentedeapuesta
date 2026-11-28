@@ -1,0 +1,43 @@
+name: Snapshot in-play de córners
+
+on:
+  schedule:
+    # 2 corridas/hora en la franja pico Europa + América (24 corridas/día)
+    - cron: '10,40 12-23 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: snapshot-inplay-corners
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Capturar ventanas HT/2T y liquidar finalizados
+        env:
+          FIVE_DOLLAR_API_KEY: ${{ secrets.FIVE_DOLLAR_API_KEY }}
+        run: node scripts/snapshot_inplay_corners.js
+
+      - name: Persistir snapshots (pull --rebase + commit + push)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main
+          git add datos/snapshots_inplay_corners.jsonl datos/snapshots_inplay_settled.jsonl
+          if git diff --cached --quiet; then
+            echo "Sin snapshots nuevos: nada que commitear."
+          else
+            git commit -m "snapshot in-play corners $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push
+          fi
