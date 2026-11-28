@@ -151,6 +151,7 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
     const chatId = opts?.chatId || 'cli';
     const MENU = require('./ia/menu_partidos');
 
+    // Bot reducido a 3 funciones: EN VIVO, PRE-PARTIDO, HISTORIAL separado.
     // Modo menú: primero se lista, después el usuario elige por número.
     if (/^\/?(vivo|en\s+vivo)$/i.test(texto)) {
         return await MENU.listarVivo(chatId);
@@ -164,24 +165,6 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
         return r.texto;
     }
 
-    // Paper trading: estado, lista, corrida y cierre. Sin dinero real.
-    const mPaper = texto.match(/^\/?paper(?:\s+(run|lista|cierre|calibracion|eventos|vetadas|mercados|stats|radar(?:\s+cierre)?))?$/i);
-    if (mPaper) {
-        const PAPER = require('./ia/paper_telegram');
-        const sub = String(mPaper[1] || '').replace(/\s+/g, ' ').trim();
-        if (!sub) return PAPER.formatearEstado();
-        if (sub === 'lista') return PAPER.formatearLista();
-        if (sub === 'run') return (await PAPER.ejecutarPre({ max: 1 })).texto;
-        if (sub === 'cierre') return (await PAPER.cerrarPre()).texto;
-        if (sub === 'calibracion') return PAPER.formatearCalibracion();
-        if (sub === 'eventos') return PAPER.formatearEventos();
-        if (sub === 'vetadas') return PAPER.formatearVetadas();
-        if (sub === 'mercados') return PAPER.formatearMercados();
-        if (sub === 'stats') return PAPER.formatearStats();
-        if (sub === 'radar') return (await PAPER.ejecutarRadar({ tanda: 3 })).texto;
-        if (sub === 'radar cierre') return (await PAPER.cerrarRadar()).texto;
-    }
-
     if (/^(salir|exit|cerrar|chau|adios)$/i.test(texto)) {
         console.log('\n👋 Sesión finalizada.\n');
         process.exit(0);
@@ -189,117 +172,29 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
 
     if (/^(\/clear|\/new|\/limpiar|\/reset|limpiar|reiniciar|nueva consulta|empezar de nuevo)$/i.test(texto)) {
         require('./historial').limpiarHistorial();
-        return `<b>MEMORIA REINICIADA</b>\nComandos: /partidos · /vivo · /paper · /ticket · /banca · /historial`;
+        return `<b>MEMORIA REINICIADA</b>\nComandos: /vivo · /partidos · /historial`;
     }
 
     if (/^(hola|buenas|buen dia|buenas tardes|buenas noches|que tal|como estas|que haces|saludos|\/start|\/ayuda|menu)$/i.test(texto)) {
         return `<b>PANEL PRINCIPAL</b>\n` +
                `<pre>\n` +
                `Comando    | Uso\n` +
-               `-----------+---------------------------\n` +
-               `/partidos  | Lista pre-partido (número)\n` +
-               `/vivo      | Lista en vivo (número)\n` +
-               `/paper     | Paper multi-mercado\n` +
-               `/ticket    | Ticket en vivo (3-7)\n` +
+               `-----------+--------------------------------------\n` +
+               `/vivo      | Pronóstico EN VIVO (elegís número)\n` +
+               `/partidos  | Pronóstico PRE-PARTIDO (número)\n` +
+               `/historial | Historial separado (vivo y pre)\n` +
                `</pre>\n` +
-               `<b>Extras:</b> /banca · /encurso · /historial\n` +
                `Enviá el número del partido para analizarlo.`;
     }
 
-    if (/^\/?(banca|bankroll|bank)(?:\s+.+)?$/i.test(mensaje.trim())) {
-        const respBanca = require('./ia/vivo/banca_kelly').procesarComandoBanca(mensaje);
-        if (respBanca) return respBanca;
-    }
-
-    if (/^\/?alertas(?:\s+.+)?$/i.test(texto)) {
-        return `ℹ️ <b>MODO BAJO DEMANDA ACTIVO</b>\nEl radar y las alertas en segundo plano fueron eliminados.\nUsa <b>/partidos</b>, <b>/vivo</b> o <b>/paper</b> cuando quieras consultar.`;
-    }
-
-    if (/^\/?(vetos|ia|auditoriaia)$/i.test(texto)) {
-        await cerrarRapidoSinBloquear(6, 2500);
-        const AUD_IA = require('./ia/auditoria_ia');
-        return AUD_IA.formatearAuditoriaIATexto(AUD_IA.obtenerResumenAuditoriaIA());
-    }
-
-    if (/^(aprendizaje|conocimiento|lecciones|errores|memoria|\/aprendizaje|\/conocimiento|\/lecciones)$/i.test(texto)) {
-        await cerrarRapidoSinBloquear(6, 2500);
-        return require('./ia/conocimiento_vivo').formatearResumenAprendizaje();
-    }
-
-    if (/^\/?(encurso|en\s+curso|pendientes|activas)(?:\s+(radar|vivo|hoy|previa))?$/i.test(texto)) {
-        const mCur = texto.match(/^\/?(?:encurso|en\s+curso|pendientes|activas)(?:\s+(radar|vivo|hoy|previa))?$/i);
-        const sub = (mCur && mCur[1]) ? mCur[1].toLowerCase() : 'todos';
-        const filtro = (sub === 'radar' || sub === 'vivo') ? 'radar' : ((sub === 'hoy' || sub === 'previa') ? 'hoy' : 'todos');
-        await cerrarRapidoSinBloquear(8, 2500);
-        const BT = require('./ia/backtest_roi');
-        const histVivo = BT.obtenerHistorialReciente(20);
-        let rp = null;
-        try { rp = require('./ia/previa_aprendizaje').resumenPreviaAuditoria(12); } catch (_) {}
-        return BT.formatearEnCursoUsuario(histVivo, rp, { filtro });
-    }
-
-    if (/^\/?(historialdoc|historialcsv)\b/i.test(texto) || (/^\/?(historial|paper|pronosticos|aciertos)\b/i.test(texto) && /\b(doc|documento|exportar|descargar|archivo|csv|html|mes|ayer|\d{4}-\d{2}(?:-\d{2})?)\b/i.test(texto))) {
-        const BT = require('./ia/backtest_roi');
-        const solDoc = BT.parsearSolicitudDocumentoHistorial(texto);
-        if (solDoc) {
-            const doc = BT.generarDocumentoHistorial(solDoc);
-            return `${doc.caption}\n<i>Archivo listo: ${doc.nombreArchivo} (${doc.totalPrevia} pre-partido, ${doc.totalVivo} en vivo)</i>`;
-        }
-    }
-
-    if (/^\/?(historial|paper|pronosticos|aciertos)(?:\s+(radar|vivo|hoy|previa))?$/i.test(texto)) {
-        const mHist = texto.match(/^\/?(?:historial|paper|pronosticos|aciertos)(?:\s+(radar|vivo|hoy|previa))?$/i);
-        const sub = (mHist && mHist[1]) ? mHist[1].toLowerCase() : 'todos';
-        const filtro = (sub === 'radar' || sub === 'vivo') ? 'radar' : ((sub === 'hoy' || sub === 'previa') ? 'hoy' : 'todos');
-        await cerrarRapidoSinBloquear(12, 5500);
-        const BT = require('./ia/backtest_roi');
-        const histVivo = BT.obtenerHistorialReciente(20);
-        let rp = null;
-        try { rp = require('./ia/previa_aprendizaje').resumenPreviaAuditoria(12); } catch (_) {}
-        return BT.formatearInformeUsuario(histVivo, rp, { filtro });
-    }
-
-    if (/^(ratings|rating|\/ratings)$/i.test(texto)) {
-        const { obtenerResumenRatings } = require('./ratings_engine');
-        const ligas = ['eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1', 'por.1', 'ned.1'];
-        let salida = `📊 <b>RATINGS ONLINE DE ATAQUE/DEFENSA</b>\n\n`;
-        let hayDatos = false;
-        for (const liga of ligas) {
-            const res = obtenerResumenRatings(liga);
-            if (!res.equipos || res.equipos.length === 0) continue;
-            hayDatos = true;
-            salida += `<b>${liga.toUpperCase()}</b> (Liga mu ${res.mu} | Localía ${res.home})\n`;
-            res.equipos.slice(0, 5).forEach(e => {
-                salida += `• ${e.nombre}: Ataque ${e.att} | Defensa ${e.def} (${e.n} PJ)\n`;
-            });
-            salida += `\n`;
-        }
-        return hayDatos ? salida : `📊 <b>RATINGS</b>\n<i>Aún no hay ratings online suficientes.</i>`;
-    }
-
-    if (/^(alineaciones|alineacion|\/alineaciones|\/alineacion|plantel|quien juega)$/i.test(texto)) {
-        const VIVO = require('./ia/vivo_global');
-        const lista = (Array.isArray(partidos) && partidos.length)
-            ? partidos
-            : await VIVO.obtenerPartidosGlobal({ soloEnVivo: true }).catch(() => []);
-        const p = lista[0] || null;
-        if (!p) {
-            return `⚠️ <b>NO SE ENCONTRÓ EL PARTIDO</b>\n\nEscribe el nombre del partido (ej: "Real Madrid vs Sevilla") para analizarlo.`;
-        }
-        const al = await obtenerAlineaciones(p.ligaId, p.id || p.partidoId);
-        if (!al || !al.disponible) {
-            return `⚠️ <b>ALINEACIONES NO DISPONIBLES</b>\n\n${p.local?.nombre || 'Local'} vs ${p.visitante?.nombre || 'Visita'} aún no publica XI oficial.`;
-        }
-        let salida = `📋 <b>ALINEACIONES TITULARES</b>\n\n<b>${p.local.nombre}</b> (${al.formacionLocal || '?'})\n`;
-        al.local.forEach(j => { salida += `• ${j.dorsal} ${j.nombre} (${j.posicion})\n`; });
-        salida += `\n<b>${p.visitante.nombre}</b> (${al.formacionVisita || '?'})\n`;
-        al.visita.forEach(j => { salida += `• ${j.dorsal} ${j.nombre} (${j.posicion})\n`; });
-        return salida;
-    }
-
-    if (/^\/proximos$/i.test(mensaje.trim()) || /\b(manana|semana|fin de semana|calendario)\b/i.test(texto)) {
-        return `⛔ <b>SOLO ANALIZO PARTIDOS EN VIVO</b> (y agenda de hoy)\n\n` +
-               `Usa <b>/partidos</b> para pre-partido, <b>/vivo</b> para partidos en vivo, o escribe un partido directo.`;
+    // Historial ESTRICTAMENTE separado: /historial (ambos), /historial vivo, /historial pre
+    if (/^\/?historial(\s+(vivo|pre|previa|radar|hoy))?$/i.test(texto)) {
+        const m = texto.match(/^\/?historial(?:\s+(vivo|pre|previa|radar|hoy))?$/i);
+        const subRaw = (m && m[1]) ? m[1].toLowerCase() : 'ambos';
+        const sub = (subRaw === 'radar' || subRaw === 'vivo') ? 'vivo'
+            : ((subRaw === 'pre' || subRaw === 'previa' || subRaw === 'hoy') ? 'pre' : 'ambos');
+        const HS = require('./ia/historial_separado');
+        return await HS.historialSeparado({ sub });
     }
 
     const { resolverConsultaEnVivo } = require('./ia/vivo_global');

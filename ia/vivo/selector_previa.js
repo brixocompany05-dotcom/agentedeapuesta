@@ -1228,7 +1228,8 @@ function formatearAnalisisPrevia(analisis) {
     const r3 = resumenTresPreguntasPrevia(analisis);
     const gate = MODO_OP.apuestasPermitidas();
 
-    let msg = `<b>${gate.permitido ? 'PRONÓSTICO PRE-PARTIDO' : 'ANÁLISIS PRE-PARTIDO'}</b>\n` +
+    let msg = `📅 <b>MODO: PRE-PARTIDO</b>\n` +
+        `<b>${gate.permitido ? 'PRONÓSTICO PRE-PARTIDO' : 'ANÁLISIS PRE-PARTIDO'}</b>\n` +
         `<b>${loc} vs ${vis}</b> (${ligaVis} | ${info.estado || 'Programado'})\n`;
 
     if (info.cuotas?.H && info.cuotas?.A) {

@@ -76,7 +76,7 @@ function formatearAnalisisEnVivo(analisis) {
     const { info, estado, formaL, formaV, seleccion } = analisis;
     const marcador = `${info.local.goles} - ${info.visitante.goles}`;
     const ligaVis = etiquetaLigaVisible(info.ligaId, info.ligaNombre);
-    const encabezado = `<b>${info.local.nombre} ${marcador} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"} | ${ligaVis})`;
+    const encabezado = `🔴 <b>MODO: EN VIVO</b>\n<b>${info.local.nombre} ${marcador} ${info.visitante.nombre}</b> (${info.estado || info.minuto + "'"} | ${ligaVis})`;
 
     const tendencia = describirTendenciaModelo(analisis);
     const lineaTendencia = tendencia ? `\n<b>Lectura del modelo (no es apuesta):</b> ${tendencia}` : '';
@@ -703,29 +703,6 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
     const n = norm(t);
 
     const tieneCruceExplicito = /\bvs\b|\bcontra\b/.test(n) || separarEquiposConsulta(t).esPar;
-    const pidePreviaHoy = /^\/(hoy|previa)\b/i.test(t) ||
-        (!tieneCruceExplicito && !/\ben vivo\b/.test(n) && (
-            /^(partidos de hoy|pronosticos de hoy|previa de hoy|jugadas de hoy|hoy)\b/i.test(n) ||
-            (/\b(partidos?|pronosticos?|previas?|jugadas?)\b/.test(n) && /\b(hoy|antes del partido)\b/.test(n))
-        ));
-
-    if (pidePreviaHoy) {
-        const prev = await escanearPreviaHoy(8);
-        try {
-            const REG = require('../paper_registro');
-            for (const op of (prev.oportunidades || [])) {
-                if (op.seleccion?.iaAplicada) REG.registrarPre(op, { origen: 'HOY' });
-            }
-        } catch (_) {}
-        if (prev.oportunidades[0]?.info) {
-            ultimoContextoVivo.partidoNombre = `${prev.oportunidades[0].info.local.nombre} vs ${prev.oportunidades[0].info.visitante.nombre}`;
-            ultimoContextoVivo.partidoId = prev.oportunidades[0].info.partidoId;
-            ultimoContextoVivo.ultimoAnalisis = prev.oportunidades[0];
-            ultimoContextoVivo.actualizadoMs = Date.now();
-        }
-        registrarTurnoContexto(t, prev.texto, ultimoContextoVivo.partidoNombre);
-        return { tipo: 'previa_hoy', texto: prev.texto, analisis: prev.oportunidades[0] || null };
-    }
 
     const pideListaEnVivo = !tieneCruceExplicito && (
         /^\/?(partidos|en vivo|partidos en vivo|lista en vivo|agenda en vivo)$/i.test(n) ||
@@ -737,38 +714,6 @@ async function resolverConsultaEnVivo(textoUsuario, opts = {}) {
         const texto = await formatearListaEnVivo();
         registrarTurnoContexto(t, texto, null);
         return { tipo: 'lista_en_vivo', texto, analisis: null };
-    }
-
-    const esPreguntaRazonamiento = /\b(por que|porque|pq|explica|razona)\b/.test(n);
-    const pideRadarDirecto = /^\/radar\b/i.test(t) ||
-        (!tieneCruceExplicito && !esPreguntaRazonamiento && /\b(radar|mejores jugadas|oportunidades en vivo|partidos para apostar|algo bueno|que ves bueno|que me recomiendas|que recomiendas|que apuesto|que jugar)\b/.test(n));
-
-    const pideTicket = /^\/ticket\b/i.test(t) ||
-        (!tieneCruceExplicito && /\b(arma|armar|haz|crea|dame)\b.*\b(ticket|boleto|combinada|parlay)\b/i.test(n)) ||
-        (/\bticket\b/i.test(n) && /\b(cuota|apuestatotal|apuesta total)\b|\d+\.\d{1,2}/.test(n));
-
-    if (pideTicket) {
-        const resT = await armarTicketEnVivo(t);
-        registrarTurnoContexto(t, resT.texto, resT.analisis ? `${resT.analisis.info.local.nombre} vs ${resT.analisis.info.visitante.nombre}` : null);
-        return resT;
-    }
-
-    if (pideRadarDirecto) {
-        const radar = await escanearRadarEnVivo(40, { tanda: 3 });
-        (radar.oportunidades || []).forEach(op => aplicarCoherenciaTesisActiva(op));
-        try {
-            const REG = require('../paper_registro');
-            for (const op of (radar.oportunidades || [])) REG.registrarLive(op, { origen: 'RADAR' });
-        } catch (_) {}
-        ultimoContextoVivo.listaAnalisisRadar = (radar.oportunidades || []).slice(0, 3);
-        if (radar.oportunidades[0]?.info) {
-            ultimoContextoVivo.partidoNombre = `${radar.oportunidades[0].info.local.nombre} vs ${radar.oportunidades[0].info.visitante.nombre}`;
-            ultimoContextoVivo.partidoId = radar.oportunidades[0].info.partidoId;
-            ultimoContextoVivo.ultimoAnalisis = radar.oportunidades[0];
-            ultimoContextoVivo.actualizadoMs = Date.now();
-        }
-        registrarTurnoContexto(t, radar.texto, ultimoContextoVivo.partidoNombre);
-        return { tipo: 'radar', texto: radar.texto, analisis: radar.oportunidades[0] || null };
     }
 
     const busq = opts.vivosOverride

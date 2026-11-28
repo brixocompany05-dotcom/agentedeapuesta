@@ -169,17 +169,13 @@ test('coincideNombre empareja alias, abreviaciones y typos sin ReferenceError', 
     assert.equal(VIVO.esPreguntaConversacionalSinEquipo(VIVO.norm('barca vs madrid')), false);
 });
 
-test('procesarConsulta bloquea próximos partidos y responde /start y /aprendizaje sin tickets ni montos', async () => {
-    const rProx = await AF.procesarConsulta('/proximos', []);
-    assert.match(rProx, /SOLO ANALIZO PARTIDOS EN VIVO/);
-
+test('procesarConsulta responde /start con el panel de 3 comandos sin tickets ni montos', async () => {
     const rStart = await AF.procesarConsulta('/start', []);
     assert.equal(/\/anotar|\/confirmar|\/tickets|\/bankroll|\/monto/i.test(rStart), false);
-    assert.match(rStart, /\/paper/);
-    assert.match(rStart, /\/ticket/);
-
-    const rApr = await AF.procesarConsulta('/aprendizaje', []);
-    assert.match(rApr, /RETROALIMENTACI/i);
+    assert.match(rStart, /\/partidos/);
+    assert.match(rStart, /\/vivo/);
+    assert.match(rStart, /\/historial/);
+    assert.doesNotMatch(rStart, /\/paper|\/ticket|\/banca/);
 });
 
 test('memoria_casos calcula deltas recientes (wonCorners), cierra casos, recupera similares (RAG) y valida walk-forward en SQLite en memoria', () => {
@@ -948,17 +944,16 @@ test('19. Historial de pronósticos (todas las jugadas ✅/❌), comandos mínim
     assert.equal(html.includes('%'), false);
     assert.equal(html.includes('@'), false);
 
-    // Enrutamiento en AF.procesarConsulta para /historial y /start (solo 3 comandos)
+    // Enrutamiento en AF.procesarConsulta: /historial usa el historial separado y /start el panel de 3 comandos
     const rHist = await AF.procesarConsulta('/historial', []);
-    assert.match(rHist, /HISTORIAL DE PRONÓSTICOS/);
+    assert.match(rHist, /HISTORIAL EN VIVO/);
+    assert.match(rHist, /HISTORIAL PRE-PARTIDO/);
     assert.equal(rHist.includes('%'), false);
     const rStart = await AF.procesarConsulta('/start', []);
-    assert.match(rStart, /\/paper/);
     assert.match(rStart, /\/historial/);
-    assert.match(rStart, /\/ticket/);
     assert.match(rStart, /\/partidos/);
     assert.match(rStart, /\/vivo/);
-    assert.equal(/\/ratings|\/alineaciones/i.test(rStart), false);
+    assert.equal(/\/ratings|\/alineaciones|\/paper|\/ticket/i.test(rStart), false);
 
     // Rescate de JSON con salto de línea sin escapar + limpieza de ** y %
     const jsonRoto = `{"veto_contextual": false, "razon_veto": "", "respuesta": "**Buen momento** del local (68%)\nLlega con 65% de control en campo rival."}`;
@@ -3109,112 +3104,6 @@ test('53. Modo francotirador en /hoy: bloquea Over 1.5 tibio (<0.85) y HT_OVER_0
     });
     assert.match(htmlTibio, /Sin señal clara \(no operar BTTS/);
     assert.match(htmlTibio, /Sin señal clara en 1T/);
-});
-
-test('54. Interfaz profesional en tablas (<pre>): /historial 100% usuario sin [Auto] + /hoy + filtros, /radar Oro/Estándar y /alertas on/off', async () => {
-    const BT = require('./ia/backtest_roi');
-    const AF = require('./analitica_futbol');
-
-    // 1. formatearInformeUsuario oculta totalmente [Auto] y separa En Vivo vs Pre-partido en tabla <pre>
-    const histMock = {
-        usuario: { total: 2, acertados: 2, fallados: 0, nulas: 0 },
-        centinelaBg: { total: 10, acertados: 5, fallados: 5, nulas: 0 },
-        picksOperadas: [
-            { partidoId: 'U1', local: 'Arsenal', visitante: 'Chelsea', mercado: 'Más de 1.5 Goles', operada: true, mostradoAlUsuario: true, origen: 'RADAR', gano: true, esNula: false, marcadorFinal: '2-1' },
-            { partidoId: 'U2', local: 'Inter', visitante: 'Milan', mercado: 'Más de 1.5 Goles', operada: true, mostradoAlUsuario: true, origen: 'ALERTA', gano: true, esNula: false, marcadorFinal: '2-0' },
-            { partidoId: 'BG1', local: 'Oculto A', visitante: 'Oculto B', mercado: 'Más de 2.5 Goles', operada: true, mostradoAlUsuario: false, origen: 'CENTINELA', gano: false, esNula: false, marcadorFinal: '0-0' }
-        ],
-        pendientes: [
-            { partidoId: 'PU1', local: 'Lyon', visitante: 'Lens', mercado: 'Más de 1.5 Goles', minuto: 31, mostradoAlUsuario: true, origen: 'RADAR' },
-            { partidoId: 'PBG', local: 'Auto X', visitante: 'Auto Y', mercado: 'Más de 1.5 Goles', minuto: 25, mostradoAlUsuario: false, origen: 'CENTINELA' }
-        ]
-    };
-    const previaMock = {
-        cerrados: 2, jugadaG: 2, jugadaP: 0,
-        ultimos: [
-            { local: 'Liverpool', visitante: 'Fulham', mercado: 'Liverpool anota Más de 0.5 Goles', goles_l: 2, goles_v: 1, acierto_jugada: 1 }
-        ],
-        pendientes: [
-            { local: 'Napoli', visitante: 'Torino', mercado: 'Napoli o Empate (1X)' }
-        ]
-    };
-
-    const repTodos = BT.formatearInformeUsuario(histMock, previaMock, { filtro: 'todos' });
-    const bloquesPre = repTodos.match(/<pre>/g) || [];
-    assert.equal(bloquesPre.length, 2, '/historial debe mostrar 2 tablas <pre> completamente separadas (Pre-partido y Radar)');
-    assert.match(repTodos, /HISTORIAL · PRE-PARTIDO \(\/hoy\)/);
-    assert.match(repTodos, /HISTORIAL · RADAR EN VIVO \(tuyas\)/);
-    assert.match(repTodos, /Pre-partido:<\/b> OK <b>2<\/b> · Fallos <b>0<\/b> · Tasa <b>100\/100<\/b>/);
-    assert.match(repTodos, /Radar En Vivo:<\/b> OK <b>2<\/b> · Fallos <b>0<\/b> · Tasa <b>100\/100<\/b>/);
-    assert.match(repTodos, /Arsena-Chelse/);
-    assert.match(repTodos, /Liverp-Fulham/);
-    // Verificar que ninguna línea dentro de <pre> pase de 38 caracteres (cero scroll/salto en Telegram Web y móvil)
-    for (const m of repTodos.matchAll(/<pre>\n([\s\S]*?)\n<\/pre>/g)) {
-        for (const ln of m[1].split('\n')) {
-            assert.ok(ln.length <= 38, `Línea de tabla /historial demasiado ancha (${ln.length} chars): ${ln}`);
-        }
-    }
-    assert.equal(repTodos.includes('Oculto'), false, 'Jamás debe mostrar picks [Auto] del segundo plano en /historial');
-    assert.equal(repTodos.includes('Auto X'), false, 'Jamás debe mostrar pendientes [Auto] en /historial');
-    assert.equal(repTodos.includes('Napoli-Torino'), false, '/historial no debe mezclar partidos pendientes (van en /encurso)');
-    assert.equal(repTodos.includes('Lyon-Lens'), false, '/historial no debe mezclar partidos en vivo activos (van en /encurso)');
-    assert.equal(repTodos.includes('%'), false);
-
-    // 1B. /encurso separado en 2 tablas ASCII (solo pendientes del usuario, cero cerrados y cero [Auto])
-    const repCur = BT.formatearEnCursoUsuario(histMock, previaMock, { filtro: 'todos' });
-    assert.equal((repCur.match(/<pre>/g) || []).length, 2, '/encurso debe mostrar 2 tablas separadas');
-    assert.match(repCur, /Napoli-Torino/);
-    assert.match(repCur, /Lyon-Lens/);
-    assert.equal(repCur.includes('Liverp-Fulham'), false, '/encurso no debe mostrar resultados ya cerrados');
-    assert.equal(repCur.includes('Auto X'), false, '/encurso no debe mostrar pendientes [Auto]');
-    for (const m of repCur.matchAll(/<pre>\n([\s\S]*?)\n<\/pre>/g)) {
-        for (const ln of m[1].split('\n')) {
-            assert.ok(ln.length <= 38, `Línea de tabla /encurso demasiado ancha (${ln.length} chars): ${ln}`);
-        }
-    }
-    const rEncursoCmd = await AF.procesarConsulta('/encurso', []);
-    assert.match(rEncursoCmd, /JUGADAS EN CURSO \/ PENDIENTES/);
-
-    const repHoy = BT.formatearInformeUsuario(histMock, previaMock, { filtro: 'hoy' });
-    assert.equal((repHoy.match(/<pre>/g) || []).length, 1);
-    assert.match(repHoy, /PRE-PARTIDO \(\/hoy\)/);
-    assert.match(repHoy, /Liverp-Fulham/);
-    assert.equal(repHoy.includes('Arsena-Chelse'), false, '/historial hoy no debe mezclar partidos de Radar');
-    assert.equal(repHoy.includes('Arsenal vs Chelsea'), false, '/historial hoy no debe mezclar picks en vivo');
-
-    // 2. Clasificación 🥇 NIVEL ORO vs 🥈 ESTÁNDAR y tabla <pre> en tarjeta de alerta/radar
-    const opOro = {
-        info: {
-            partidoId: 'ORO_1', ligaId: 'eng.1', ligaNombre: 'Premier League', minuto: 34, estado: "34'",
-            telemetriaDisponible: true,
-            local: { nombre: 'Arsenal', goles: 1, rojas: 0 },
-            visitante: { nombre: 'Chelsea', goles: 0, rojas: 0 }
-        },
-        estado: {
-            minuto: 34, sotL: 4, sotV: 2, shotsL: 10, shotsV: 6,
-            shotsInsideBoxL: 7, shotsInsideBoxV: 3, usaXGReal: true, xgRealL: 1.15, xgRealV: 0.48,
-            probs: { L: 0.62, E: 0.24, V: 0.14, alMenosUnGolMas: 0.88 }
-        },
-        seleccion: { operar: true, scoreInterno: 0.86, jugada: { clave: 'OVER_1.5', jugadaLimpia: 'Más de 1.5 Goles' } }
-    };
-    const nivOro = VIVO.clasificarNivelJugada(opOro);
-    assert.equal(nivOro.esOro, true);
-    assert.equal(nivOro.codigo, 'ORO');
-    const cardOro = VIVO.formatearTarjetaAlertaOro(opOro);
-    assert.match(cardOro, /ALERTA · 🥇 NIVEL ORO/);
-    assert.match(cardOro, /<pre>/);
-    assert.match(cardOro, /En area\s*\|\s*7\s*\|\s*3/);
-    assert.match(cardOro, /xG real\s*\|\s*1\.15\s*\|\s*0\.48/);
-    assert.equal(cardOro.includes('%'), false);
-
-    // 3. Comando /alertas avisa modo bajo demanda y /start muestra menú limpio sin segundo plano
-    const rOff = await AF.procesarConsulta('/alertas off', []);
-    assert.match(rOff, /BAJO DEMANDA/i);
-    const rMenu = await AF.procesarConsulta('/start', []);
-    assert.match(rMenu, /<pre>/);
-    assert.match(rMenu, /\/ticket/);
-    assert.match(rMenu, /\/historial/);
-    assert.equal(/\/alertas/.test(rMenu), false, 'El menú principal no debe listar /alertas en segundo plano');
 });
 
 test('55. Tickets de /hoy por valor y cuota alta (3-4.5 y 4.5-7): rechaza <1.45, muestra cuota por pata y sin relleno', () => {

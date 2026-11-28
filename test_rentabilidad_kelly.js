@@ -36,12 +36,6 @@ test('1. Banca y Kelly Fraccional: configuración /banca, quita de vig, rechazo 
     assert.match(msgUSD, /BANCA CONFIGURADA: USD 500\.00/);
     assert.equal(BANCA.obtenerBancaUsuario(db).moneda, 'USD');
 
-    // Router AF /banca funciona y /start lo muestra
-    const rStart = await AF.procesarConsulta('/start', []);
-    assert.match(rStart, /\/banca/);
-    const rBancaCmd = await AF.procesarConsulta('/banca', []);
-    assert.match(rBancaCmd, /GESTIÓN DE BANCA|TU BANCA ACTIVA/);
-
     // Quita de vig (Overround)
     const nv = BANCA.probsSinVigPar(1.90, 1.90);
     assert.equal(nv.pA, 0.5);

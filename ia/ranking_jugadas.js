@@ -260,6 +260,10 @@ function construirRanking(analisis = {}) {
 function formatearRanking(analisis = {}) {
     const r = construirRanking(analisis);
     if (!r.total) return '';
+    const gateOk = (() => {
+        try { return Boolean(require('./modo_operacion').apuestasPermitidas().apuestasPermitidas); }
+        catch (_) { return false; }
+    })();
     const pct = (v) => `${Math.round((Number(v) || 0) * 100)} pct`;
     const cuota = (v) => (v === null || v === undefined) ? 'sin cuota' : `cuota ${Number(v).toFixed(2)}`;
     const evTxt = (v) => {
@@ -274,8 +278,12 @@ function formatearRanking(analisis = {}) {
     const recomendada = r.recomendada
         ? linea('Recomendada', r.recomendada)
         : 'Recomendada: <b>SIN JUGADA</b>';
+    // Gate en RECHAZADO: los EV mostrados serían ruido (probabilidades del modelo
+    // sin edge demostrado) — se ocultan hasta que el gate apruebe.
     const mejor = r.mejorValor
-        ? `${linea('Mejor valor', r.mejorValor, `, ${evTxt(r.mejorValor.ev)}`)}${r.mejorValor.ev > 0 ? '' : ' — no alcanza'}`
+        ? (gateOk
+            ? `${linea('Mejor valor', r.mejorValor, `, ${evTxt(r.mejorValor.ev)}`)}${r.mejorValor.ev > 0 ? '' : ' — no alcanza'}`
+            : `${linea('Mejor valor', r.mejorValor)} — <i>EV oculto (Gate RECHAZADO)</i>`)
         : 'Mejor valor: <b>ninguna</b>';
     return [
         '🎯 <b>Ranking de jugadas</b>',
