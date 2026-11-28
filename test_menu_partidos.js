@@ -85,7 +85,7 @@ test('vivo: muestra marcador, minuto y número', () => {
     const txt = MENU.textoVivo(vivos);
     assert.match(txt, /1\./);
     assert.match(txt, /2\./);
-    assert.match(txt, /Real Madrid 1-0 Barcelona/);
+    assert.match(txt, /Real Madrid.*1-0.*Barcelona/);
     assert.match(txt, /67'/);
     assert.match(txt, /Enviá el número/);
 });

@@ -123,11 +123,14 @@ function textoVivo(partidos) {
     if (!Array.isArray(partidos) || !partidos.length) {
         return '⚽ <b>EN VIVO</b>\nNo hay partidos en vivo ahora mismo.';
     }
-    const lineas = partidos.map((p, i) => {
-        const marcador = `${esc(p.local?.nombre || 'Local')} ${Number(p.local?.goles || 0)}-${Number(p.visitante?.goles || 0)} ${esc(p.visitante?.nombre || 'Visitante')}`;
-        return `${i + 1}. ${minutoVivo(p)} · ${etiquetaLiga(p)} · <b>${marcador}</b>`;
+    const fichas = partidos.map((p, i) => {
+        const marcador = `${esc(p.local?.nombre || 'Local')} <b>${Number(p.local?.goles || 0)}-${Number(p.visitante?.goles || 0)}</b> ${esc(p.visitante?.nombre || 'Visitante')}`;
+        return [
+            `<b>${i + 1}.</b> 🏆 <b>${etiquetaLiga(p)}</b>`,
+            `⏱ ${minutoVivo(p)} · ${marcador}`
+        ].join('\n');
     });
-    return `⚽ <b>EN VIVO (${partidos.length})</b>\n\n${lineas.join('\n')}\n\nEnviá el número (1-${partidos.length}) para analizarlo.`;
+    return `⚽ <b>EN VIVO (${partidos.length})</b>\n<i>Elegí uno por número</i>\n\n${fichas.join('\n\n')}\n\nEnviá el número (1-${partidos.length}) para analizarlo.`;
 }
 
 function textoPrevia(partidos, pagina = 1) {
@@ -139,14 +142,37 @@ function textoPrevia(partidos, pagina = 1) {
     const pag = Math.max(1, Math.min(Number(pagina) || 1, totalPaginas));
     const inicio = (pag - 1) * POR_PAGINA;
     const fin = Math.min(inicio + POR_PAGINA, total);
-    const lineas = partidos.slice(inicio, fin).map((p, i) => {
+    const fichas = partidos.slice(inicio, fin).map((p, i) => {
         const n = inicio + i + 1;
-        return `${n}. ${horaPartido(p)} · ${etiquetaLiga(p)} · <b>${esc(p.local?.nombre || 'Local')} vs ${esc(p.visitante?.nombre || 'Visitante')}</b>`;
+        return [
+            `<b>${n}.</b> 🏆 <b>${etiquetaLiga(p)}</b>`,
+            `🕘 ${horaPartido(p)} · <b>${esc(p.local?.nombre || 'Local')} vs ${esc(p.visitante?.nombre || 'Visitante')}</b>`
+        ].join('\n');
     });
     const pie = totalPaginas > 1
         ? `\n\nEnviá el número (${inicio + 1}-${fin}). Página ${pag}/${totalPaginas}: /partidos ${pag < totalPaginas ? pag + 1 : 1}`
         : `\n\nEnviá el número (1-${total}) para analizarlo.`;
-    return `📅 <b>PRÓXIMOS (${total})</b>\n\n${lineas.join('\n')}${pie}`;
+    return `📅 <b>PRÓXIMOS (${total})</b>\n<i>Elegí uno por número</i>\n\n${fichas.join('\n\n')}${pie}`;
+}
+
+function cabeceraSeleccion(partido, tipo, numero = null) {
+    const n = numero ? `PARTIDO ${numero} · ` : '';
+    const liga = etiquetaLiga(partido);
+    if (tipo === 'vivo') {
+        const marcador = `${esc(partido.local?.nombre || 'Local')} <b>${Number(partido.local?.goles || 0)}-${Number(partido.visitante?.goles || 0)}</b> ${esc(partido.visitante?.nombre || 'Visitante')}`;
+        return [
+            `🎯 <b>${n}EN VIVO</b>`,
+            `🏆 <b>${liga}</b>`,
+            `⏱ ${minutoVivo(partido)} · ${marcador}`,
+            '────────────'
+        ].join('\n');
+    }
+    return [
+        `🎯 <b>${n}PRE-PARTIDO</b>`,
+        `🏆 <b>${liga}</b>`,
+        `🕘 ${horaPartido(partido)} · <b>${esc(partido.local?.nombre || 'Local')} vs ${esc(partido.visitante?.nombre || 'Visitante')}</b>`,
+        '────────────'
+    ].join('\n');
 }
 
 async function listarVivo(chatId) {
@@ -250,7 +276,9 @@ async function analizarSeleccion(chatId, numero) {
     }
     try {
         const FORMATO = require('./vivo/formato_telegram');
-        return await FORMATO.analizarPartidoSeleccionado(sel.partido, { esEnVivo: sel.tipo === 'vivo' });
+        const r = await FORMATO.analizarPartidoSeleccionado(sel.partido, { esEnVivo: sel.tipo === 'vivo' });
+        const header = cabeceraSeleccion(sel.partido, sel.tipo, numero);
+        return { ...r, texto: `${header}\n\n${r.texto}` };
     } catch (e) {
         return {
             tipo: 'error',
@@ -271,5 +299,6 @@ module.exports = {
     elegir,
     resolverSeleccion,
     analizarSeleccion,
-    nombrePartido
+    nombrePartido,
+    cabeceraSeleccion
 };
