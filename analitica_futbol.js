@@ -194,12 +194,10 @@ async function procesarConsulta(mensaje, partidos = [], opts = {}) {
                `-----------+---------------------------\n` +
                `/partidos  | Lista pre-partido (número)\n` +
                `/vivo      | Lista en vivo (número)\n` +
-               `/ticket    | Ticket en vivo (3-7)\n` +
                `/paper     | Paper multi-mercado\n` +
-               `/banca     | Tu capital y stake\n` +
-               `/encurso   | Mis jugadas activas\n` +
-               `/historial | Mis resultados + ROI\n` +
+               `/ticket    | Ticket en vivo (3-7)\n` +
                `</pre>\n` +
+               `<b>Extras:</b> /banca · /encurso · /historial\n` +
                `Enviá el número del partido para analizarlo.`;
     }
 

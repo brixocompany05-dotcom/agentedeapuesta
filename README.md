@@ -35,8 +35,9 @@ Para evitar racionalizar resultados a posteriori, los umbrales están fijados an
 
 ## Comandos principales (Telegram y diagnóstico)
 
-- **Telegram:** `/partidos` (lista pre-partido numerada), `/vivo` (lista en vivo numerada), `/paper` (paper trading multi-mercado), `/ticket` (combinado automático o revisión manual de patas con cuotas), `/encurso`, `/historial`, `/historialdoc` (exporta HTML/CSV por día o mes), `/vetos` / `/ia` (scorecard real de vetos, cambios, ROI y CLV), `/aprendizaje`, `/banca`.
-- **Legacy:** `/hoy` y `/radar` siguen funcionando, pero ya no se muestran en el menú principal. El flujo recomendado es `/partidos`/`/vivo` + `/paper`.
+- **Menú Telegram:** `/partidos` (lista pre-partido numerada), `/vivo` (lista en vivo numerada), `/paper` (paper trading multi-mercado), `/start` (ayuda).
+- **Extras (se escriben a mano):** `/ticket` (combinado), `/banca`, `/encurso`, `/historial`, `/historialdoc`, `/vetos` / `/ia`, `/aprendizaje`.
+- **Legacy:** `/hoy` y `/radar` siguen funcionando, pero no se muestran. El flujo recomendado es `/partidos`/`/vivo` + `/paper`.
 
 ### Selección por número
 
