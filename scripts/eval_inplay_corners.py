@@ -182,7 +182,8 @@ def main():
     resultados_json = {}
     for clave, nombre in orden:
         m = evaluar_bloque(nombre, hipotesis[clave], "over" if clave == "H1" else "under")
-        print(f"{nombre:<34} | {m['n']:>4} | {m['ganadas']}/{m['perdidas']}/{m['pushes']:>2} | {m['yield_pct']:>+8.2f} | ±{m['ic95']:>5.2f} | {m['cuota_media']:>11.3f} | {m['gate']}")
+        cuota_txt = f"{m['cuota_media']:>11.3f}" if m["cuota_media"] is not None else f"{'n/d':>11}"
+        print(f"{nombre:<34} | {m['n']:>4} | {m['ganadas']}/{m['perdidas']}/{m['pushes']:>2} | {m['yield_pct']:>+8.2f} | ±{m['ic95']:>5.2f} | {cuota_txt} | {m['gate']}")
         resultados_json[clave] = m
     print("-" * len(hdr))
 
