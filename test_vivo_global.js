@@ -1415,7 +1415,8 @@ test('28. Medición real de riesgo (BAJO/MEDIO/ALTO) y sugerencia de si arriesga
     const selNoOp = VIVO.seleccionarJugadaEnVivo({ info: infoNoOp, estado: estNoOp });
     const htmlNoOp = VIVO.formatearAnalisisEnVivo({ info: infoNoOp, estado: estNoOp, seleccion: selNoOp });
     assert.match(htmlNoOp, /Riesgo: (BAJO|MEDIO|ALTO)/);
-    assert.match(htmlNoOp, /JUGADA:/);
+    assert.match(htmlNoOp, /PROYECCIÓN \(SIN APUESTA\):/);
+    assert.equal(/JUGADA:/.test(htmlNoOp), false);
     assert.equal(htmlNoOp.includes('%'), false);
     assert.equal(/@\d/.test(htmlNoOp), false);
 });

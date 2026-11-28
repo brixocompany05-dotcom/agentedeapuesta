@@ -96,10 +96,11 @@ function formatearAnalisisEnVivo(analisis) {
     const avisoGate = avisoGateModelo();
     if (!seleccion.operar) {
         const inc = seleccion.inclinacion;
+        const estado = seleccion.decision ? `\n⛔ <b>${seleccion.decision}</b>` : '';
         const bloqueInc = inc
-            ? `\n<b>JUGADA:</b> ${inc.jugadaLimpia} | Riesgo: ALTO`
-            : `\n<b>DECISIÓN:</b> ${seleccion.decision} | Riesgo: ALTO`;
-        return `${avisoGate}${encabezado}${lineaTendencia}${bloqueInc}${lineaPorQue}${lineaIncidencias}${datosCancha}`
+            ? `\n<b>PROYECCIÓN (SIN APUESTA):</b> ${inc.jugadaLimpia} | Riesgo: ALTO`
+            : `\n<b>DECISIÓN:</b> ${seleccion.decision || 'SIN JUGADA'} | Riesgo: ALTO`;
+        return `${avisoGate}${encabezado}${lineaTendencia}${estado}${bloqueInc}${lineaPorQue}${lineaIncidencias}${datosCancha}`
             .replace(/1\.er/gi, '1er')
             .replace(/%/g, ' pct')
             .replace(/@(\d)/g, '$1');
