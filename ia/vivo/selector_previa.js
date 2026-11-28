@@ -1115,7 +1115,7 @@ async function analizarPartidoPrevia(partidoBase, opts = {}) {
         } catch (e) {}
     }
     const resultado = { esPrevia: true, info, base, formaL, formaV, plantillaL, plantillaV, estado, seleccion };
-    try { RANKING.guardarCandidatos(resultado, { fase: 'PREVIA' }); } catch (_) {}
+    try { resultado.candidatosGuardados = RANKING.guardarCandidatos(resultado, { fase: 'PREVIA' }); } catch (_) { resultado.candidatosGuardados = 0; }
     return resultado;
 }
 

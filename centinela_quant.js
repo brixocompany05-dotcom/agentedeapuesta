@@ -437,6 +437,7 @@ async function configurarComandosBot() {
 }
 
 let recoleccionEnCurso = false;
+let autoanalisisEnCurso = false;
 
 function autorizarColecta(req) {
     const esperado = String(process.env.COLECTA_TOKEN || '').trim();
@@ -508,6 +509,38 @@ function iniciarServidorHTTP() {
                 .finally(() => { recoleccionEnCurso = false; });
             return;
         }
+        if (path === '/autoanalisis') {
+            const auth = autorizarColecta(req);
+            if (!auth.ok) {
+                res.writeHead(auth.status, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ ok: false, error: auth.motivo }));
+            }
+            if (autoanalisisEnCurso) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                return res.end(JSON.stringify({ ok: false, error: 'autoanálisis ya en curso' }));
+            }
+            autoanalisisEnCurso = true;
+            Promise.resolve()
+                .then(async () => {
+                    const out = await require('./ia/autoanalisis').ejecutarAutoanalisis({
+                        maxPrevia: 6,
+                        maxVivo: 4
+                    });
+                    let cerrados = 0;
+                    try { cerrados = await cerrarPartidosPendientesRapido(5); } catch (_) {}
+                    return { ...out, cerrados };
+                })
+                .then(out => {
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify(out));
+                })
+                .catch(err => {
+                    res.writeHead(500, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: err?.message || 'error' }));
+                })
+                .finally(() => { autoanalisisEnCurso = false; });
+            return;
+        }
         if (path === '/status') {
             const mc = MEMORIA_CASOS.resumenObservaciones();
             let calVivo = null;
@@ -533,6 +566,8 @@ function iniciarServidorHTTP() {
             try { turso = require('./ia/turso_sync').estadoSync(); } catch (_) {}
             let apuestas = null;
             try { apuestas = require('./ia/modo_operacion').apuestasPermitidas(); } catch (_) {}
+            let auto = null;
+            try { auto = require('./ia/autoanalisis').estadoAutoanalisis(); } catch (_) {}
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({
                 status: 'OK',
@@ -553,6 +588,9 @@ function iniciarServidorHTTP() {
                 decisionesIaPendientes: contar('SELECT COUNT(*) AS n FROM decisiones_ia WHERE cerrado = 0'),
                 prediccionesIa: contar('SELECT COUNT(*) AS n FROM predicciones_ia'),
                 prediccionesPrevia: contar('SELECT COUNT(*) AS n FROM predicciones_previa'),
+                candidatosJugadas: contar('SELECT COUNT(*) AS n FROM candidatos_jugadas'),
+                candidatosPendientes: contar('SELECT COUNT(*) AS n FROM candidatos_jugadas WHERE cerrado = 0'),
+                autoanalisis: auto,
                 ticketsHistorial: contar('SELECT COUNT(*) AS n FROM tickets_historial'),
                 mlValidado: Boolean(mc.modeloWalkForward?.validadoWalkForward),
                 mlTipo: mc.modeloWalkForward?.tipoGolGanador || null,

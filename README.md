@@ -67,6 +67,7 @@ Las jugadas finales de `/partidos`, `/vivo`, `/radar` y `/ticket` se registran *
 
 La IA en modo cambios se activa **solo durante esa corrida** y se restaura al terminar; producción sigue en modo veto. No hay dinero real.
 - **Automatización (`0` tokens IA):** [recolector_ml.yml](.github/workflows/recolector_ml.yml) llama cada 20 min a `/collect` en Render para capturar telemetría en vivo (`observaciones_vivo` y `eventos_vivo`) y cerrar partidos/vetos en Turso.
+- **Autoanálisis (`0` tokens IA):** [autoanalisis.yml](.github/workflows/autoanalisis.yml) llama a las 09:00 y 18:00 (Argentina) a `/autoanalisis` para analizar partidos próximos y en vivo, guardar todos los candidatos y cerrar pendientes.
 
 ```bat
 node --test test_vivo_global.js test_rentabilidad_kelly.js
@@ -77,7 +78,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 155 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 157 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -174,6 +175,8 @@ Además, `candidatos_jugadas` guarda **todos** los mercados evaluados, no solo e
 `/paper mercados` muestra qué mercados están funcionando. Con menos de 30 casos por mercado no se concluye nada.
 
 `/paper stats` resume los últimos 7 días: partidos analizados, candidatos guardados, cerrados, aciertos, ROI medio, vetos IA y eventos live. La tabla `candidatos_jugadas` se sincroniza con Turso/Firebase y se hidrata al arrancar Render, así el historial no se pierde cuando el servicio se reinicia.
+
+El **autoanálisis** corre dos veces al día (09:00 y 18:00 Argentina) sin usar IA: analiza partidos próximos y en vivo, guarda todos los candidatos y cierra los pendientes. No necesitás consultar partidos para que el historial crezca.
 
 Esto separa dos cosas que antes se confundían:
 

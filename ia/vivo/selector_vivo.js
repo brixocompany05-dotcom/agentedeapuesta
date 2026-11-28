@@ -1460,7 +1460,7 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
     }
 
     const analisis = { info, base, formaL, formaV, delta, casosSimilares, estado, seleccion };
-    try { RANKING.guardarCandidatos(analisis, { fase: 'VIVO' }); } catch (_) {}
+    try { analisis.candidatosGuardados = RANKING.guardarCandidatos(analisis, { fase: 'VIVO' }); } catch (_) { analisis.candidatosGuardados = 0; }
     return analisis;
 }
 
