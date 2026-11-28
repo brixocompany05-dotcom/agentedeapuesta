@@ -138,8 +138,18 @@ function parsearEstadisticasFotMob(rawJson) {
         const [sotL, sotV] = findPair('ShotsOnTarget');
         const [shotsL, shotsV] = findPair('total_shots');
         const [bigL, bigV] = findPair('big_chance');
-        if (xgL !== null || boxL !== null || sotL !== null || shotsL !== null) {
-            liveStats = { xgL, xgV, touchesBoxL: boxL, touchesBoxV: boxV, sotL, sotV, shotsL, shotsV, bigChancesL: bigL, bigChancesV: bigV };
+        const [xgotL, xgotV] = findPair('expected_goals_on_target');
+        const [inBoxL, inBoxV] = findPair('shots_inside_box');
+        const [bigMissedL, bigMissedV] = findPair('big_chance_missed_title');
+        const [oppHalfL, oppHalfV] = findPair('opposition_half_passes');
+        if (xgL !== null || boxL !== null || sotL !== null || shotsL !== null ||
+            xgotL !== null || inBoxL !== null || bigMissedL !== null || oppHalfL !== null) {
+            liveStats = {
+                xgL, xgV, touchesBoxL: boxL, touchesBoxV: boxV, sotL, sotV, shotsL, shotsV, bigChancesL: bigL, bigChancesV: bigV,
+                xgotL, xgotV, shotsInBoxL: inBoxL, shotsInBoxV: inBoxV,
+                bigChancesMissedL: bigMissedL, bigChancesMissedV: bigMissedV,
+                oppHalfPassesL: oppHalfL, oppHalfPassesV: oppHalfV
+            };
         }
     }
 

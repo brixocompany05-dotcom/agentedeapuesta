@@ -101,7 +101,17 @@ function asegurarTablaObservaciones(db) {
         'xg_v REAL',
         'inside_box_l INTEGER DEFAULT 0',
         'inside_box_v INTEGER DEFAULT 0',
-        'es_xg_real INTEGER DEFAULT 0'
+        'es_xg_real INTEGER DEFAULT 0',
+        'xgot_l REAL',
+        'xgot_v REAL',
+        'shots_in_box_l INTEGER',
+        'shots_in_box_v INTEGER',
+        'big_chances_l INTEGER',
+        'big_chances_v INTEGER',
+        'big_chances_missed_l INTEGER',
+        'big_chances_missed_v INTEGER',
+        'opp_half_passes_l INTEGER',
+        'opp_half_passes_v INTEGER'
     ]) {
         try { db.exec(`ALTER TABLE observaciones_vivo ADD COLUMN ${col}`); } catch (e) {}
     }
@@ -196,6 +206,12 @@ function guardarObservacionVivo(obs, dbOverride = null) {
             obs.esXgReal === true) ? 1 : 0;
         const inBoxL = numReal(obs.insideBoxL) ?? numReal(sL.shotsInsideBox) ?? 0;
         const inBoxV = numReal(obs.insideBoxV) ?? numReal(sV.shotsInsideBox) ?? 0;
+        const xgotL = numReal(obs.xgotL), xgotV = numReal(obs.xgotV);
+        const shotsInBoxL = numReal(obs.shotsInBoxL), shotsInBoxV = numReal(obs.shotsInBoxV);
+        const bigChL = numReal(obs.bigChancesL), bigChV = numReal(obs.bigChancesV);
+        const bigMissedL = numReal(obs.bigChancesMissedL), bigMissedV = numReal(obs.bigChancesMissedV);
+        const oppHalfL = numReal(obs.oppHalfPassesL), oppHalfV = numReal(obs.oppHalfPassesV);
+        const toIntOrNull = v => (v === null || v === undefined) ? null : Math.max(0, Math.round(v));
 
         db.prepare(`
             INSERT INTO observaciones_vivo (
@@ -208,9 +224,10 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 delta_min, delta_sot_l, delta_sot_v, delta_shots_l, delta_shots_v, delta_cor_l, delta_cor_v,
                 cambios_of_l, cambios_of_v, presion_rec10_l, presion_rec10_v,
                 xg_l, xg_v, inside_box_l, inside_box_v, es_xg_real,
+                xgot_l, xgot_v, shots_in_box_l, shots_in_box_v, big_chances_l, big_chances_v, big_chances_missed_l, big_chances_missed_v, opp_half_passes_l, opp_half_passes_v,
                 lambda_base_l, lambda_base_v, lambda_vivo_l, lambda_vivo_v,
                 jugada_clave, jugada_mercado
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 goles_l=excluded.goles_l, goles_v=excluded.goles_v,
                 sot_l=excluded.sot_l, sot_v=excluded.sot_v,
@@ -243,6 +260,16 @@ function guardarObservacionVivo(obs, dbOverride = null) {
                 inside_box_l=CASE WHEN excluded.inside_box_l > 0 THEN excluded.inside_box_l ELSE observaciones_vivo.inside_box_l END,
                 inside_box_v=CASE WHEN excluded.inside_box_v > 0 THEN excluded.inside_box_v ELSE observaciones_vivo.inside_box_v END,
                 es_xg_real=MAX(excluded.es_xg_real, COALESCE(observaciones_vivo.es_xg_real, 0)),
+                xgot_l=COALESCE(excluded.xgot_l, observaciones_vivo.xgot_l),
+                xgot_v=COALESCE(excluded.xgot_v, observaciones_vivo.xgot_v),
+                shots_in_box_l=COALESCE(excluded.shots_in_box_l, observaciones_vivo.shots_in_box_l),
+                shots_in_box_v=COALESCE(excluded.shots_in_box_v, observaciones_vivo.shots_in_box_v),
+                big_chances_l=COALESCE(excluded.big_chances_l, observaciones_vivo.big_chances_l),
+                big_chances_v=COALESCE(excluded.big_chances_v, observaciones_vivo.big_chances_v),
+                big_chances_missed_l=COALESCE(excluded.big_chances_missed_l, observaciones_vivo.big_chances_missed_l),
+                big_chances_missed_v=COALESCE(excluded.big_chances_missed_v, observaciones_vivo.big_chances_missed_v),
+                opp_half_passes_l=COALESCE(excluded.opp_half_passes_l, observaciones_vivo.opp_half_passes_l),
+                opp_half_passes_v=COALESCE(excluded.opp_half_passes_v, observaciones_vivo.opp_half_passes_v),
                 lambda_vivo_l=excluded.lambda_vivo_l, lambda_vivo_v=excluded.lambda_vivo_v,
                 jugada_clave=COALESCE(excluded.jugada_clave, observaciones_vivo.jugada_clave),
                 jugada_mercado=COALESCE(excluded.jugada_mercado, observaciones_vivo.jugada_mercado)
@@ -272,6 +299,11 @@ function guardarObservacionVivo(obs, dbOverride = null) {
             U.num(xgLVal), U.num(xgVVal),
             Math.max(0, Math.round(inBoxL)), Math.max(0, Math.round(inBoxV)),
             esXgReal,
+            U.num(xgotL), U.num(xgotV),
+            toIntOrNull(shotsInBoxL), toIntOrNull(shotsInBoxV),
+            toIntOrNull(bigChL), toIntOrNull(bigChV),
+            toIntOrNull(bigMissedL), toIntOrNull(bigMissedV),
+            toIntOrNull(oppHalfL), toIntOrNull(oppHalfV),
             U.num(obs.lambdaBaseL), U.num(obs.lambdaBaseV),
             U.num(obs.lambdaVivoL), U.num(obs.lambdaVivoV),
             obs.jugadaClave || null, obs.jugadaMercado || null

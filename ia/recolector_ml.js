@@ -13,8 +13,9 @@ const { calcularEstadoEnVivo, estimarFuerzaBase, calibrarLambdasPreviaConTotales
 const MEMORIA_CASOS = require('./memoria_casos');
 const CALIBRADOR_VIVO = require('./calibrador_vivo');
 const EVENTOS_VIVO = require('./eventos_vivo');
+const FOTMOB = require('./vivo/fotmob_cliente');
 
-function guardarObservacionTelemetria(info, estado, delta = null, base = null, dbOverride = null) {
+function guardarObservacionTelemetria(info, estado, delta = null, base = null, dbOverride = null, fotmobLiveStats = null) {
     if (!info?.partidoId || !info?.esEnVivo || !info?.telemetriaDisponible || !estado) return false;
     if ((estado.minuto || 0) < 10 || (estado.minuto || 0) > 84) return false;
     try {
@@ -43,6 +44,16 @@ function guardarObservacionTelemetria(info, estado, delta = null, base = null, d
             insideBoxL: Number.isFinite(estado.shotsInsideBoxL) ? estado.shotsInsideBoxL : (info.contextoVivo?.tirosAreaL || 0),
             insideBoxV: Number.isFinite(estado.shotsInsideBoxV) ? estado.shotsInsideBoxV : (info.contextoVivo?.tirosAreaV || 0),
             esXgReal: Boolean(estado.usaXGReal),
+            xgotL: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.xgotL))) ? Number(fotmobLiveStats.xgotL) : null,
+            xgotV: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.xgotV))) ? Number(fotmobLiveStats.xgotV) : null,
+            shotsInBoxL: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.shotsInBoxL))) ? Number(fotmobLiveStats.shotsInBoxL) : null,
+            shotsInBoxV: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.shotsInBoxV))) ? Number(fotmobLiveStats.shotsInBoxV) : null,
+            bigChancesL: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.bigChancesL))) ? Number(fotmobLiveStats.bigChancesL) : null,
+            bigChancesV: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.bigChancesV))) ? Number(fotmobLiveStats.bigChancesV) : null,
+            bigChancesMissedL: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.bigChancesMissedL))) ? Number(fotmobLiveStats.bigChancesMissedL) : null,
+            bigChancesMissedV: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.bigChancesMissedV))) ? Number(fotmobLiveStats.bigChancesMissedV) : null,
+            oppHalfPassesL: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.oppHalfPassesL))) ? Number(fotmobLiveStats.oppHalfPassesL) : null,
+            oppHalfPassesV: (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.oppHalfPassesV))) ? Number(fotmobLiveStats.oppHalfPassesV) : null,
             cuotaH: info.cuotas?.live?.H ?? info.cuotas?.H ?? null,
             cuotaD: info.cuotas?.live?.D ?? info.cuotas?.D ?? null,
             cuotaA: info.cuotas?.live?.A ?? info.cuotas?.A ?? null,
@@ -116,7 +127,14 @@ async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = n
                         contextoVivo: info.contextoVivo,
                         eliminatoria: info.eliminatoria
                     });
-                    if (guardarObservacionTelemetria(info, estado, delta, base)) capturados++;
+                    // FotMob ya vino en el ciclo (caché 90s poblado por ESPN);
+                    // reutilizar ese caché sin disparar request extra a la red.
+                    let fotmobLive = null;
+                    try {
+                        const fm = await FOTMOB.obtenerDatosPartidoFotMob(info.local.nombre, info.visitante.nombre, { esEnVivo: true });
+                        fotmobLive = (fm && fm.liveStats) || null;
+                    } catch (_) { fotmobLive = null; }
+                    if (guardarObservacionTelemetria(info, estado, delta, base, null, fotmobLive)) capturados++;
                     // Los eventos se guardan aunque el minuto quede fuera de la
                     // ventana de entrenamiento (10-84): un penal al 5' también cuenta.
                     try {

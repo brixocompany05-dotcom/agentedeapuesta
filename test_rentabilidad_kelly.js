@@ -803,6 +803,63 @@ test('15. FotMob parser (árbitro/tarjetas, bajas previas y xG en vivo), extraer
     assert.equal(dossier.bajas.totalBajasL, 2);
 });
 
+test('FotMob parser: extrae xGOT, shots_in_box, big_chance_missed y opposition_half_passes (null si faltan)', () => {
+    const FM = VIVO.fotmob;
+    const mkRaw = (withNew) => ({
+        general: { matchId: 5000001 },
+        content: {
+            matchFacts: { infoBox: {}, insights: [] },
+            lineup: { lineupType: 'live', homeTeam: {}, awayTeam: {} },
+            stats: {
+                Periods: {
+                    All: {
+                        stats: [
+                            {
+                                title: 'Top stats',
+                                stats: [
+                                    { key: 'expected_goals', stats: ['1.20', '0.80'] },
+                                    { key: 'touches_opp_box', stats: [30, 18] },
+                                    { key: 'ShotsOnTarget', stats: [5, 2] },
+                                    { key: 'total_shots', stats: [12, 8] },
+                                    { key: 'big_chance', stats: [2, 1] },
+                                    ...(withNew ? [
+                                        { key: 'expected_goals_on_target', stats: ['0.90', '0.50'] },
+                                        { key: 'shots_inside_box', stats: [8, 5] },
+                                        { key: 'big_chance_missed_title', stats: [1, 1] },
+                                        { key: 'opposition_half_passes', stats: [200, 120] }
+                                    ] : [])
+                                ]
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+    const full = FM.parsearEstadisticasFotMob(mkRaw(true));
+    // los 5 pares viejos intactos
+    assert.equal(full.liveStats.xgL, 1.20);
+    assert.equal(full.liveStats.touchesBoxL, 30);
+    assert.equal(full.liveStats.sotL, 5);
+    assert.equal(full.liveStats.shotsL, 12);
+    assert.equal(full.liveStats.bigChancesL, 2);
+    // los 4 pares nuevos
+    assert.equal(full.liveStats.xgotL, 0.90);
+    assert.equal(full.liveStats.xgotV, 0.50);
+    assert.equal(full.liveStats.shotsInBoxL, 8);
+    assert.equal(full.liveStats.shotsInBoxV, 5);
+    assert.equal(full.liveStats.bigChancesMissedL, 1);
+    assert.equal(full.liveStats.bigChancesMissedV, 1);
+    assert.equal(full.liveStats.oppHalfPassesL, 200);
+    assert.equal(full.liveStats.oppHalfPassesV, 120);
+    // si faltan, null (nunca NaN ni 0 inventado)
+    const partial = FM.parsearEstadisticasFotMob(mkRaw(false));
+    assert.equal(partial.liveStats.xgotL, null);
+    assert.equal(partial.liveStats.shotsInBoxL, null);
+    assert.equal(partial.liveStats.bigChancesMissedL, null);
+    assert.equal(partial.liveStats.oppHalfPassesL, null);
+});
+
 test('16. Auditoría completa IA (Propuestas 1+2+3): registro vetos/cambios/aprobadas, thinking final, cierre real y memoria en prompt', async () => {
     const { DatabaseSync } = require('node:sqlite');
     const AUD_IA = VIVO.auditoriaIA;
