@@ -197,6 +197,10 @@ function elegir(chatId, numero) {
     return { tipo: e.tipo, partido: e.partidos[n - 1] };
 }
 
+function nombrePartido(p) {
+    return `${p?.local?.nombre || 'Local'} vs ${p?.visitante?.nombre || 'Visitante'}`;
+}
+
 async function resolverSeleccion(chatId, numero) {
     const sel = elegir(chatId, numero);
     if (sel.error) return sel;
@@ -208,18 +212,20 @@ async function resolverSeleccion(chatId, numero) {
             incluirProximas24h: sel.tipo !== 'vivo'
         });
         const p = (actuales || []).find(x => String(x.id) === String(sel.partido.id));
+        const nombre = nombrePartido(sel.partido);
         if (!p) {
             return {
+                tipo: sel.tipo,
                 error: sel.tipo === 'vivo'
-                    ? 'Ese partido ya no está en vivo. Pedí /vivo de nuevo.'
-                    : 'Ese partido ya no está disponible. Pedí /partidos de nuevo.'
+                    ? `${nombre} ya no está en vivo.`
+                    : `${nombre} ya no está disponible.`
             };
         }
         if (sel.tipo === 'previa' && p.esEnVivo) {
-            return { error: 'Ese partido ya arrancó. Pedí /vivo para verlo en vivo.' };
+            return { tipo: sel.tipo, error: `${nombre} ya arrancó.` };
         }
         if (sel.tipo === 'previa' && p.esFinal) {
-            return { error: 'Ese partido ya terminó. Pedí /partidos para ver los próximos.' };
+            return { tipo: sel.tipo, error: `${nombre} ya terminó.` };
         }
         return { tipo: sel.tipo, partido: p };
     } catch (_) {
@@ -230,7 +236,18 @@ async function resolverSeleccion(chatId, numero) {
 
 async function analizarSeleccion(chatId, numero) {
     const sel = await resolverSeleccion(chatId, numero);
-    if (sel.error) return { tipo: 'error', texto: sel.error, analisis: null };
+    if (sel.error) {
+        let extra = '';
+        try {
+            if (sel.tipo === 'vivo') extra = await listarVivo(chatId);
+            else if (sel.tipo === 'previa') extra = await listarPrevia(chatId, 1);
+        } catch (_) {}
+        return {
+            tipo: 'error',
+            texto: extra ? `${sel.error}\n\n${extra}` : sel.error,
+            analisis: null
+        };
+    }
     try {
         const FORMATO = require('./vivo/formato_telegram');
         return await FORMATO.analizarPartidoSeleccionado(sel.partido, { esEnVivo: sel.tipo === 'vivo' });
@@ -253,5 +270,6 @@ module.exports = {
     listarPrevia,
     elegir,
     resolverSeleccion,
-    analizarSeleccion
+    analizarSeleccion,
+    nombrePartido
 };
