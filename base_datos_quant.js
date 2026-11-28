@@ -85,6 +85,10 @@ function inicializarTablas(db) {
     if (!colsTk.includes('estado')) db.exec(`ALTER TABLE tickets_historial ADD COLUMN estado TEXT DEFAULT 'PENDIENTE'`);
     if (!colsTk.includes('creado_el')) db.exec(`ALTER TABLE tickets_historial ADD COLUMN creado_el TEXT`);
     if (!colsTk.includes('cerrado_el')) db.exec(`ALTER TABLE tickets_historial ADD COLUMN cerrado_el TEXT`);
+
+    // Tabla de eventos live: se crea al arrancar para que Turso la sincronice
+    // aunque todavía no haya ocurrido ningún evento.
+    try { require('./ia/esquema_eventos_vivo').asegurarTabla(db); } catch (_) {}
 }
 
 let FB_SYNC = null;

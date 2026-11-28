@@ -56,13 +56,14 @@ Igual con `/vivo` para partidos en curso. La lista queda guardada por chat 15 mi
 - `/paper run` — analiza **1 partido nuevo** de LaLiga con el agente multi-mercado.
 - `/paper cierre` — liquida resultados, profit y CLV.
 - `/paper calibracion` — muestra la calibración live real y su veredicto.
+- `/paper eventos` — eventos live registrados (penales, rojas, cambios, lesiones, VAR) y su impacto preliminar.
 - `/paper radar` — corre el radar live en paper.
 - `/paper radar cierre` — liquida el live por resultado final (sin CLV).
 
 Las jugadas finales de `/partidos`, `/vivo`, `/radar` y `/ticket` se registran **automáticamente** en paper (deduplicado por partido). Los análisis sin revisión de IA no se mezclan. `/paper run` y `/paper radar` sirven para forzar una corrida.
 
 La IA en modo cambios se activa **solo durante esa corrida** y se restaura al terminar; producción sigue en modo veto. No hay dinero real.
-- **Automatización (`0` tokens IA):** [recolector_ml.yml](.github/workflows/recolector_ml.yml) llama cada 20 min a `/collect` en Render para capturar telemetría en vivo (`observaciones_vivo`) y cerrar partidos/vetos en Turso.
+- **Automatización (`0` tokens IA):** [recolector_ml.yml](.github/workflows/recolector_ml.yml) llama cada 20 min a `/collect` en Render para capturar telemetría en vivo (`observaciones_vivo` y `eventos_vivo`) y cerrar partidos/vetos en Turso.
 
 ```bat
 node --test test_vivo_global.js test_rentabilidad_kelly.js
@@ -73,7 +74,7 @@ npm run scorecard
 
 ## Calidad y operación
 
-- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 136 tests.
+- **CI obligatorio** en cada push/PR (`.github/workflows/ci.yml`): `npm ci`, chequeo de sintaxis y los 144 tests.
 - **Chequeo local:** `npm run check` revisa la sintaxis de todos los `.js`.
 - **Backup consistente:** `npm run backup` usa `VACUUM INTO` y conserva los últimos 14 backups en `backups/`.
 - **Registro de modelos:** `ia/registro_modelos.js` guarda un SHA-256 del candidato y del activo para detectar artefactos cambiados sin gate.
@@ -121,6 +122,21 @@ Estado actual: **13 observaciones cerradas, 5 con cuota live**.
 - El colector ahora pide cuota live real a 5Dollar (antes solo usaba caché), para que la muestra crezca.
 
 No se ajusta ningún parámetro con esta muestra. `/paper calibracion` muestra el reporte en Telegram.
+
+También se corrigió un fallo del colector: las observaciones guardaban `live_h/live_d/live_a` y `lambda_vivo` en **null** porque no pasaba el objeto `cuotas` ni las lambdas. Ahora sí se guardan; sin eso la muestra con cuota no podía crecer.
+
+### Eventos live (registro, no calibración)
+
+`ia/eventos_vivo.js` registra los eventos que ve ESPN en cada partido:
+
+- **Qué:** gol, penal, roja, amarilla, cambio, lesión y VAR.
+- **Dónde:** tabla `eventos_vivo` en SQLite/Turso, con minuto, equipo, texto, cuota live, lambdas y marcador.
+- **IA:** el dossier live incluye `enVivo.eventos`; el prompt aclara que un penal o una roja **no son señal automática** porque el mercado también los ve.
+- **Vista:** `/paper eventos` muestra el conteo y el impacto preliminar (movimiento de cuota y gol en los 10 minutos siguientes).
+
+Estado actual: **40 eventos capturados** en la primera corrida real (21 cambios, 7 amarillas, 3 rojas, 2 lesiones, 1 penal, 1 gol). La muestra por tipo es insuficiente para concluir nada. No se calibró ningún multiplicador de evento.
+
+Límite honesto: registrar el evento no crea edge. El edge solo existiría si el modelo cuantifica mejor que el mercado cuánto cambia la probabilidad, y eso todavía no está demostrado.
 
 ### Paper agent multi-mercado (sin dinero real)
 

@@ -1610,7 +1610,9 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     const eventosClave = Array.isArray(data.keyEvents)
         ? data.keyEvents
             .filter(ev => ev?.scoringPlay || /goal|red card|yellow card|penalty|var|substitution|delay/i.test(ev?.type?.text || '') || /injur|lesion/i.test(ev?.text || ''))
-            .slice(-8)
+            // Guardamos más eventos de los que muestra la ficha: el colector
+            // necesita capturar todo lo ocurrido entre polls (20 min).
+            .slice(-40)
             .map(ev => ({
                 min: ev.clock?.displayValue || '',
                 tipo: ev.type?.text || '',

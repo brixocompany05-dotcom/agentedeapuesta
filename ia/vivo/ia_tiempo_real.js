@@ -232,6 +232,15 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
             marcador: `${gL}-${gV}`,
             golesActuales: (gL + gV) || null
         };
+        if (Array.isArray(info.eventosClave) && info.eventosClave.length) {
+            enVivo.eventos = info.eventosClave.slice(-6).map(e => ({
+                min: e?.min || null,
+                tipo: e?.tipo || null,
+                equipo: e?.equipo || null,
+                texto: String(e?.texto || '').slice(0, 100) || null,
+                gol: Boolean(e?.gol)
+            }));
+        }
         if (estado.esTiempoAnadido) enVivo.tiempoAnadido = true;
         if (Number.isFinite(Number(estado.xgVivoL)) && Number.isFinite(Number(estado.xgVivoV))) {
             enVivo.xgVivo = parTexto(+Number(estado.xgVivoL).toFixed(2), +Number(estado.xgVivoV).toFixed(2));
@@ -581,15 +590,16 @@ async function consultarVeredictoBatchIA(analisisLista, {
     const maxPalabras = 60;
     const systemPrompt =
         `Eres el motor analítico en tiempo real de apuestas cuantitativas de fútbol. ` +
-        `Recibes dossieres completos con estadísticas por sede (casa/visita), goles reales, xG (incluido xG de los últimos 10 minutos), posesión real, minuto exacto, periodo, tarjetas, despejes, bajas, fatiga, clima, flujo en vivo, TODAS las probabilidades del modelo (probsModelo) y movimiento de cuotas. ` +
+        `Recibes dossieres completos con estadísticas por sede (casa/visita), goles reales, xG (incluido xG de los últimos 10 minutos), posesión real, minuto exacto, periodo, tarjetas, despejes, eventos clave recientes (penales, rojas, cambios, lesiones, VAR), bajas, fatiga, clima, flujo en vivo, TODAS las probabilidades del modelo (probsModelo) y movimiento de cuotas. ` +
         `Tu trabajo NO es copiar cuotas bajas ni buscar emoción: debes evaluar para CADA partido si alguna jugada candidata es REALMENTE alcanzable en cancha y si su cuota es coherente con la historia real del partido. ` +
         (memoriaPropia ? `También recibes "memoriaIA" con tu rendimiento real cerrado previo: úsala solo como calibración prudente cuando haya muestra suficiente. ` : '') +
         `Para CADA partido razona explícitamente: (a) estado del partido: quién necesita el gol, quién domina y si ese dominio es real (xG, tiros dentro del área) o estéril (posesión sin remates); (b) minuto y tiempo restante; (c) coherencia entre cuota live, probabilidad del modelo (probsModelo) y lo que pasa en cancha; (d) riesgos: rojas, fatiga, bajas; (e) la mejor de todas las claves candidatas. ` +
         `Reglas estrictas: ` +
         `1) En "claveElegida" SOLO puedes elegir una "clave" exacta presente en "candidatos" de ese partido (o null si operar=false). ` +
         `2) Si ves inconsistencia seria (equipos sin gol en Over, visitante nulo fuera, cuota inflada/trampa, muro defensivo o baja clave), pon "operar": false o cambia a un candidato más sólido del mismo partido. ` +
-        `3) Responde EXCLUSIVAMENTE JSON válido con forma {"decisiones":[{"id":"...","operar":true,"claveElegida":"...","confianza":"ALTA|MEDIA|BAJA","lectura":"2-3 frases de lo que pasa en cancha","razon":"por qué esta jugada","riesgos":"qué podría hacerla perder"}]}. ` +
-        `4) En "razon": máximo ${maxPalabras} palabras, español claro. En "lectura" y "riesgos": frases concretas. PROHIBIDO usar el símbolo % o @ en cualquier campo.`;
+        `3) Un penal, roja, cambio o lesión reciente NO es una señal automática de apuesta: el mercado también lo ve. Úsalo solo si el precio live todavía no lo descuenta y el evento cambia el flujo real del partido. ` +
+        `4) Responde EXCLUSIVAMENTE JSON válido con forma {"decisiones":[{"id":"...","operar":true,"claveElegida":"...","confianza":"ALTA|MEDIA|BAJA","lectura":"2-3 frases de lo que pasa en cancha","razon":"por qué esta jugada","riesgos":"qué podría hacerla perder"}]}. ` +
+        `5) En "razon": máximo ${maxPalabras} palabras, español claro. En "lectura" y "riesgos": frases concretas. PROHIBIDO usar el símbolo % o @ en cualquier campo.`;
 
     const payloadDatos = { partidos: dossiers };
     if (memoriaPropia) payloadDatos.memoriaIA = memoriaPropia;

@@ -12,8 +12,9 @@ const ESPN = require('./vivo/espn_cliente');
 const { calcularEstadoEnVivo, estimarFuerzaBase, calibrarLambdasPreviaConTotales } = require('./vivo/modelo_estado');
 const MEMORIA_CASOS = require('./memoria_casos');
 const CALIBRADOR_VIVO = require('./calibrador_vivo');
+const EVENTOS_VIVO = require('./eventos_vivo');
 
-function guardarObservacionTelemetria(info, estado, delta = null) {
+function guardarObservacionTelemetria(info, estado, delta = null, base = null, dbOverride = null) {
     if (!info?.partidoId || !info?.esEnVivo || !info?.telemetriaDisponible || !estado) return false;
     if ((estado.minuto || 0) < 10 || (estado.minuto || 0) > 84) return false;
     try {
@@ -47,9 +48,17 @@ function guardarObservacionTelemetria(info, estado, delta = null) {
             cuotaA: info.cuotas?.live?.A ?? info.cuotas?.A ?? null,
             cuotaOver: info.cuotas?.live?.Over ?? info.cuotas?.Over ?? null,
             cuotaUnder: info.cuotas?.live?.Under ?? info.cuotas?.Under ?? null,
+            // `guardarObservacionVivo` lee `obs.cuotas.live`; sin esto las filas
+            // del colector quedaban con live_h/live_d/live_a en null y no servían
+            // para calibrar contra el mercado.
+            cuotas: info.cuotas || null,
+            lambdaBaseL: base?.lambdaBaseL ?? null,
+            lambdaBaseV: base?.lambdaBaseV ?? null,
+            lambdaVivoL: estado.lambdaVivoL ?? null,
+            lambdaVivoV: estado.lambdaVivoV ?? null,
             probGolPoisson: estado.probs?.alMenosUnGolMas ?? null,
             prob1X2Poisson: estado.probs ? [estado.probs.L, estado.probs.E, estado.probs.V] : null
-        });
+        }, dbOverride);
         return true;
     } catch (_) {
         return false;
@@ -59,6 +68,7 @@ function guardarObservacionTelemetria(info, estado, delta = null) {
 async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = null } = {}) {
     if (process.env.NODE_TEST_CONTEXT) return { ok: true, omitidoTest: true };
     let capturados = 0;
+    let eventosGuardados = 0;
     let cerrados = 0;
 
     try {
@@ -106,7 +116,12 @@ async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = n
                         contextoVivo: info.contextoVivo,
                         eliminatoria: info.eliminatoria
                     });
-                    if (guardarObservacionTelemetria(info, estado, delta)) capturados++;
+                    if (guardarObservacionTelemetria(info, estado, delta, base)) capturados++;
+                    // Los eventos se guardan aunque el minuto quede fuera de la
+                    // ventana de entrenamiento (10-84): un penal al 5' también cuenta.
+                    try {
+                        eventosGuardados += EVENTOS_VIVO.guardarDesdeInfo(info, estado) || 0;
+                    } catch (_) {}
                 } catch (_) {}
             }));
         }
@@ -130,7 +145,7 @@ async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = n
         }
     } catch (_) {}
 
-    return { ok: true, capturados, cerrados, mlActualizado };
+    return { ok: true, capturados, eventosGuardados, cerrados, mlActualizado };
 }
 
 module.exports = {

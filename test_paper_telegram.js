@@ -58,6 +58,21 @@ test('paper calibracion muestra muestra, modelo vs mercado y veredicto', () => {
     assert.match(txt, /No se ajusta nada/);
 });
 
+test('paper eventos muestra categorías e impacto preliminar', () => {
+    const txt = PT.formatearEventos({
+        totalEventos: 6,
+        porCategoria: { PENAL: 2, ROJA: 1, CAMBIO: 3 },
+        impacto: {
+            PENAL: { n: 2, conCuotaAntesDespues: 1, deltaLocalMedio: 0.041, pctGol10Min: 50 },
+            ROJA: { n: 1, conCuotaAntesDespues: 0, deltaLocalMedio: null, pctGol10Min: null }
+        }
+    });
+    assert.match(txt, /EVENTOS LIVE/);
+    assert.match(txt, /PENAL 2/);
+    assert.match(txt, /Δ local \+0\.041/);
+    assert.match(txt, /no es calibración/i);
+});
+
 test('paper cierre formatea profit y yield', () => {
     const txt = PT.formatearCierre('Pre-partido', {
         resueltas: 3, ganadas: 2, perdidas: 1, nulas: 0,

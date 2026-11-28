@@ -64,7 +64,7 @@ function formatearEstado(preResumen = null, radarResumen = null) {
         `<b>Live:</b> ${r.decisiones || 0} jugadas · ${r.resueltas || 0} resueltas`,
         '<i>Sin dinero real · Gate cerrado</i>',
         '',
-        'Comandos: /paper lista · /paper run · /paper cierre · /paper calibracion · /paper radar · /paper radar cierre'
+        'Comandos: /paper lista · /paper run · /paper cierre · /paper calibracion · /paper eventos · /paper radar · /paper radar cierre'
     ].join('\n');
 }
 
@@ -158,6 +158,42 @@ function formatearCalibracion(resumen = null) {
     return lineas.join('\n');
 }
 
+function formatearEventos(resumen = null) {
+    let r = resumen;
+    if (!r) {
+        try { r = require('./eventos_vivo').resumen(); } catch (_) { r = null; }
+    }
+    if (!r || !r.totalEventos) {
+        return '📋 <b>EVENTOS LIVE</b>\nTodavía no hay eventos registrados. Se guardan automáticamente al analizar partidos en vivo.';
+    }
+    const impacto = Object.entries(r.impacto || {})
+        .sort((a, b) => (b[1]?.n || 0) - (a[1]?.n || 0))
+        .slice(0, 6);
+    const lineas = [
+        '📋 <b>EVENTOS LIVE</b>',
+        `Total: ${r.totalEventos} · ${Object.entries(r.porCategoria || {})
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 6)
+            .map(([k, v]) => `${esc(k)} ${v}`)
+            .join(' · ')}`,
+        '<b>Impacto preliminar</b> (no es calibración):'
+    ];
+    for (const [cat, x] of impacto) {
+        const partes = [`n=${x.n}`];
+        if (x.conCuotaAntesDespues) {
+            const d = Number(x.deltaLocalMedio);
+            partes.push(`cuota antes/después=${x.conCuotaAntesDespues}`, `Δ local ${d >= 0 ? '+' : ''}${d.toFixed(3)}`);
+        } else if (x.conCuotaEventoDespues) {
+            const d = Number(x.deltaEventoMedio);
+            partes.push(`deriva post-evento=${x.conCuotaEventoDespues}`, `Δ local ${d >= 0 ? '+' : ''}${d.toFixed(3)}`);
+        }
+        if (x.pctGol10Min !== null && x.pctGol10Min !== undefined) partes.push(`gol en 10' ${x.pctGol10Min} pct`);
+        lineas.push(`• <b>${esc(cat)}</b>: ${partes.join(' · ')}`);
+    }
+    lineas.push('<i>Con pocos eventos por tipo no se concluye nada. Solo se registra para medir después.</i>');
+    return lineas.join('\n');
+}
+
 function formatearCierre(nombre, r) {
     if (!r) return `No se pudo cerrar ${nombre}.`;
     const clv = r.clvMedioPct !== undefined && r.clvMedioPct !== null
@@ -241,6 +277,7 @@ module.exports = {
     formatearLista,
     formatearNuevas,
     formatearCalibracion,
+    formatearEventos,
     formatearCierre,
     ejecutarPre,
     ejecutarRadar,

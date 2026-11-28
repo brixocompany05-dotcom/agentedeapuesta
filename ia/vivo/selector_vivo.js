@@ -13,6 +13,7 @@ const BANCA = require('./banca_kelly');
 const PLANTILLA_XG = require('./plantilla_xg');
 const IA_TR = require('./ia_tiempo_real');
 const MODO_OP = require('../modo_operacion');
+const EVENTOS_VIVO = require('../eventos_vivo');
 const {
     parsearMinuto,
     obtenerPartidosGlobal,
@@ -1229,6 +1230,12 @@ async function analizarPartidoEnVivo(partidoSeed, { guardarSnapshot = true, orig
         formaL,
         formaV
     });
+
+    // Materia prima para medir el impacto real de penales, rojas, cambios y
+    // lesiones. No altera la selección ni la calibración: solo registra.
+    if (!process.env.NODE_TEST_CONTEXT && info.esEnVivo) {
+        try { EVENTOS_VIVO.guardarDesdeInfo(info, estado); } catch (_) {}
+    }
 
     const casosSimilares = (MEMORIA_CASOS && info.esEnVivo && info.telemetriaDisponible)
         ? MEMORIA_CASOS.buscarCasosSimilares({
