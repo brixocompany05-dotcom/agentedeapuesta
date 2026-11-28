@@ -29,15 +29,17 @@ jobs:
           FIVE_DOLLAR_API_KEY: ${{ secrets.FIVE_DOLLAR_API_KEY }}
         run: node scripts/snapshot_inplay_corners.js
 
-      - name: Persistir snapshots (pull --rebase + commit + push)
+      - name: Persistir snapshots (add + commit, luego pull --rebase y push)
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git pull --rebase origin main
+          # el script ya modificó los JSONL: commit ANTES del rebase (un pull --rebase
+          # con cambios unstaged aborta con exit 128)
           git add datos/snapshots_inplay_corners.jsonl datos/snapshots_inplay_settled.jsonl
           if git diff --cached --quiet; then
-            echo "Sin snapshots nuevos: nada que commitear."
-          else
-            git commit -m "snapshot in-play corners $(date -u +%Y-%m-%dT%H:%MZ)"
-            git push
+            echo "Sin snapshots nuevos ni liquidaciones: nada que commitear."
+            exit 0
           fi
+          git commit -m "snapshot in-play corners $(date -u +%Y-%m-%dT%H:%MZ)"
+          git pull --rebase origin main
+          git push
