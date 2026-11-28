@@ -250,6 +250,39 @@ test('5. 5DollarFootballAPI fixes reales: possession 0-0 -> 50-50, lineaTotales 
     assert.ok(norm225.totalesPorLinea['2.25'], 'Debe incluir goal_line 2.25 en totalesPorLinea pre-partido');
     assert.ok(norm225.live.totalesPorLinea['2.75'], 'Debe incluir goal_line 2.75 en totalesPorLinea en vivo');
 
+    // 2b. Mercados de tarjetas y córners (parseo aditivo con payloads reales de bet365)
+    const normCards = FD.normalizarCuotasFiveDollar({
+        bookmakers: [{
+            name: 'Bet 365',
+            slug: 'bet365',
+            odds: {
+                '1x2': { closing: { home: 1.55, draw: 4.0, away: 5.5 } },
+                // Payload real capturado: Columbus Crew vs Inter Miami (finalizado)
+                card_line: { opening: { line: 4.5, over: 2.0, under: 1.8 }, closing: { line: 4.5, over: 2.0, under: 1.8 }, inplay: null },
+                card_asian: { opening: { line: 0.5, home: 1.9, away: 1.9 }, closing: { line: 0.5, home: 1.85, away: 1.95 }, inplay: null },
+                corner_line: { opening: { line: 8.5, over: 1.875, under: 1.925 }, closing: { line: 8.5, over: 1.875, under: 1.925 }, inplay: { line: 13.5, over: 1.9, under: 1.9 } },
+                corner_asian: { opening: { line: -0.5, home: 1.9, away: 1.9 }, closing: { line: -0.5, home: 1.9, away: 1.9 }, inplay: null }
+            }
+        }]
+    });
+    assert.ok(normCards.cardLine?.closing?.line === 4.5 && normCards.cardLine.closing.over === 2.0, 'card_line closing parseado');
+    assert.equal(normCards.cardLine.inplay, null, 'card_line sin inplay queda null');
+    assert.ok(normCards.cardAsian?.opening?.home === 1.9 && normCards.cardAsian.closing?.away === 1.95, 'card_asian fases parseadas');
+    assert.ok(normCards.cornerLine?.closing?.line === 8.5, 'corner_line closing parseado');
+    assert.ok(normCards.cornerLine?.inplay?.line === 13.5, 'corner_line inplay parseado');
+    assert.ok(normCards.cornerAsian?.opening?.line === -0.5, 'corner_asian línea negativa parseada');
+    // Los campos que consume producción no cambian
+    assert.equal(normCards.H, 1.55);
+    assert.equal(normCards.bttsSi, null);
+    assert.equal(normCards.numProveedores, 1);
+    // Mercado ausente -> null, no crash
+    const normSinCards = FD.normalizarCuotasFiveDollar({
+        bookmakers: [{ name: 'Bet 365', slug: 'bet365', odds: { '1x2': { closing: { home: 2.0, draw: 3.2, away: 3.6 } } } }]
+    });
+    assert.equal(normSinCards.cardLine, null);
+    assert.equal(normSinCards.cornerAsian, null);
+    assert.equal(normSinCards.H, 2.0);
+
     // 3. En vivo con presión alta y línea asiática 2.25 a cuota rentable, selector_vivo evalúa OVER_2.25 con EV exacto
     const estVivoAs = VIVO.calcularEstadoEnVivo({
         minuto: 34, golesLocal: 1, golesVisita: 0,

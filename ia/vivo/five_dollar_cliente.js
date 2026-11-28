@@ -219,6 +219,47 @@ function implicitaPct(c) {
 }
 
 /**
+ * Parseo ADITIVO de mercados over/under por línea (card_line, corner_line).
+ * Devuelve {opening, closing, inplay} con {line, over, under} cada fase, o null
+ * si el mercado no existe o está todo vacío. No toca los campos existentes.
+ */
+function parsearLineaOMarket(o, clave) {
+    const v = o?.[clave];
+    if (!v || typeof v !== 'object') return null;
+    const fase = (f) => {
+        const b = v[f];
+        if (!b || typeof b !== 'object') return null;
+        const line = Number(b.line);
+        const over = numValido(b.over);
+        const under = numValido(b.under);
+        if (!Number.isFinite(line) || (!over && !under)) return null;
+        return { line: +line.toFixed(2), over, under };
+    };
+    const out = { opening: fase('opening'), closing: fase('closing'), inplay: fase('inplay') };
+    return (out.opening || out.closing || out.inplay) ? out : null;
+}
+
+/**
+ * Parseo ADITIVO de mercados de hándicap por lado (card_asian, corner_asian).
+ * Devuelve {opening, closing, inplay} con {line, home, away} cada fase, o null.
+ */
+function parsearLadoMarket(o, clave) {
+    const v = o?.[clave];
+    if (!v || typeof v !== 'object') return null;
+    const fase = (f) => {
+        const b = v[f];
+        if (!b || typeof b !== 'object') return null;
+        const line = Number(b.line);
+        const home = numValido(b.home);
+        const away = numValido(b.away);
+        if (!Number.isFinite(line) || (!home && !away)) return null;
+        return { line: +line.toFixed(2), home, away };
+    };
+    const out = { opening: fase('opening'), closing: fase('closing'), inplay: fase('inplay') };
+    return (out.opening || out.closing || out.inplay) ? out : null;
+}
+
+/**
  * Normaliza `/fixtures/{id}/odds` (estructura `bookmakers[]`) al contrato de `ia/odds_feed.js`,
  * exponiendo `H/D/A`, `Over/Under`, `totalesPorLinea`, `bttsSi/No`, `apertura`, `cierre` y `live`.
  */
@@ -378,7 +419,12 @@ function normalizarCuotasFiveDollar(oddsData) {
                 htTotalesPorLinea,
                 completo1X2: !!(liveH && liveD && liveA),
                 completosTotales: !!(liveLinea !== null && liveOver && liveUnder)
-            } : null
+            } : null,
+            // Mercados de tarjetas y córners (parseo aditivo; producción actual no los consume)
+            cardLine: parsearLineaOMarket(o, 'card_line'),
+            cardAsian: parsearLadoMarket(o, 'card_asian'),
+            cornerLine: parsearLineaOMarket(o, 'corner_line'),
+            cornerAsian: parsearLadoMarket(o, 'corner_asian')
         };
     };
 
@@ -396,6 +442,10 @@ function normalizarCuotasFiveDollar(oddsData) {
         if (!main.Over35 && alt.Over35) { main.Over35 = alt.Over35; main.Under35 = alt.Under35; }
         if (!main.totalesPorLinea && alt.totalesPorLinea) main.totalesPorLinea = alt.totalesPorLinea;
         if (!main.bttsSi && alt.bttsSi) { main.bttsSi = alt.bttsSi; main.bttsNo = alt.bttsNo; }
+        if (!main.cardLine && alt.cardLine) main.cardLine = alt.cardLine;
+        if (!main.cardAsian && alt.cardAsian) main.cardAsian = alt.cardAsian;
+        if (!main.cornerLine && alt.cornerLine) main.cornerLine = alt.cornerLine;
+        if (!main.cornerAsian && alt.cornerAsian) main.cornerAsian = alt.cornerAsian;
         if (!main.live && alt.live) main.live = alt.live;
         else if (main.live && alt.live) {
             if (!main.live.completo1X2 && alt.live.completo1X2) {

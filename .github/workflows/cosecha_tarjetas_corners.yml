@@ -1,0 +1,43 @@
+name: Cosecha forward de tarjetas y córners
+
+on:
+  schedule:
+    # 4 corridas diarias (00:30, 06:30, 12:30, 18:30 UTC) para capturar Europa,
+    # América y Asia antes de que salgan de la ventana del día.
+    - cron: '30 0,6,12,18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cosecha-tarjetas-corners
+  cancel-in-progress: false
+
+jobs:
+  cosechar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Cosechar partidos finalizados (tarjetas/córners)
+        env:
+          FIVE_DOLLAR_API_KEY: ${{ secrets.FIVE_DOLLAR_API_KEY }}
+        run: node scripts/cosechar_tarjetas_corners.js
+
+      - name: Persistir dataset (commit-back)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add datos/dataset_tarjetas_corners.jsonl
+          if git diff --cached --quiet; then
+            echo "Dataset sin cambios: nada que commitear."
+          else
+            git commit -m "cosecha tarjetas/corners $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push
+          fi
