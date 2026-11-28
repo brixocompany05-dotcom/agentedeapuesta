@@ -125,6 +125,7 @@ function construirProbsModelo(estado, cuotas, golesLocal = null, golesVisita = n
             }
         }
         const item = { mercado: clave, prob: +prob.toFixed(4) };
+        if (claveMkt) item.clave = claveMkt; // clave de mercado para el pool de la IA
         if (cuota !== null) item.cuota = cuota;
         if (ev !== null) item.ev = ev;
         salida.push(item);
@@ -133,11 +134,69 @@ function construirProbsModelo(estado, cuotas, golesLocal = null, golesVisita = n
 }
 
 /**
+ * Gap-fix del dossier: promueve al pool oficial de la IA los mercados que el
+ * modelo ya evalúa con cuota real (live o pre temprana) y EV positivo, aunque
+ * el selector no los haya aprobado. Sin esto, MiMo veía un EV +26 pct en
+ * probsModelo pero respondía "sin candidatos en la lista": juzgaba sin toda
+ * la información y el veredicto sobre esa jugada no quedaba medido en
+ * decisiones_ia (ni como veto con jugadaVetada ni como aprobación bloqueada).
+ * Mismos invariantes que validarCandidatoIA: cuota >= CUOTA_MIN_IA,
+ * EV >= mínimo de la fase y probabilidad válida.
+ */
+function promoverCandidatosRanking(analisis, esEnVivo = false) {
+    const seleccion = analisis?.seleccion;
+    const estado = analisis?.estado;
+    const info = analisis?.info;
+    if (!seleccion || !estado?.probs || !info?.cuotas) return 0;
+    const evMin = esEnVivo ? EV_MIN_IA_VIVO : EV_MIN_IA_PREVIA;
+    const presentes = new Set();
+    const colectar = (arr) => {
+        if (!Array.isArray(arr)) return;
+        for (const c of arr) {
+            const k = String(c?.clave || '').toUpperCase();
+            if (k) presentes.add(k);
+        }
+    };
+    colectar(seleccion.candidatosTodos);
+    colectar(seleccion.candidatosTop);
+    if (seleccion.jugada?.clave) presentes.add(String(seleccion.jugada.clave).toUpperCase());
+    if (seleccion.alternativa?.clave) presentes.add(String(seleccion.alternativa.clave).toUpperCase());
+    if (!Array.isArray(seleccion.candidatosTodos)) seleccion.candidatosTodos = [];
+
+    const probs = construirProbsModelo(estado, info.cuotas, info.local?.goles, info.visitante?.goles) || [];
+    let agregados = 0;
+    for (const p of probs) {
+        const clave = String(p.clave || '').toUpperCase();
+        if (!clave || presentes.has(clave)) continue;
+        const cuota = Number(p.cuota);
+        const prob = Number(p.prob);
+        const ev = Number(p.ev);
+        if (!(cuota >= CUOTA_MIN_IA)) continue;
+        if (!(ev >= evMin)) continue;
+        if (!(prob > 0 && prob < 1)) continue;
+        seleccion.candidatosTodos.push({
+            clave,
+            prob,
+            cuota,
+            ev,
+            cuotaEsLive: Boolean(esEnVivo),
+            origenRanking: true
+        });
+        presentes.add(clave);
+        agregados++;
+    }
+    return agregados;
+}
+
+/**
  * Construye un dossier estructurado y compacto con TODA la evidencia real del partido.
  */
 function construirDossierTiempoReal(analisis, esEnVivo = false) {
     const { info, base, formaL, formaV, estado, seleccion, delta } = analisis || {};
     if (!info || !estado) return null;
+    // La IA juzga con TODA la información: los mercados EV+ con cuota real que
+    // el selector no aprobó también entran al pool de candidatos.
+    promoverCandidatosRanking(analisis, esEnVivo);
 
     const splitL = formaL?.splitCasa?.pj >= 4 ? formaL.splitCasa : null;
     const splitV = formaV?.splitFuera?.pj >= 4 ? formaV.splitFuera : null;
@@ -150,7 +209,11 @@ function construirDossierTiempoReal(analisis, esEnVivo = false) {
     const vistos = new Set();
     const agregarCand = (j, aprobadoModelo, bloqueo) => {
         if (!j?.clave || vistos.has(j.clave)) return;
-        const cuota = Number.isFinite(Number(j.cuotaMercado)) ? Number(j.cuotaMercado) : null;
+        // Los candidatos del selector guardan el precio en `cuota`; las jugadas
+        // oficiales en `cuotaMercado`. Antes solo se leía la segunda, y TODO
+        // candidato evaluado por el modelo quedaba fuera del dossier de la IA.
+        const cuota = Number.isFinite(Number(j.cuotaMercado)) ? Number(j.cuotaMercado)
+            : (Number.isFinite(Number(j.cuota)) ? Number(j.cuota) : null);
         if (!(cuota !== null && cuota >= 1.45)) return; // invariante dura: solo cuota real >= 1.45
         vistos.add(j.clave);
         const item = {
@@ -1154,6 +1217,7 @@ async function auditarTicketManual(entradas = [], opts = {}) {
 module.exports = {
     construirDossierTiempoReal,
     construirProbsModelo,
+    promoverCandidatosRanking,
     limpiarVacios,
     parsearJsonDecisiones,
     extraerPrimerJson,

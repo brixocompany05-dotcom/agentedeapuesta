@@ -12,6 +12,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const R = require('./ia/ranking_jugadas');
 const PREVIA = require('./ia/vivo/selector_previa');
+const IA = require('./ia/vivo/ia_tiempo_real');
 
 function analisisVivo() {
     return {
@@ -165,4 +166,77 @@ test('formateo previa: forma con fallo de red se muestra como no disponible, no 
     assert.match(html, /Bayern \(forma no disponible\)/);
     assert.doesNotMatch(html, /Bayern \(0 PJ/);
     assert.match(html, /Hamburg \(10 PJ: 1\.3 GF\/1\.74 GC\)/);
+});
+
+// ---------------------------------------------------------------------------
+// Dossier IA: MiMo juzga con TODA la información
+// ---------------------------------------------------------------------------
+
+function analisisIA() {
+    return {
+        info: {
+            partidoId: 'ia1', ligaId: 'esp.1', ligaNombre: 'LaLiga',
+            esEnVivo: true, minuto: 78, telemetriaDisponible: true,
+            estado: "78'",
+            local: { nombre: 'Real Betis', goles: 0 },
+            visitante: { nombre: 'Rayo Vallecano', goles: 1 },
+            cuotas: {
+                H: 1.83, D: 3.10, A: 4.60,
+                lineaTotales: 2.5, Over: 1.44, Under: 2.75,
+                totalesPorLinea: { '1.5': { Over: 5.50, Under: 1.09 }, '2.5': { Over: 1.44, Under: 2.75 } },
+                live: {
+                    H: 6.50, D: 4.20, A: 1.55,
+                    lineaTotales: 1.5, Over: 1.91, Under: 1.91,
+                    totalesPorLinea: { '1.5': { Over: 1.91, Under: 1.91 } }
+                }
+            }
+        },
+        estado: { minuto: 78, golesActuales: 1, probs: { L: 0.12, E: 0.22, V: 0.66, under15: 0.66, over25: 0.40 } },
+        seleccion: { operar: false, decision: 'SIN JUGADA', jugada: null, candidatosTop: [], candidatosTodos: [] }
+    };
+}
+
+test('dossier IA: promueve candidatos EV+ con cuota real que el selector no aprobó', () => {
+    const a = analisisIA();
+    const n = IA.promoverCandidatosRanking(a, true);
+    assert.equal(n, 2, 'UNDER_1.5 (EV +26 pct) y V (EV +2.3 pct) deben promoverse');
+    const u15 = a.seleccion.candidatosTodos.find(c => c.clave === 'UNDER_1.5');
+    assert.ok(u15, 'UNDER_1.5 promovido');
+    assert.equal(u15.cuota, 1.91);
+    assert.ok(u15.ev > 0.25);
+    assert.equal(u15.origenRanking, true);
+    assert.ok(a.seleccion.candidatosTodos.find(c => c.clave === 'V'), 'V con cuota live 1.55 promovido');
+    // L (EV negativo) y OVER_2.5 (sin precio live) no deben entrar
+    assert.ok(!a.seleccion.candidatosTodos.find(c => c.clave === 'L'));
+    assert.ok(!a.seleccion.candidatosTodos.find(c => c.clave === 'OVER_2.5'));
+    // idempotente: segunda pasada no duplica
+    assert.equal(IA.promoverCandidatosRanking(a, true), 0);
+});
+
+test('dossier IA: la lista de candidatos que recibe MiMo incluye el EV+ promovido', () => {
+    const a = analisisIA();
+    const d = IA.construirDossierTiempoReal(a, true);
+    const u15 = (d.candidatos || []).find(c => c.clave === 'UNDER_1.5');
+    assert.ok(u15, 'UNDER_1.5 debe estar en dossier.candidatos');
+    assert.equal(u15.cuota, 1.91);
+    assert.equal(u15.aprobadoModelo, false, 'marcado como no aprobado por el modelo');
+});
+
+test('dossier IA: si MiMo veta, la jugada EV+ queda como jugadaVetada para medirse', () => {
+    const a = analisisIA();
+    IA.promoverCandidatosRanking(a, true);
+    const ok = IA.aplicarDecisionIA(a, { id: 'ia1', operar: false, razon: 'riesgo de contra' }, true);
+    assert.ok(ok);
+    assert.equal(a.seleccion.decision, 'VETADO POR IA EN TIEMPO REAL');
+    assert.equal(a.seleccion.jugadaVetada?.clave, 'UNDER_1.5', 'el mejor EV del pool es el promovido');
+});
+
+test('dossier IA: si MiMo aprueba y el rescate está deshabilitado, lo dice sin maquillaje', () => {
+    const a = analisisIA();
+    IA.promoverCandidatosRanking(a, true);
+    const ok = IA.aplicarDecisionIA(a, { id: 'ia1', operar: true, claveElegida: 'UNDER_1.5', razon: 'precio mal calibrado' }, true);
+    assert.ok(ok);
+    assert.equal(a.seleccion.operar, false, 'el modo veto no se salta');
+    assert.equal(a.seleccion.decision, 'MANTENIDO FUERA POR MODELO (RESCATE IA DESHABILITADO)');
+    assert.match(a.seleccion.razonIA, /MiMo propuso UNDER_1\.5/);
 });
