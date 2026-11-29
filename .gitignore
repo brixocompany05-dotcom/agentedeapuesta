@@ -57,3 +57,6 @@ __pycache__/
 # Backtest de investigacion pre-partido (datos crudos/procesados y artefactos)
 research/backtest_prematch/data/
 research/backtest_prematch/output/
+
+# Analista de eventos en vivo (F0: SQLite local, probes y artefactos)
+research/live_analyst/data/

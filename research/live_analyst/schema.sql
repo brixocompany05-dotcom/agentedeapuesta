@@ -1,0 +1,225 @@
+-- F0 schema — Analista de Eventos en Vivo
+-- SQLite local. Mismas tablas/columnas que MVP_DESIGN.md, listas para migrar
+-- a Turso sin reescribir queries (db.js es la única capa de acceso).
+
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS matches (
+  match_id          TEXT PRIMARY KEY,
+  source_fixture_id TEXT,
+  league_id         TEXT NOT NULL,
+  league_name       TEXT,
+  season            TEXT,
+  kickoff_utc       TEXT NOT NULL,
+  home_team         TEXT NOT NULL,
+  away_team         TEXT NOT NULL,
+  status            TEXT NOT NULL DEFAULT 'scheduled',
+  ht_home           INTEGER,
+  ht_away           INTEGER,
+  ft90_home         INTEGER,
+  ft90_away         INTEGER,
+  ft_home           INTEGER,
+  ft_away           INTEGER,
+  first_goal_minute INTEGER,
+  last_snapshot_at  TEXT,
+  closed_at         TEXT,
+  coverage_json     TEXT,
+  created_at        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+  snapshot_id               TEXT PRIMARY KEY,
+  match_id                  TEXT NOT NULL REFERENCES matches(match_id),
+  league_id                 TEXT NOT NULL,
+  league_name               TEXT,
+  season                    TEXT,
+  kickoff_utc               TEXT NOT NULL,
+  captured_at_utc           TEXT NOT NULL,
+  source_ts_utc             TEXT,
+  period                    TEXT NOT NULL,
+  minute                    INTEGER NOT NULL,
+  is_final                  INTEGER NOT NULL DEFAULT 0,
+  status                    TEXT NOT NULL,
+  score_home                INTEGER NOT NULL,
+  score_away                INTEGER NOT NULL,
+  red_home                  INTEGER NOT NULL DEFAULT 0,
+  red_away                  INTEGER NOT NULL DEFAULT 0,
+  last_goal_ts_utc          TEXT,
+  last_red_ts_utc           TEXT,
+
+  xg_home                   REAL,
+  xg_away                   REAL,
+  xgot_home                 REAL,
+  xgot_away                 REAL,
+  shots_home                INTEGER,
+  shots_away                INTEGER,
+  sot_home                  INTEGER,
+  sot_away                  INTEGER,
+  shots_in_box_home         INTEGER,
+  shots_in_box_away         INTEGER,
+  big_chances_home          INTEGER,
+  big_chances_away          INTEGER,
+  big_chances_missed_home   INTEGER,
+  big_chances_missed_away   INTEGER,
+  touches_box_home          INTEGER,
+  touches_box_away          INTEGER,
+  corners_home              INTEGER,
+  corners_away              INTEGER,
+  possession_home           REAL,
+  possession_away           REAL,
+  dangerous_attacks_home    INTEGER,
+  dangerous_attacks_away    INTEGER,
+
+  delta_window_min          REAL,
+  delta_baseline_snapshot_id TEXT,
+  delta_quality             TEXT,
+  delta_xgot_home_10        REAL,
+  delta_xgot_away_10        REAL,
+  delta_shots_in_box_home_10 REAL,
+  delta_shots_in_box_away_10 REAL,
+  delta_touches_box_home_10 REAL,
+  delta_touches_box_away_10 REAL,
+  delta_sot_home_10         REAL,
+  delta_sot_away_10         REAL,
+  delta_big_chances_home_10 REAL,
+  delta_big_chances_away_10 REAL,
+  delta_corners_home_10     REAL,
+  delta_corners_away_10     REAL,
+  delta_dangerous_attacks_home_10 REAL,
+  delta_dangerous_attacks_away_10 REAL,
+
+  pressure_home             REAL,
+  pressure_away             REAL,
+  data_quality              TEXT NOT NULL,
+  raw_json                  TEXT,
+  created_at                TEXT NOT NULL,
+  UNIQUE (match_id, period, minute)
+);
+
+CREATE TABLE IF NOT EXISTS snapshot_markets (
+  snapshot_id     TEXT NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+  match_id        TEXT NOT NULL,
+  market_key      TEXT NOT NULL,
+  selection       TEXT NOT NULL,
+  line            REAL NOT NULL,
+  price           REAL,
+  bookmaker       TEXT NOT NULL DEFAULT 'Bet365',
+  suspended       INTEGER NOT NULL DEFAULT 0,
+  implied_prob    REAL,
+  source_ts_utc   TEXT,
+  PRIMARY KEY (snapshot_id, market_key, selection, bookmaker)
+);
+
+CREATE TABLE IF NOT EXISTS model_predictions (
+  prediction_id   TEXT PRIMARY KEY,
+  snapshot_id     TEXT NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+  match_id        TEXT NOT NULL,
+  market_key      TEXT NOT NULL,
+  selection       TEXT NOT NULL,
+  line            REAL NOT NULL,
+  minute          INTEGER NOT NULL,
+  score_home      INTEGER NOT NULL,
+  score_away      INTEGER NOT NULL,
+  p_model         REAL NOT NULL,
+  fair_odds       REAL NOT NULL,
+  min_odds        REAL NOT NULL,
+  market_odds     REAL,
+  edge_pct        REAL,
+  passes_context  INTEGER NOT NULL,
+  passes_price    INTEGER NOT NULL,
+  verdict         TEXT NOT NULL,
+  model_version   TEXT NOT NULL,
+  context_json    TEXT NOT NULL,
+  created_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS alerts (
+  alert_id          TEXT PRIMARY KEY,
+  prediction_id     TEXT NOT NULL,
+  snapshot_id       TEXT NOT NULL,
+  match_id          TEXT NOT NULL,
+  league_id         TEXT NOT NULL,
+  market_key        TEXT NOT NULL,
+  selection         TEXT NOT NULL,
+  line              REAL NOT NULL,
+  minute            INTEGER NOT NULL,
+  period            TEXT NOT NULL,
+  score_home        INTEGER NOT NULL,
+  score_away        INTEGER NOT NULL,
+  p_model           REAL NOT NULL,
+  fair_odds         REAL NOT NULL,
+  min_odds          REAL NOT NULL,
+  market_odds       REAL,
+  bookmaker         TEXT,
+  edge_pct          REAL,
+  verdict           TEXT NOT NULL CHECK (verdict IN ('ENTRAR','NO ENTRAR - mal precio')),
+  confidence        TEXT NOT NULL,
+  context_json      TEXT NOT NULL,
+  reason_codes      TEXT,
+  model_version     TEXT NOT NULL,
+  data_quality      TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  valid_until       TEXT NOT NULL,
+  status            TEXT NOT NULL DEFAULT 'open',
+  settled_at        TEXT,
+  settlement_basis  TEXT,
+  profit_1u         REAL,
+  sent_at           TEXT,
+  send_attempts     INTEGER NOT NULL DEFAULT 0,
+  send_error        TEXT
+);
+
+CREATE TABLE IF NOT EXISTS collector_runs (
+  run_id            TEXT PRIMARY KEY,
+  started_at        TEXT NOT NULL,
+  finished_at       TEXT,
+  mode              TEXT NOT NULL,
+  active_matches    INTEGER DEFAULT 0,
+  snapshots_written INTEGER DEFAULT 0,
+  markets_written   INTEGER DEFAULT 0,
+  predictions       INTEGER DEFAULT 0,
+  alerts_entrar     INTEGER DEFAULT 0,
+  alerts_no_entrar  INTEGER DEFAULT 0,
+  five_dollar_calls INTEGER DEFAULT 0,
+  errors            INTEGER DEFAULT 0,
+  duration_ms       INTEGER,
+  notes             TEXT
+);
+
+CREATE TABLE IF NOT EXISTS league_coverage (
+  league_id          TEXT PRIMARY KEY,
+  league_name        TEXT,
+  priority           INTEGER NOT NULL,
+  has_bet365_live    INTEGER NOT NULL DEFAULT 0,
+  has_xgot_live      INTEGER NOT NULL DEFAULT 0,
+  has_espn_telemetry INTEGER NOT NULL DEFAULT 0,
+  eligible           INTEGER NOT NULL DEFAULT 0,
+  matches_30d        INTEGER DEFAULT 0,
+  complete_rate_30d  REAL DEFAULT 0,
+  last_success_at    TEXT,
+  updated_at         TEXT
+);
+
+CREATE TABLE IF NOT EXISTS model_registry (
+  model_version    TEXT PRIMARY KEY,
+  created_at       TEXT NOT NULL,
+  train_n          INTEGER,
+  params_json      TEXT NOT NULL,
+  brier            REAL,
+  bss              REAL,
+  calibration_json TEXT,
+  active           INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_snap_match_time
+  ON snapshots(match_id, captured_at_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_snap_period
+  ON snapshots(match_id, period, minute);
+CREATE INDEX IF NOT EXISTS idx_pred_market
+  ON model_predictions(market_key, created_at);
+CREATE INDEX IF NOT EXISTS idx_alert_status
+  ON alerts(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_alert_match
+  ON alerts(match_id, market_key, created_at);
+CREATE INDEX IF NOT EXISTS idx_matches_kickoff
+  ON matches(kickoff_utc, status);

@@ -1,0 +1,881 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * collector.js — F0 standalone del Analista de Eventos en Vivo.
+ *
+ * Aislamiento:
+ *  - solo escribe en research/live_analyst/data/live_analyst.sqlite
+ *  - NO importa recolector_ml, base_datos_quant ni nada que escriba producción
+ *  - reutiliza ESPN/FotMob/5Dollar en modo lectura
+ *  - no envía Telegram (F0; LA_DRY_RUN=1 por defecto)
+ *
+ * Uso:
+ *   node research/live_analyst/collector.js --once
+ *   node research/live_analyst/collector.js --loop
+ *   LA_ENABLED=0 node research/live_analyst/collector.js --once   # kill switch
+ */
+
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const db = require('./db');
+const fiveRaw = require('./five_dollar_raw');
+const metrics = require('./metrics');
+const modelBaseline = require('./model_baseline');
+const alerts = require('./alerts');
+const ESPN = require('../../ia/vivo/espn_cliente');
+const FOTMOB = require('../../ia/vivo/fotmob_cliente');
+
+const P1 = new Set([
+    'eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1',
+    'uefa.champions', 'uefa.europa', 'uefa.europa.conf'
+]);
+const P2 = new Set([
+    'ned.1', 'por.1', 'eng.2',
+    'bra.1', 'arg.1', 'mex.1', 'usa.1', 'col.1', 'chi.1',
+    'conmebol.libertadores', 'conmebol.sudamericana',
+    'bel.1', 'tur.1', 'sco.1'
+]);
+
+const MAX_HOT = Math.max(1, Math.min(4, Number(process.env.LA_MAX_HOT || 4)));
+const MAX_PENDING = 6;
+const LEAGUE_NAMES = {
+    'eng.1': 'Premier League', 'esp.1': 'LaLiga', 'ita.1': 'Serie A',
+    'ger.1': 'Bundesliga', 'fra.1': 'Ligue 1',
+    'uefa.champions': 'UEFA Champions League', 'uefa.europa': 'UEFA Europa League',
+    'uefa.europa.conf': 'UEFA Conference League',
+    'ned.1': 'Eredivisie', 'por.1': 'Primeira Liga', 'eng.2': 'Championship',
+    'bra.1': 'Brasileirao', 'arg.1': 'Liga Profesional', 'mex.1': 'Liga MX',
+    'usa.1': 'MLS', 'col.1': 'Primera A', 'chi.1': 'Primera Division',
+    'conmebol.libertadores': 'Libertadores', 'conmebol.sudamericana': 'Sudamericana',
+    'bel.1': 'Jupiler Pro League', 'tur.1': 'Super Lig', 'sco.1': 'Scottish Premiership'
+};
+const PROBE_PATH = path.join(__dirname, 'data', 'probe_m3_result.json');
+
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function nowIso() { return new Date().toISOString(); }
+function num(v) {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+}
+function cleanIso(date) {
+    try { return new Date(date).toISOString(); } catch (_) { return nowIso(); }
+}
+function seasonFor(kickoffUtc) {
+    const d = new Date(kickoffUtc);
+    const y = d.getUTCFullYear();
+    const start = d.getUTCMonth() >= 6 ? y : y - 1;
+    return `${start}/${String(start + 1).slice(-2)}`;
+}
+function isHT(info) {
+    return /HT|Halftime|Half-time|Descanso|Entretiempo/i.test(String(info?.estado || ''))
+        || (Number(info?.minuto) === 45 && /HT|Half/i.test(String(info?.estado || '')));
+}
+function isAbandoned(info) {
+    return /abandon|postpon|cancel|suspend/i.test(String(info?.estado || ''));
+}
+function isET(info) {
+    return /\b(AET|ET|Pens|Penalties|Shootout)\b/i.test(String(info?.estado || ''));
+}
+function periodFor(info) {
+    if (info?.esFinal) return 'FT';
+    if (isHT(info)) return 'HT';
+    return Number(info?.minuto) <= 45 ? '1H' : '2H';
+}
+function minuteFor(info) {
+    if (info?.esFinal) return 90;
+    if (isHT(info)) return 45;
+    return Math.max(0, Number(info?.minuto) || 0);
+}
+function statusFor(info) {
+    if (isAbandoned(info)) return 'abandoned';
+    if (info?.esFinal) return 'ft';
+    if (isHT(info)) return 'ht';
+    return 'live';
+}
+function priorityOf(ligaId) {
+    const id = String(ligaId || '').toLowerCase();
+    if (P1.has(id)) return 1;
+    if (P2.has(id)) return 2;
+    return 99;
+}
+function isExcluded(info) {
+    const s = `${info?.ligaId || ''} ${info?.ligaNombre || ''}`;
+    return /(u1[5-9]|u2[0-3]|youth|juvenil|reserve|reservas|premier league 2|friendly|amistoso|universit)/i.test(s);
+}
+function isEligible(info) {
+    return priorityOf(info?.ligaId) <= 2 && !isExcluded(info);
+}
+
+function eventMinute(ev) {
+    const m = String(ev?.min || '').match(/(\d+)/);
+    return m ? Number(m[1]) : null;
+}
+
+/** true si hubo gol o roja en los últimos 2 minutos (cooldown de contexto). */
+function recentGoalOrRed(info, minute) {
+    const current = Number(minute) || 0;
+    for (const ev of (info?.eventosClave || [])) {
+        const min = eventMinute(ev);
+        if (min === null) continue;
+        if (current - min > 2 || min > current) continue;
+        if (ev.gol || /red/i.test(String(ev.tipo || ''))) return true;
+    }
+    return false;
+}
+
+function selectEligible(list) {
+    return (Array.isArray(list) ? list : [])
+        .map((ev, idx) => ({
+            ev,
+            idx,
+            prio: priorityOf(ev.ligaId),
+            infoLite: { ligaId: ev.ligaId, ligaNombre: ev.ligaNombre }
+        }))
+        .filter(x => isEligible(x.infoLite))
+        .sort((a, b) => (a.prio - b.prio) || (a.idx - b.idx))
+        .slice(0, MAX_HOT)
+        .map(x => x.ev);
+}
+function eventFromEspnScoreboard(ev, ligaId, ligaNombre) {
+    const comp = ev?.competitions?.[0];
+    if (!comp) return null;
+    const loc = (comp.competitors || []).find(c => c.homeAway === 'home');
+    const vis = (comp.competitors || []).find(c => c.homeAway === 'away');
+    if (!loc || !vis) return null;
+    const estado = ev?.status?.type?.detail || comp?.status?.type?.detail || '';
+    const state = ev?.status?.type?.state || comp?.status?.type?.state || '';
+    if (state !== 'in' || ev?.status?.type?.completed) return null;
+    return {
+        id: String(ev.id),
+        ligaId,
+        ligaNombre,
+        fecha: new Date(ev.date),
+        estado,
+        esEnVivo: true,
+        esFinal: false,
+        local: {
+            nombre: loc.team?.displayName || 'Local',
+            goles: Number(loc.score?.value ?? loc.score ?? 0) || 0,
+            rojas: Number(loc.redCards || 0) || 0
+        },
+        visitante: {
+            nombre: vis.team?.displayName || 'Visitante',
+            goles: Number(vis.score?.value ?? vis.score ?? 0) || 0,
+            rojas: Number(vis.redCards || 0) || 0
+        }
+    };
+}
+
+async function fetchEspnLeagueLive(ligaId) {
+    const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(ligaId)}/scoreboard`;
+    const res = await fetch(url, {
+        headers: { Accept: 'application/json', 'User-Agent': 'live-analyst-f0/1.0' },
+        signal: AbortSignal.timeout(10000)
+    });
+    if (!res.ok) throw new Error(`ESPN ${ligaId} HTTP ${res.status}`);
+    const data = await res.json();
+    return (data.events || [])
+        .map(ev => eventFromEspnScoreboard(ev, ligaId, LEAGUE_NAMES[ligaId] || ligaId))
+        .filter(Boolean);
+}
+
+/**
+ * El endpoint `soccer/all/scoreboard` a veces no trae todos los live.
+ * Fallback F0: consultar scoreboards por liga P1/P2 y deduplicar por id.
+ */
+async function getLiveCandidates({ forceLeagues = false } = {}) {
+    let base = [];
+    try {
+        base = await ESPN.obtenerPartidosGlobal({ soloEnVivo: true });
+    } catch (_) { base = []; }
+
+    const byId = new Map(base.map(ev => [String(ev.id), ev]));
+    if (forceLeagues || !base.length) {
+        const leagues = [...P1, ...P2];
+        const results = await Promise.allSettled(leagues.map(lg => fetchEspnLeagueLive(lg)));
+        for (const r of results) {
+            if (r.status !== 'fulfilled') continue;
+            for (const ev of r.value) {
+                if (!byId.has(String(ev.id))) byId.set(String(ev.id), ev);
+            }
+        }
+    }
+    return [...byId.values()];
+}
+
+function probeM3() {
+    try {
+        const p = JSON.parse(fs.readFileSync(PROBE_PATH, 'utf8'));
+        return { supported: p.m3_supported === true, result: p };
+    } catch (_) {
+        return { supported: false, result: null };
+    }
+}
+
+function matchRowFromInfo(info, event, sourceFixtureId = null) {
+    const kickoff = event?.fecha ? cleanIso(event.fecha) : nowIso();
+    const status = statusFor(info);
+    const ht = isHT(info) ? { home: num(info?.local?.goles) ?? 0, away: num(info?.visitante?.goles) ?? 0 } : { home: null, away: null };
+    const ft = info?.esFinal ? { home: num(info?.local?.goles) ?? 0, away: num(info?.visitante?.goles) ?? 0 } : { home: null, away: null };
+    const ft90 = info?.esFinal && !isET(info) ? ft : { home: null, away: null };
+    return {
+        match_id: String(info.partidoId),
+        source_fixture_id: sourceFixtureId ? String(sourceFixtureId) : null,
+        league_id: String(info.ligaId || event?.ligaId || 'soccer'),
+        league_name: info.ligaNombre || event?.ligaNombre || null,
+        season: seasonFor(kickoff),
+        kickoff_utc: kickoff,
+        home_team: info?.local?.nombre || event?.local?.nombre || 'Local',
+        away_team: info?.visitante?.nombre || event?.visitante?.nombre || 'Visitante',
+        status,
+        ht_home: ht.home,
+        ht_away: ht.away,
+        ft90_home: ft90.home,
+        ft90_away: ft90.away,
+        ft_home: ft.home,
+        ft_away: ft.away,
+        first_goal_minute: null,
+        last_snapshot_at: nowIso(),
+        closed_at: info?.esFinal || status === 'abandoned' ? nowIso() : null,
+        coverage_json: null,
+        created_at: nowIso()
+    };
+}
+
+function snapshotRowFromInfo(info, match, bet365Odds, fotmobLive) {
+    const capturedAt = nowIso();
+    const period = periodFor(info);
+    const minute = minuteFor(info);
+    const status = statusFor(info);
+    const sl = info.statsL || {};
+    const sv = info.statsV || {};
+    const fm = fotmobLive || {};
+    const scoreHome = num(info?.local?.goles) ?? 0;
+    const scoreAway = num(info?.visitante?.goles) ?? 0;
+
+    return {
+        snapshot_id: db.snapshotId(match.match_id, period, minute),
+        match_id: match.match_id,
+        league_id: match.league_id,
+        league_name: match.league_name,
+        season: match.season,
+        kickoff_utc: match.kickoff_utc,
+        captured_at_utc: capturedAt,
+        source_ts_utc: capturedAt,
+        period,
+        minute,
+        is_final: info.esFinal ? 1 : 0,
+        status,
+        score_home: scoreHome,
+        score_away: scoreAway,
+        red_home: num(info?.local?.rojas) ?? num(sl.redCards) ?? 0,
+        red_away: num(info?.visitante?.rojas) ?? num(sv.redCards) ?? 0,
+        last_goal_ts_utc: null,
+        last_red_ts_utc: null,
+
+        xg_home: num(fm.xgL),
+        xg_away: num(fm.xgV),
+        xgot_home: num(fm.xgotL),
+        xgot_away: num(fm.xgotV),
+        shots_home: num(sl.totalShots),
+        shots_away: num(sv.totalShots),
+        sot_home: num(sl.shotsOnTarget),
+        sot_away: num(sv.shotsOnTarget),
+        shots_in_box_home: num(fm.shotsInBoxL),
+        shots_in_box_away: num(fm.shotsInBoxV),
+        big_chances_home: num(fm.bigChancesL),
+        big_chances_away: num(fm.bigChancesV),
+        big_chances_missed_home: num(fm.bigChancesMissedL),
+        big_chances_missed_away: num(fm.bigChancesMissedV),
+        touches_box_home: num(fm.touchesBoxL),
+        touches_box_away: num(fm.touchesBoxV),
+        corners_home: num(sl.wonCorners),
+        corners_away: num(sv.wonCorners),
+        possession_home: num(sl.possessionPct),
+        possession_away: num(sv.possessionPct),
+        dangerous_attacks_home: num(sl.dangerousAttacks),
+        dangerous_attacks_away: num(sv.dangerousAttacks),
+
+        delta_window_min: null,
+        delta_baseline_snapshot_id: null,
+        delta_quality: 'missing',
+        delta_xgot_home_10: null,
+        delta_xgot_away_10: null,
+        delta_shots_in_box_home_10: null,
+        delta_shots_in_box_away_10: null,
+        delta_touches_box_home_10: null,
+        delta_touches_box_away_10: null,
+        delta_sot_home_10: null,
+        delta_sot_away_10: null,
+        delta_big_chances_home_10: null,
+        delta_big_chances_away_10: null,
+        delta_corners_home_10: null,
+        delta_corners_away_10: null,
+        delta_dangerous_attacks_home_10: null,
+        delta_dangerous_attacks_away_10: null,
+        pressure_home: null,
+        pressure_away: null,
+        data_quality: 'missing',
+        raw_json: null,
+        created_at: capturedAt
+    };
+}
+
+function marketsForSnapshot(snapshot, bet365Odds) {
+    if (!bet365Odds) return [];
+    const total = Number(snapshot.score_home) + Number(snapshot.score_away);
+    const out = [];
+    const m1 = fiveRaw.extractM1(bet365Odds, total);
+    if (m1) out.push(m1);
+    const m2 = fiveRaw.extractM2(bet365Odds);
+    if (m2) out.push(m2);
+    // M3: la sonda F0 dio negativa. extractM3 devuelve null a propósito.
+    const m3 = fiveRaw.extractM3(bet365Odds);
+    if (m3) out.push(m3);
+    return out.map(m => ({
+        snapshot_id: snapshot.snapshot_id,
+        match_id: snapshot.match_id,
+        market_key: m.market_key,
+        selection: m.selection,
+        line: m.line,
+        price: m.price,
+        bookmaker: m.bookmaker || 'Bet365',
+        suspended: 0,
+        implied_prob: m.price ? Number((1 / m.price).toFixed(6)) : null,
+        source_ts_utc: snapshot.source_ts_utc
+    }));
+}
+
+function pickBaseline(rows, capturedAt) {
+    if (!Array.isArray(rows) || !rows.length) return null;
+    const target = Date.parse(capturedAt) - 10 * 60 * 1000;
+    return rows
+        .slice()
+        .sort((a, b) => Math.abs(Date.parse(a.captured_at_utc) - target) - Math.abs(Date.parse(b.captured_at_utc) - target))[0];
+}
+
+function enrichSnapshotWithDeltas(matchDb, snapshot) {
+    const captured = Date.parse(snapshot.captured_at_utc);
+    const from = new Date(captured - 12 * 60 * 1000).toISOString();
+    const to = new Date(captured - 8 * 60 * 1000).toISOString();
+    const rows = matchDb.getRecentSnapshots(matchDb.db, snapshot.match_id, snapshot.period, from, to, 12);
+    const baseline = pickBaseline(rows, snapshot.captured_at_utc);
+    const delta = metrics.computeDeltas(snapshot, baseline);
+    Object.assign(snapshot, delta);
+    const pressure = metrics.computePressure(delta);
+    snapshot.pressure_home = pressure.pressure_home;
+    snapshot.pressure_away = pressure.pressure_away;
+    return { baseline, delta, pressure };
+}
+
+function qualityFor(snapshot, markets) {
+    const core = [
+        snapshot.xgot_home, snapshot.xgot_away,
+        snapshot.touches_box_home, snapshot.touches_box_away,
+        snapshot.shots_in_box_home, snapshot.shots_in_box_away
+    ].every(v => Number.isFinite(v));
+    const hasStats = [snapshot.shots_home, snapshot.shots_away, snapshot.sot_home, snapshot.sot_away].some(v => Number.isFinite(v));
+    if (core && markets.length > 0) return 'complete';
+    if (hasStats || markets.length > 0 || core) return 'partial';
+    return 'missing';
+}
+
+function persist(dbConn, matchRow, snapshot, markets, {
+    settleHT = null,
+    settleFT = null,
+    abandoned = false,
+    evaluations = []
+} = {}) {
+    return db.withTransaction(dbConn, () => {
+        // No pisar HT/FT ya guardados con null en un update posterior.
+        const existing = db.getMatch(dbConn, matchRow.match_id);
+        const merged = { ...matchRow };
+        for (const k of ['ht_home', 'ht_away', 'ft90_home', 'ft90_away', 'ft_home', 'ft_away', 'first_goal_minute']) {
+            if ((merged[k] === null || merged[k] === undefined) && existing && existing[k] !== null && existing[k] !== undefined) {
+                merged[k] = existing[k];
+            }
+        }
+        if (!merged.source_fixture_id && existing?.source_fixture_id) merged.source_fixture_id = existing.source_fixture_id;
+        db.upsertMatch(dbConn, merged);
+        db.deleteSnapshotMarkets(dbConn, snapshot.snapshot_id);
+        db.upsertSnapshot(dbConn, snapshot);
+        for (const m of markets) db.upsertSnapshotMarket(dbConn, m);
+
+        const createdAlerts = [];
+        let predictionsWritten = 0;
+        for (const evaluation of evaluations) {
+            const createdAt = nowIso();
+            const predictionId = db.alertId(['pred', snapshot.snapshot_id, evaluation.market_key, evaluation.selection]);
+            const predictionContext = {
+                ...(evaluation.context || {}),
+                league_name: matchRow.league_name,
+                home_team: matchRow.home_team,
+                away_team: matchRow.away_team
+            };
+            const predictionRow = {
+                prediction_id: predictionId,
+                snapshot_id: snapshot.snapshot_id,
+                match_id: snapshot.match_id,
+                market_key: evaluation.market_key,
+                selection: evaluation.selection,
+                line: evaluation.line,
+                minute: snapshot.minute,
+                score_home: snapshot.score_home,
+                score_away: snapshot.score_away,
+                p_model: evaluation.p_model,
+                fair_odds: evaluation.fair_odds,
+                min_odds: evaluation.min_odds,
+                market_odds: evaluation.market_odds,
+                edge_pct: evaluation.edge_pct,
+                passes_context: evaluation.passes_context ? 1 : 0,
+                passes_price: evaluation.passes_price ? 1 : 0,
+                verdict: evaluation.verdict,
+                model_version: evaluation.model_version,
+                context_json: JSON.stringify(predictionContext),
+                created_at: createdAt
+            };
+            db.upsertPrediction(dbConn, predictionRow);
+            predictionsWritten++;
+
+            if (evaluation.passes_context
+                && ['ENTRAR', 'NO ENTRAR - mal precio'].includes(evaluation.verdict)) {
+                const limit = alerts.checkRateLimit(dbConn, {
+                    matchId: snapshot.match_id,
+                    marketKey: evaluation.market_key,
+                    now: Date.parse(createdAt)
+                });
+                if (!limit.allowed) continue;
+                const alertRow = alerts.buildAlertRow({
+                    snapshot,
+                    match: matchRow,
+                    evaluation,
+                    predictionId,
+                    createdAt
+                });
+                const inserted = db.insertAlertIfAbsent(dbConn, alertRow);
+                if (inserted.changes) createdAlerts.push(alertRow);
+            }
+        }
+
+        if (abandoned) {
+            db.markAbandoned(dbConn, matchRow.match_id, snapshot.captured_at_utc);
+            db.voidOpenAlerts(dbConn, matchRow.match_id, 'abandoned');
+        } else if (settleHT) {
+            db.updateMatchHT(dbConn, matchRow.match_id, settleHT.home, settleHT.away, snapshot.captured_at_utc);
+            db.settleHTAlerts(dbConn, matchRow.match_id, settleHT.home, settleHT.away);
+        } else if (settleFT) {
+            db.updateMatchFT(dbConn, matchRow.match_id, {
+                ftHome: settleFT.ftHome,
+                ftAway: settleFT.ftAway,
+                ft90Home: settleFT.ft90Home,
+                ft90Away: settleFT.ft90Away,
+                snapshotAt: snapshot.captured_at_utc,
+                closedAt: nowIso()
+            });
+            db.settleFTAlerts(dbConn, matchRow.match_id, settleFT.ft90Home, settleFT.ft90Away);
+        }
+        return { alerts: createdAlerts, predictions: predictionsWritten };
+    });
+}
+
+async function fetchOddsForInfo(info, fixtures) {
+    if (!Array.isArray(fixtures) || !fixtures.length) return { fixture: null, odds: null, error: null };
+    const fixture = fiveRaw.findFixture(fixtures, info?.local?.nombre, info?.visitante?.nombre, { preferLive: true });
+    if (!fixture?.id) return { fixture: null, odds: null, error: 'no_5d_fixture' };
+    try {
+        const raw = await fiveRaw.getOdds(fixture.id);
+        return { fixture, odds: fiveRaw.bet365Odds(raw), error: null };
+    } catch (err) {
+        return { fixture, odds: null, error: err.message };
+    }
+}
+
+async function processLiveMatch(dbConn, event, fixtures, opts) {
+    const info = await ESPN.obtenerResumenEnVivoESPN(event.id, {
+        usarFiveDollar: false,
+        soloFiveDollarCache: true
+    });
+    if (!info) return { skipped: true, reason: 'no_summary' };
+    if (!info.esEnVivo && !info.esFinal && !isHT(info)) {
+        return { skipped: true, reason: 'not_live' };
+    }
+
+    const oddsInfo = await fetchOddsForInfo(info, fixtures);
+    let fotmobLive = null;
+    try {
+        const fm = await FOTMOB.obtenerDatosPartidoFotMob(info.local.nombre, info.visitante.nombre, { esEnVivo: true });
+        fotmobLive = fm?.liveStats || null;
+    } catch (_) { fotmobLive = null; }
+
+    const matchRow = matchRowFromInfo(info, event, oddsInfo.fixture?.id || null);
+    const snapshot = snapshotRowFromInfo(info, matchRow, oddsInfo.odds, fotmobLive);
+    enrichSnapshotWithDeltas({ db: dbConn, getRecentSnapshots: db.getRecentSnapshots }, snapshot);
+    const markets = marketsForSnapshot(snapshot, oddsInfo.odds);
+    snapshot.data_quality = qualityFor(snapshot, markets);
+    const recent = recentGoalOrRed(info, snapshot.minute);
+    const m2Window = snapshot.period === '1H'
+        && snapshot.score_home === 0 && snapshot.score_away === 0
+        && snapshot.minute >= 20 && snapshot.minute <= 32;
+    const m2LineMissing = m2Window && !markets.some(m => m.market_key === 'HT_UNDER_0_5');
+    const evaluations = snapshot.delta_quality !== 'missing'
+        ? modelBaseline.evaluateSnapshot(snapshot, markets, {
+            recentGoalOrRed: recent,
+            m2LineMissing
+        })
+        : [];
+    matchRow.coverage_json = JSON.stringify({
+        source_fixture_id: matchRow.source_fixture_id,
+        has_bet365_odds: Boolean(oddsInfo.odds),
+        markets: markets.map(m => m.market_key),
+        data_quality: snapshot.data_quality,
+        five_dollar_error: oddsInfo.error || null
+    });
+
+    const status = statusFor(info);
+    const settleHT = isHT(info) ? {
+        home: num(info.local.goles) ?? 0,
+        away: num(info.visitante.goles) ?? 0
+    } : null;
+    const settleFT = info.esFinal ? {
+        ftHome: num(info.local.goles) ?? 0,
+        ftAway: num(info.visitante.goles) ?? 0,
+        ft90Home: isET(info) ? null : (num(info.local.goles) ?? 0),
+        ft90Away: isET(info) ? null : (num(info.visitante.goles) ?? 0)
+    } : null;
+
+    const persisted = persist(dbConn, matchRow, snapshot, markets, {
+        settleHT,
+        settleFT,
+        abandoned: status === 'abandoned',
+        evaluations
+    });
+
+    const delivery = [];
+    for (const alertRow of (persisted.alerts || [])) {
+        delivery.push(await alerts.deliverAlert(dbConn, alertRow));
+    }
+
+    return {
+        skipped: false,
+        match_id: matchRow.match_id,
+        period: snapshot.period,
+        minute: snapshot.minute,
+        quality: snapshot.data_quality,
+        markets: markets.length,
+        m1: markets.filter(m => m.market_key === 'OVER_CURRENT_PLUS_0_5').length,
+        m2: markets.filter(m => m.market_key === 'HT_UNDER_0_5').length,
+        m3: markets.filter(m => m.market_key === 'TEAM_OVER_CURRENT_PLUS_0_5').length,
+        predictions: persisted.predictions || 0,
+        alerts_entrar: (persisted.alerts || []).filter(a => a.verdict === 'ENTRAR').length,
+        alerts_no_entrar: (persisted.alerts || []).filter(a => a.verdict === 'NO ENTRAR - mal precio').length,
+        deliveries: delivery,
+        m2_line_missing: m2LineMissing,
+        odds_error: oddsInfo.error,
+        five_dollar_fixture_id: matchRow.source_fixture_id
+    };
+}
+
+async function settlePendingMatches(dbConn, processedIds) {
+    const since = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
+    const pending = db.getPendingMatches(dbConn, since, MAX_PENDING);
+    const results = [];
+    for (const match of pending) {
+        if (processedIds.has(String(match.match_id))) continue;
+        try {
+            const info = await ESPN.obtenerResumenEnVivoESPN(match.match_id, {
+                usarFiveDollar: false,
+                soloFiveDollarCache: true
+            });
+            if (!info) continue;
+            if (!info.esFinal && !isHT(info)) continue;
+            const event = {
+                id: match.match_id,
+                ligaId: match.league_id,
+                ligaNombre: match.league_name,
+                fecha: new Date(match.kickoff_utc),
+                local: { nombre: match.home_team },
+                visitante: { nombre: match.away_team }
+            };
+            const matchRow = matchRowFromInfo(info, event, match.source_fixture_id);
+            const snapshot = snapshotRowFromInfo(info, matchRow, null, null);
+            snapshot.data_quality = 'partial';
+            const settleHT = isHT(info) ? {
+                home: num(info.local.goles) ?? 0,
+                away: num(info.visitante.goles) ?? 0
+            } : null;
+            const settleFT = info.esFinal ? {
+                ftHome: num(info.local.goles) ?? 0,
+                ftAway: num(info.visitante.goles) ?? 0,
+                ft90Home: isET(info) ? null : (num(info.local.goles) ?? 0),
+                ft90Away: isET(info) ? null : (num(info.visitante.goles) ?? 0)
+            } : null;
+            persist(dbConn, matchRow, snapshot, [], {
+                settleHT,
+                settleFT,
+                abandoned: statusFor(info) === 'abandoned'
+            });
+            results.push({ match_id: match.match_id, period: snapshot.period, quality: snapshot.data_quality });
+        } catch (_) {
+            // si ESPN falla, se reintenta en el próximo ciclo
+        }
+    }
+    return results;
+}
+
+async function runCycle(dbConn, opts = {}) {
+    const startedAt = nowIso();
+    const runId = crypto.randomUUID();
+    const callsBefore = fiveRaw.stats().calls;
+    const errors = [];
+    const notes = {};
+    let snapshotsWritten = 0;
+    let marketsWritten = 0;
+    let predictionsWritten = 0;
+    let alertsEntrar = 0;
+    let alertsNoEntrar = 0;
+    let m2LineMissingCount = 0;
+    let activeMatches = 0;
+    let mode = 'cold';
+    let live = [];
+
+    const enabled = String(process.env.LA_ENABLED || '1') !== '0';
+    if (!enabled) {
+        return {
+            run_id: runId,
+            mode: 'disabled',
+            enabled: false,
+            dry_run: String(process.env.LA_DRY_RUN || '1') !== '0',
+            active_matches: 0,
+            snapshots_written: 0,
+            markets_written: 0,
+            predictions: 0,
+            alerts_entrar: 0,
+            alerts_no_entrar: 0,
+            db: dbConn ? dbConn.path || db.DEFAULT_DB_PATH : db.DEFAULT_DB_PATH,
+            db_counts: dbConn ? db.summary(dbConn) : null,
+            five_dollar_calls: 0,
+            errors: 0,
+            notes: { reason: 'LA_ENABLED=0' },
+            duration_ms: 0
+        };
+    }
+
+    try {
+        modelBaseline.ensureModel(dbConn);
+    } catch (err) {
+        errors.push(`model_registry: ${err.message}`);
+    }
+
+    try {
+        live = await getLiveCandidates();
+    } catch (err) {
+        errors.push(`espn_live: ${err.message}`);
+        live = [];
+    }
+
+    let eligible = selectEligible(live);
+    if (!eligible.length) {
+        // El scoreboard global puede traer solo ligas fuera del universo P1/P2.
+        try {
+            live = await getLiveCandidates({ forceLeagues: true });
+            eligible = selectEligible(live);
+        } catch (err) {
+            errors.push(`espn_leagues: ${err.message}`);
+        }
+    }
+
+    const processed = new Set();
+    if (eligible.length) {
+        activeMatches = eligible.length;
+        mode = eligible.every(ev => /HT|Halftime|Half-time|Descanso|Entretiempo/i.test(String(ev.estado || ''))) ? 'ht' : 'hot';
+        notes.max_hot = MAX_HOT;
+        notes.live_seen = live.length;
+        notes.eligible = eligible.length;
+
+        let fixtures = [];
+        try {
+            fixtures = await fiveRaw.getFixtures();
+            notes.fixtures_5d = fixtures.length;
+        } catch (err) {
+            errors.push(`5d_fixtures: ${err.message}`);
+            notes.fixtures_5d = 0;
+        }
+
+        for (const ev of eligible) {
+            try {
+                const res = await processLiveMatch(dbConn, ev, fixtures, opts);
+                if (res.skipped) {
+                    notes.skipped = (notes.skipped || 0) + 1;
+                    continue;
+                }
+                processed.add(res.match_id);
+                snapshotsWritten++;
+                marketsWritten += res.markets;
+                predictionsWritten += res.predictions || 0;
+                alertsEntrar += res.alerts_entrar || 0;
+                alertsNoEntrar += res.alerts_no_entrar || 0;
+                if (res.m2_line_missing) m2LineMissingCount++;
+                notes[`match_${res.match_id}`] = {
+                    period: res.period,
+                    quality: res.quality,
+                    m1: res.m1,
+                    m2: res.m2,
+                    m3: res.m3,
+                    predictions: res.predictions || 0,
+                    alerts_entrar: res.alerts_entrar || 0,
+                    alerts_no_entrar: res.alerts_no_entrar || 0,
+                    m2_line_missing: Boolean(res.m2_line_missing),
+                    odds_error: res.odds_error || null
+                };
+            } catch (err) {
+                errors.push(`match_${ev.id}: ${err.message}`);
+            }
+        }
+
+    } else {
+        // Sin live: distinguir warm/cold para el intervalo del loop.
+        mode = 'cold';
+        try {
+            const all = await ESPN.obtenerPartidosGlobal({ soloEnVivo: false, incluirProximas24h: true });
+            const now = Date.now();
+            const soon = all.some(ev => {
+                const t = ev?.fecha instanceof Date ? ev.fecha.getTime() : 0;
+                return t && t > now && t <= now + 30 * 60 * 1000 && isEligible(ev);
+            });
+            if (soon) mode = 'warm';
+            notes.fixtures_seen = all.length;
+        } catch (err) {
+            errors.push(`espn_all: ${err.message}`);
+        }
+    }
+
+    // Cierre de partidos que ya no aparecen en el scoreboard live.
+    try {
+        const pending = await settlePendingMatches(dbConn, processed);
+        notes.pending_settled = pending.length;
+        snapshotsWritten += pending.length;
+    } catch (err) {
+        errors.push(`pending: ${err.message}`);
+    }
+
+    const finishedAt = nowIso();
+    const durationMs = Date.parse(finishedAt) - Date.parse(startedAt);
+    const fiveCalls = Math.max(0, fiveRaw.stats().calls - callsBefore);
+    const m3Probe = probeM3();
+    notes.m3_supported = m3Probe.supported;
+    notes.m3_note = m3Probe.supported
+        ? 'sonda positiva; parser M3 pendiente de validación, no se alerta'
+        : 'sonda negativa; MVP F1 sale con M1 + M2 y M3 solo en model_predictions';
+    notes.m2_line_missing = m2LineMissingCount;
+    notes.m2_note = 'M2 solo alerta con goal_line_half.inplay.line === 0.5';
+    if (errors.length) notes.errors_detail = errors.slice(0, 10);
+
+    const run = {
+        run_id: runId,
+        started_at: startedAt,
+        finished_at: finishedAt,
+        mode,
+        active_matches: activeMatches,
+        snapshots_written: snapshotsWritten,
+        markets_written: marketsWritten,
+        predictions: predictionsWritten,
+        alerts_entrar: alertsEntrar,
+        alerts_no_entrar: alertsNoEntrar,
+        five_dollar_calls: fiveCalls,
+        errors: errors.length,
+        duration_ms: durationMs,
+        notes: JSON.stringify(notes)
+    };
+    try {
+        db.recordRun(dbConn, run);
+    } catch (err) {
+        errors.push(`run_record: ${err.message}`);
+    }
+
+    return {
+        run_id: runId,
+        mode,
+        enabled: true,
+        dry_run: String(process.env.LA_DRY_RUN || '1') !== '0',
+        active_matches: activeMatches,
+        snapshots_written: snapshotsWritten,
+        markets_written: marketsWritten,
+        predictions: predictionsWritten,
+        alerts_entrar: alertsEntrar,
+        alerts_no_entrar: alertsNoEntrar,
+        db: dbConn.path || process.env.LA_DB_PATH || db.DEFAULT_DB_PATH,
+        db_counts: db.summary(dbConn),
+        five_dollar_calls: fiveCalls,
+        errors: errors.length,
+        notes,
+        duration_ms: durationMs
+    };
+}
+
+function nextIntervalMs(mode) {
+    if (mode === 'hot') return 2 * 60 * 1000;
+    if (mode === 'ht' || mode === 'warm') return 5 * 60 * 1000;
+    return 15 * 60 * 1000;
+}
+
+async function main(argv = process.argv.slice(2)) {
+    const loop = argv.includes('--loop');
+    const once = argv.includes('--once') || !loop;
+    const dbArg = argv.indexOf('--db');
+    if (dbArg >= 0 && argv[dbArg + 1]) process.env.LA_DB_PATH = argv[dbArg + 1];
+
+    if (String(process.env.LA_ENABLED || '1') === '0') {
+        console.log(JSON.stringify({ enabled: false, reason: 'LA_ENABLED=0' }, null, 2));
+        return 0;
+    }
+
+    const dbConn = db.openDb(process.env.LA_DB_PATH || db.DEFAULT_DB_PATH);
+    try {
+        if (loop) {
+            let stopping = false;
+            const stop = () => { stopping = true; };
+            process.on('SIGINT', stop);
+            process.on('SIGTERM', stop);
+            while (!stopping) {
+                const res = await runCycle(dbConn);
+                console.log(JSON.stringify(res, null, 2));
+                if (stopping) break;
+                await sleep(nextIntervalMs(res.mode));
+            }
+            return 0;
+        }
+        if (once) {
+            const res = await runCycle(dbConn);
+            console.log(JSON.stringify(res, null, 2));
+            return 0;
+        }
+        return 0;
+    } finally {
+        try { dbConn.close(); } catch (_) {}
+    }
+}
+
+if (require.main === module) {
+    main().then(code => process.exit(code)).catch(err => {
+        console.error(`collector F0 falló: ${err.stack || err.message}`);
+        process.exit(1);
+    });
+}
+
+module.exports = {
+    MAX_HOT,
+    runCycle,
+    main,
+    nextIntervalMs,
+    getLiveCandidates,
+    eventFromEspnScoreboard,
+    persist,
+    matchRowFromInfo,
+    snapshotRowFromInfo,
+    marketsForSnapshot,
+    qualityFor
+};
