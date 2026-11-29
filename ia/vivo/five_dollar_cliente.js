@@ -7,7 +7,7 @@
  * cuando ESPN viene vacío o sin precios in-play.
  *
  * Respeta el límite de 10 req/min del plan Pro ($5/mes) mediante:
- *  - Caché de lista diaria de fixtures (3 min)
+ *  - Caché de lista diaria de fixtures (10 min) con deduplicación en vuelo
  *  - Caché de cuotas/stats/eventos (60-90s en vivo, 15 min pre-partido)
  *  - Ventana móvil estricta de máximo 9 peticiones cada 60 segundos
  */
@@ -16,7 +16,7 @@ const fs = require('fs');
 const path = require('path');
 
 const BASE_URL = 'https://api.5dollarfootballapi.com/v1';
-const TTL_LISTA_MS = 3 * 60 * 1000;
+const TTL_LISTA_MS = 10 * 60 * 1000;
 const TTL_ODDS_LIVE_MS = 90 * 1000;
 const TTL_ODDS_PRE_MS = 15 * 60 * 1000;
 const TTL_STATS_LIVE_MS = 60 * 1000;
@@ -51,6 +51,9 @@ const cacheStats = new Map();
 const cacheEvents = new Map();
 const timestampsReq = [];
 let envKeyCache = undefined;
+// Promesa en curso del barrido de /fixtures: evita cache stampede cuando
+// varios partidos se recolectan en paralelo con la caché fría.
+let fixturesEnVuelo = null;
 
 function obtenerFiveDollarApiKey() {
     const envVal = String(process.env.FIVE_DOLLAR_API_KEY || '').trim();
@@ -171,12 +174,7 @@ async function fetchFiveDollar(endpoint, { apiKeyOverride = null, fetchOverride 
     return null;
 }
 
-async function obtenerFixturesHoy({ soloCache = false, soloEnVivo = false, opts = {} } = {}) {
-    const ahora = Date.now();
-    if (cacheLista.data && (ahora - cacheLista.ts) < TTL_LISTA_MS) {
-        return soloEnVivo ? cacheLista.data.filter(f => f.status === 'in_play') : cacheLista.data;
-    }
-    if (soloCache) return [];
+async function cargarFixturesDesdeApi(opts) {
     const todos = [];
     for (let page = 1; page <= 3; page++) {
         const json = await fetchFiveDollar(`/fixtures?per_page=100&page=${page}`, { ...opts, rawResponse: true });
@@ -185,11 +183,25 @@ async function obtenerFixturesHoy({ soloCache = false, soloEnVivo = false, opts 
         if (!json.pagination?.has_more) break;
     }
     if (todos.length) {
-        cacheLista.ts = ahora;
+        cacheLista.ts = Date.now();
         cacheLista.data = todos;
-        return soloEnVivo ? todos.filter(f => f.status === 'in_play') : todos;
     }
-    return [];
+    return todos;
+}
+
+async function obtenerFixturesHoy({ soloCache = false, soloEnVivo = false, opts = {} } = {}) {
+    const ahora = Date.now();
+    if (cacheLista.data && (ahora - cacheLista.ts) < TTL_LISTA_MS) {
+        return soloEnVivo ? cacheLista.data.filter(f => f.status === 'in_play') : cacheLista.data;
+    }
+    if (soloCache) return [];
+    if (!fixturesEnVuelo) {
+        fixturesEnVuelo = cargarFixturesDesdeApi(opts).finally(() => {
+            fixturesEnVuelo = null;
+        });
+    }
+    const todos = await fixturesEnVuelo;
+    return soloEnVivo ? todos.filter(f => f.status === 'in_play') : todos;
 }
 
 async function buscarFixtureMatch(local, visita, { esEnVivo = false, soloCache = false, opts = {} } = {}) {

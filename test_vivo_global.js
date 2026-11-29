@@ -4220,6 +4220,101 @@ test('combinarCuotas: 5Dollar null (rate limit/sin cobertura) igual etiqueta fue
     assert.equal(sinLive.fuenteLive, null, 'Sin live no hay fuente live');
 });
 
+test('69. 5Dollar: 4 consultas concurrentes con caché fría comparten un solo barrido de /fixtures (sin cache stampede)', async () => {
+    const rutaFD = require.resolve('./ia/vivo/five_dollar_cliente');
+    const moduloOriginal = require.cache[rutaFD];
+    delete require.cache[rutaFD];
+    const FD = require('./ia/vivo/five_dollar_cliente');
+
+    try {
+        const fixtures = [
+            { id: 101, status: 'in_play', teams: { home: { name: 'Brighton & Hove Albion' }, away: { name: 'Newcastle United' } } },
+            { id: 102, status: 'in_play', teams: { home: { name: 'Crystal Palace' }, away: { name: 'Hull City' } } },
+            { id: 103, status: 'in_play', teams: { home: { name: 'Valencia' }, away: { name: 'Osasuna' } } },
+            { id: 104, status: 'in_play', teams: { home: { name: '1. FC Magdeburg' }, away: { name: 'Energie Cottbus' } } }
+        ];
+        const paginas = { 1: fixtures.slice(0, 2), 2: fixtures.slice(2), 3: [] };
+        const listaReq = [];
+        const oddsReq = [];
+
+        const fetchOverride = async (url) => {
+            const u = new URL(url);
+            if (u.pathname.endsWith('/fixtures')) {
+                const page = Number(u.searchParams.get('page') || 1);
+                listaReq.push(page);
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({ success: 1, data: paginas[page] || [], pagination: { has_more: page < 3 } })
+                };
+            }
+            const m = u.pathname.match(/\/fixtures\/(\d+)\/odds$/);
+            if (m) {
+                const id = Number(m[1]);
+                oddsReq.push(id);
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        success: 1,
+                        data: {
+                            bookmakers: [{
+                                slug: 'bet365',
+                                name: 'Bet 365',
+                                odds: {
+                                    '1x2': { inplay: { home: 2.6, draw: 3.5, away: 2.5 } },
+                                    goal_line: { inplay: { line: 3.5, over: 2.025, under: 1.825 } }
+                                }
+                            }]
+                        }
+                    })
+                };
+            }
+            throw new Error(`URL inesperada en mock: ${url}`);
+        };
+
+        const casos = [
+            ['Brighton & Hove Albion', 'Newcastle United'],
+            ['Crystal Palace', 'Hull City'],
+            ['Valencia', 'Osasuna'],
+            ['1. FC Magdeburg', 'Energie Cottbus']
+        ];
+        const opts = { fetchOverride, apiKeyOverride: 'test-key' };
+        const resultados = await Promise.all(casos.map(([local, visita]) =>
+            FD.obtenerCuotasMatch(local, visita, { esEnVivo: true, opts })
+        ));
+
+        assert.deepEqual(listaReq, [1, 2, 3], 'Un solo barrido de /fixtures: una petición por página');
+        assert.equal(oddsReq.length, 4, 'Los 4 partidos deben llegar a /fixtures/{id}/odds');
+        assert.deepEqual([...new Set(oddsReq)].sort((a, b) => a - b), [101, 102, 103, 104]);
+        assert.ok(listaReq.length + oddsReq.length <= 9, `Total de requests (${listaReq.length + oddsReq.length}) debe respetar el tope de 9/min`);
+
+        for (const c5 of resultados) {
+            assert.ok(c5, 'obtenerCuotasMatch no debe devolver null');
+            assert.equal(c5.fuente, '5dollarfootballapi');
+            assert.match(c5.proveedor, /Bet 365/);
+            assert.equal(c5.live?.completo1X2, true);
+            assert.equal(c5.live?.completosTotales, true);
+            const merged = VIVO.combinarCuotasConFiveDollar({
+                H: 1.5, D: 3.8, A: 6.5,
+                live: { H: 2, D: 3, A: 3, completo1X2: true, completosTotales: true, proveedor: 'DraftKings - Live Odds' },
+                esPrecioEnVivoVerificado: true
+            }, c5);
+            assert.equal(merged.fuenteLive, '5dollar');
+            assert.equal(merged.live.fuenteLive, '5dollar');
+        }
+
+        const barridosPrevios = listaReq.length;
+        const oddsPrevias = oddsReq.length;
+        await FD.obtenerCuotasMatch(casos[0][0], casos[0][1], { esEnVivo: true, opts });
+        assert.equal(listaReq.length, barridosPrevios, 'La caché de 10 min evita otro barrido de /fixtures');
+        assert.equal(oddsReq.length, oddsPrevias, 'La caché de cuotas evita otra petición de /odds');
+    } finally {
+        if (moduloOriginal) require.cache[rutaFD] = moduloOriginal;
+        else delete require.cache[rutaFD];
+    }
+});
+
 test('68. Motor de combos acertables: prioriza patas prob>=0.56 en Ticket 1 (3-4.5), rechaza <0.48 y usa dangerousAttacks', () => {
     const mkC = (id, liga, clave, prob, cuota, ev) => ({
         info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `L_${id}` }, visitante: { nombre: `V_${id}` } },
