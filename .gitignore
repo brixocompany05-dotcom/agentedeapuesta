@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 centinela.log
 daemon_eventos.log
 backtest/datos/
@@ -51,3 +51,9 @@ eval_shocks_clv_resultado.json
 ml_entrenamiento/data/
 *.parquet
 *.csv
+__pycache__/
+*.pyc
+
+# Backtest de investigacion pre-partido (datos crudos/procesados y artefactos)
+research/backtest_prematch/data/
+research/backtest_prematch/output/
