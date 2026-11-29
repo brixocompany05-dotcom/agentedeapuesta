@@ -234,7 +234,7 @@ async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = n
     } catch (_) {}
 
     if (typeof cerrarPendientesFn === 'function') {
-        cerrados = await cerrarPendientesFn(15).catch(() => 0);
+        cerrados = await cerrarPendientesFn(20).catch(() => 0);
     }
 
     let mlActualizado = false;

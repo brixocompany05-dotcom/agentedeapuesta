@@ -182,7 +182,8 @@ async function ejecutarPipeline(sentencias) {
             'Authorization': `Bearer ${token}`,
             'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ requests })
+        body: JSON.stringify({ requests }),
+        signal: AbortSignal.timeout(12000)
     });
 
     if (!resp.ok) {
@@ -288,7 +289,10 @@ async function upsertFilas(tabla, rows, dbSqliteOverride = null) {
     if (!tursoConfigurado() || !Array.isArray(rows) || !rows.length) return { ok: false, subidos: 0 };
     try {
         const dbSqlite = dbSqliteOverride || obtenerSqliteLocal();
-        await asegurarEsquemaRemoto(dbSqlite);
+        const esc = await asegurarEsquemaRemoto(dbSqlite);
+        if (esc && esc.ok === false) {
+            console.error('[TURSO_SYNC] asegurarEsquemaRemoto fallo:', esc.motivo || 'desconocido');
+        }
         const cols = dbSqlite.prepare(`PRAGMA table_info(${tabla})`).all().map(c => c.name);
         if (!cols.length) {
             ultimoSync = { ts: new Date().toISOString(), ok: false, tabla, subidos: 0, error: 'tabla local inexistente' };
@@ -318,6 +322,7 @@ async function upsertFilas(tabla, rows, dbSqliteOverride = null) {
         return { ok: true, subidos };
     } catch (e) {
         ultimoSync = { ts: new Date().toISOString(), ok: false, tabla, subidos: 0, error: e?.message || String(e) };
+        console.error('[TURSO_SYNC] upsertFilas', tabla, 'fallo:', e?.message || String(e));
         return { ok: false, subidos: 0, motivo: e.message };
     }
 }

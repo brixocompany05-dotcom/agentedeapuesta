@@ -470,7 +470,7 @@ function iniciarServidorHTTP() {
             recoleccionEnCurso = true;
             Promise.resolve()
                 .then(() => require('./ia/recolector_ml')
-                    .ejecutarCicloRecoleccion({ maxEnVivo: 10, cerrarPendientesFn: cerrarPartidosPendientesRapido }))
+                    .ejecutarCicloRecoleccion({ maxEnVivo: 6, cerrarPendientesFn: cerrarPartidosPendientesRapido }))
                 .then(out => {
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify(out));
@@ -746,7 +746,8 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                 GROUP BY partido_id
             )
             GROUP BY partido_id
-            ORDER BY MAX(prio) DESC, MAX(ult) DESC
+            HAVING MAX(ult) <= datetime('now', '-110 minutes')
+            ORDER BY MAX(prio) DESC, MAX(ult) ASC
             LIMIT ?
         `).all(maxRevisar);
         if (!pendientes.length) return 0;
