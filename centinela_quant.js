@@ -746,7 +746,7 @@ async function cerrarPartidosPendientesRapido(maxRevisar = 12) {
                 GROUP BY partido_id
             )
             GROUP BY partido_id
-            HAVING MAX(ult) <= datetime('now', '-110 minutes')
+            HAVING datetime(MAX(ult)) <= datetime('now', '-110 minutes')
             ORDER BY MAX(prio) DESC, MAX(ult) ASC
             LIMIT ?
         `).all(maxRevisar);
