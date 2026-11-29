@@ -193,12 +193,70 @@ function extractM2(odds) {
 }
 
 /**
+ * Diagnóstico de solo lectura para M2: no altera la regla de extracción.
+ * Devuelve un resumen acotado de lo que Bet365/5Dollar trajo realmente.
+ */
+function describeGoalLineHalf(odds) {
+    const keys = odds && typeof odds === 'object' ? Object.keys(odds) : [];
+    const present = Boolean(odds && Object.prototype.hasOwnProperty.call(odds, 'goal_line_half'));
+    const raw = present ? odds.goal_line_half : null;
+    const inplay = raw?.inplay || null;
+    const rawLine = inplay?.line;
+    const line = rawLine === null || rawLine === undefined ? null : Number(rawLine);
+    let status;
+    if (!odds) status = 'no_bet365_odds';
+    else if (!present) status = 'goal_line_half_missing';
+    else if (!raw || typeof raw !== 'object' || Object.keys(raw).length === 0) status = 'goal_line_half_empty';
+    else if (!inplay) status = 'inplay_missing';
+    else if (line === null || !Number.isFinite(line)) status = 'line_missing';
+    else if (line !== 0.5) status = 'other_line';
+    else if (!validPrice(inplay.under)) status = 'line_0.5_no_valid_under';
+    else status = 'line_0.5';
+
+    let rawJson = null;
+    if (present) {
+        try { rawJson = JSON.stringify(raw); } catch (_) { rawJson = null; }
+        if (rawJson && rawJson.length > 1200) rawJson = `${rawJson.slice(0, 1200)}...`;
+    }
+    return {
+        status,
+        odds_present: Boolean(odds),
+        market_keys: keys,
+        goal_line_half_present: present,
+        goal_line_half: raw ?? null,
+        goal_line_half_json: rawJson,
+        line,
+        inplay_under: validPrice(inplay?.under),
+        inplay_over: validPrice(inplay?.over)
+    };
+}
+
+/**
  * M3: team totals / next goal. El probe F0 no los encontró en 5Dollar.
  * Si en el futuro aparecen, esta función devuelve null a propósito hasta
  * validar el parser y la línea exacta; nunca inventa una cuota.
  */
 function extractM3() {
     return null;
+}
+
+/**
+ * Resumen acotado del payload 5Dollar para auditoría M2. Incluye bookmakers,
+ * sus keys y el bloque goal_line_half de cada uno (sin guardar el payload
+ * completo).
+ */
+function describeFiveDollarMarkets(oddsData) {
+    const bookmakers = Array.isArray(oddsData?.bookmakers) ? oddsData.bookmakers : [];
+    return {
+        five_dollar_present: Boolean(oddsData),
+        bookmaker_count: bookmakers.length,
+        bookmakers: bookmakers.slice(0, 12).map(b => ({
+            slug: b?.slug || b?.name || null,
+            keys: b?.odds && typeof b.odds === 'object' ? Object.keys(b.odds) : [],
+            goal_line_half: b?.odds?.goal_line_half ?? null
+        })),
+        top_keys: oddsData && typeof oddsData === 'object' ? Object.keys(oddsData) : []
+    };
 }
 
 function m3Keys(oddsData) {
@@ -252,6 +310,8 @@ module.exports = {
     bet365Odds,
     extractM1,
     extractM2,
+    describeGoalLineHalf,
+    describeFiveDollarMarkets,
     extractM3,
     m3Keys,
     validPrice,

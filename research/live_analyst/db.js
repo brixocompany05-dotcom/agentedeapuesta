@@ -195,6 +195,15 @@ function getRecentSnapshots(db, matchId, period, fromIso, toIso, limit = 12) {
     `).all(String(matchId), String(period), String(fromIso), String(toIso), Number(limit));
 }
 
+function getLastSnapshots(db, matchId, limit = 3) {
+    return db.prepare(`
+        SELECT * FROM snapshots
+        WHERE match_id = ?
+        ORDER BY captured_at_utc DESC
+        LIMIT ?
+    `).all(String(matchId), Number(limit));
+}
+
 function getPendingMatches(db, sinceIso, limit = 12) {
     return db.prepare(`
         SELECT * FROM matches
@@ -373,6 +382,7 @@ module.exports = {
     recordRun,
     getMatch,
     getRecentSnapshots,
+    getLastSnapshots,
     getPendingMatches,
     updateMatchHT,
     updateMatchFT,

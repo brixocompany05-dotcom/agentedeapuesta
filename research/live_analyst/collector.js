@@ -105,9 +105,36 @@ function priorityOf(ligaId) {
     if (P2.has(id)) return 2;
     return 99;
 }
+function excludedLeagueIds() {
+    return new Set(
+        String(process.env.LA_EXCLUDED_LEAGUES || '')
+            .split(',')
+            .map(s => s.trim().toLowerCase())
+            .filter(Boolean)
+    );
+}
+
 function isExcluded(info) {
+    const id = String(info?.ligaId || '').toLowerCase();
+    if (id && excludedLeagueIds().has(id)) return true;
     const s = `${info?.ligaId || ''} ${info?.ligaNombre || ''}`;
     return /(u1[5-9]|u2[0-3]|youth|juvenil|reserve|reservas|premier league 2|friendly|amistoso|universit)/i.test(s);
+}
+
+/**
+ * no_xgot: el partido ya pasó el minuto 15 y sus últimos 3 snapshots
+ * tienen xgot_home y xgot_away nulos. Se usa solo para priorizar.
+ */
+function isNoXgot(dbConn, matchId) {
+    try {
+        const rows = db.getLastSnapshots(dbConn, matchId, 3);
+        if (rows.length < 3) return false;
+        const latestMinute = Number(rows[0]?.minute);
+        if (!Number.isFinite(latestMinute) || latestMinute <= 15) return false;
+        return rows.every(r => r.xgot_home === null && r.xgot_away === null);
+    } catch (_) {
+        return false;
+    }
 }
 function isEligible(info) {
     return priorityOf(info?.ligaId) <= 2 && !isExcluded(info);
@@ -130,18 +157,21 @@ function recentGoalOrRed(info, minute) {
     return false;
 }
 
-function selectEligible(list) {
+function selectEligible(list, dbConn) {
     return (Array.isArray(list) ? list : [])
         .map((ev, idx) => ({
             ev,
             idx,
             prio: priorityOf(ev.ligaId),
+            no_xgot: isNoXgot(dbConn, ev.id),
             infoLite: { ligaId: ev.ligaId, ligaNombre: ev.ligaNombre }
         }))
         .filter(x => isEligible(x.infoLite))
-        .sort((a, b) => (a.prio - b.prio) || (a.idx - b.idx))
+        .sort((a, b) => (Number(a.no_xgot) - Number(b.no_xgot))
+            || (a.prio - b.prio)
+            || (a.idx - b.idx))
         .slice(0, MAX_HOT)
-        .map(x => x.ev);
+        .map(x => ({ ...x.ev, no_xgot: x.no_xgot }));
 }
 function eventFromEspnScoreboard(ev, ligaId, ligaNombre) {
     const comp = ev?.competitions?.[0];
@@ -521,14 +551,16 @@ function persist(dbConn, matchRow, snapshot, markets, {
 }
 
 async function fetchOddsForInfo(info, fixtures) {
-    if (!Array.isArray(fixtures) || !fixtures.length) return { fixture: null, odds: null, error: null };
+    if (!Array.isArray(fixtures) || !fixtures.length) {
+        return { fixture: null, odds: null, rawOdds: null, error: null };
+    }
     const fixture = fiveRaw.findFixture(fixtures, info?.local?.nombre, info?.visitante?.nombre, { preferLive: true });
-    if (!fixture?.id) return { fixture: null, odds: null, error: 'no_5d_fixture' };
+    if (!fixture?.id) return { fixture: null, odds: null, rawOdds: null, error: 'no_5d_fixture' };
     try {
         const raw = await fiveRaw.getOdds(fixture.id);
-        return { fixture, odds: fiveRaw.bet365Odds(raw), error: null };
+        return { fixture, odds: fiveRaw.bet365Odds(raw), rawOdds: raw, error: null };
     } catch (err) {
-        return { fixture, odds: null, error: err.message };
+        return { fixture, odds: null, rawOdds: null, error: err.message };
     }
 }
 
@@ -559,6 +591,19 @@ async function processLiveMatch(dbConn, event, fixtures, opts) {
         && snapshot.score_home === 0 && snapshot.score_away === 0
         && snapshot.minute >= 20 && snapshot.minute <= 32;
     const m2LineMissing = m2Window && !markets.some(m => m.market_key === 'HT_UNDER_0_5');
+    const m2Diagnostic = m2LineMissing ? {
+        match_id: matchRow.match_id,
+        league_id: matchRow.league_id,
+        league_name: matchRow.league_name,
+        home_team: matchRow.home_team,
+        away_team: matchRow.away_team,
+        minute: snapshot.minute,
+        period: snapshot.period,
+        data_quality: snapshot.data_quality,
+        delta_quality: snapshot.delta_quality,
+        ...fiveRaw.describeGoalLineHalf(oddsInfo.odds),
+        five_dollar: fiveRaw.describeFiveDollarMarkets(oddsInfo.rawOdds)
+    } : null;
     let evaluations = [];
     let evaluationError = null;
     if (snapshot.delta_quality !== 'missing') {
@@ -620,7 +665,9 @@ async function processLiveMatch(dbConn, event, fixtures, opts) {
         prediction_errors: persisted.prediction_errors || [],
         evaluation_error: evaluationError,
         deliveries: delivery,
+        no_xgot: Boolean(event.no_xgot),
         m2_line_missing: m2LineMissing,
+        m2_diagnostic: m2Diagnostic,
         odds_error: oddsInfo.error,
         five_dollar_fixture_id: matchRow.source_fixture_id
     };
@@ -685,6 +732,7 @@ async function runCycle(dbConn, opts = {}) {
     let alertsEntrar = 0;
     let alertsNoEntrar = 0;
     let m2LineMissingCount = 0;
+    const m2Diagnostics = [];
     let activeMatches = 0;
     let mode = 'cold';
     let live = [];
@@ -724,12 +772,12 @@ async function runCycle(dbConn, opts = {}) {
         live = [];
     }
 
-    let eligible = selectEligible(live);
+    let eligible = selectEligible(live, dbConn);
     if (!eligible.length) {
         // El scoreboard global puede traer solo ligas fuera del universo P1/P2.
         try {
             live = await getLiveCandidates({ forceLeagues: true });
-            eligible = selectEligible(live);
+            eligible = selectEligible(live, dbConn);
         } catch (err) {
             errors.push(`espn_leagues: ${err.message}`);
         }
@@ -765,7 +813,10 @@ async function runCycle(dbConn, opts = {}) {
                 predictionsWritten += res.predictions || 0;
                 alertsEntrar += res.alerts_entrar || 0;
                 alertsNoEntrar += res.alerts_no_entrar || 0;
-                if (res.m2_line_missing) m2LineMissingCount++;
+                if (res.m2_line_missing) {
+                    m2LineMissingCount++;
+                    if (res.m2_diagnostic) m2Diagnostics.push(res.m2_diagnostic);
+                }
                 notes[`match_${res.match_id}`] = {
                     period: res.period,
                     quality: res.quality,
@@ -777,7 +828,9 @@ async function runCycle(dbConn, opts = {}) {
                     alerts_no_entrar: res.alerts_no_entrar || 0,
                     prediction_errors: res.prediction_errors || [],
                     evaluation_error: res.evaluation_error || null,
+                    no_xgot: Boolean(res.no_xgot),
                     m2_line_missing: Boolean(res.m2_line_missing),
+                    m2_diagnostic: res.m2_diagnostic || null,
                     odds_error: res.odds_error || null
                 };
             } catch (err) {
@@ -820,6 +873,7 @@ async function runCycle(dbConn, opts = {}) {
         ? 'sonda positiva; parser M3 pendiente de validación, no se alerta'
         : 'sonda negativa; MVP F1 sale con M1 + M2 y M3 solo en model_predictions';
     notes.m2_line_missing = m2LineMissingCount;
+    notes.m2_diagnostics = m2Diagnostics;
     notes.m2_note = 'M2 solo alerta con goal_line_half.inplay.line === 0.5';
     if (errors.length) notes.errors_detail = errors.slice(0, 10);
 
@@ -923,6 +977,9 @@ module.exports = {
     getLiveCandidates,
     eventFromEspnScoreboard,
     persist,
+    selectEligible,
+    isNoXgot,
+    isExcluded,
     matchRowFromInfo,
     snapshotRowFromInfo,
     marketsForSnapshot,

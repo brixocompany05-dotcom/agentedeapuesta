@@ -27,6 +27,45 @@ test('M1 no inventa línea si no existe exactamente', () => {
     assert.equal(raw.extractM1(bet365Odds(), 3), null);
 });
 
+test('diagnóstico M2 distingue sin odds, sin key, vacío y otra línea', () => {
+    assert.equal(raw.describeGoalLineHalf(null).status, 'no_bet365_odds');
+    assert.equal(raw.describeGoalLineHalf({ goal_line: {} }).status, 'goal_line_half_missing');
+    assert.equal(raw.describeGoalLineHalf({ goal_line_half: {} }).status, 'goal_line_half_empty');
+    assert.equal(raw.describeGoalLineHalf({ goal_line_half: { inplay: null } }).status, 'inplay_missing');
+    assert.equal(raw.describeGoalLineHalf({ goal_line_half: { inplay: {} } }).status, 'line_missing');
+
+    const other = raw.describeGoalLineHalf({
+        goal_line_half: { inplay: { line: 1.5, over: 2.1, under: 1.7 } }
+    });
+    assert.equal(other.status, 'other_line');
+    assert.equal(other.line, 1.5);
+    assert.equal(other.inplay_under, 1.7);
+    assert.ok(other.market_keys.includes('goal_line_half'));
+
+    const exact = raw.describeGoalLineHalf({
+        goal_line_half: { inplay: { line: 0.5, over: 4.6, under: 1.18 } }
+    });
+    assert.equal(exact.status, 'line_0.5');
+    assert.equal(exact.line, 0.5);
+});
+
+test('describeFiveDollarMarkets resume bookmakers y goal_line_half', () => {
+    const none = raw.describeFiveDollarMarkets(null);
+    assert.equal(none.five_dollar_present, false);
+    assert.equal(none.bookmaker_count, 0);
+
+    const summary = raw.describeFiveDollarMarkets({
+        bookmakers: [
+            { slug: 'bet365', odds: { goal_line_half: { inplay: { line: 1.5, under: 1.2 } }, goal_line_fixed: [] } },
+            { slug: 'pinnacle', odds: { goal_line_half: null } }
+        ]
+    });
+    assert.equal(summary.bookmaker_count, 2);
+    assert.equal(summary.bookmakers[0].slug, 'bet365');
+    assert.ok(summary.bookmakers[0].keys.includes('goal_line_half'));
+    assert.equal(summary.bookmakers[0].goal_line_half.inplay.line, 1.5);
+});
+
 test('M2 solo existe si goal_line_half es exactamente 0.5', () => {
     assert.equal(raw.extractM2(bet365Odds()), null);
     const m2 = raw.extractM2({ goal_line_half: { inplay: { line: 0.5, over: 2.4, under: 1.8 } } });
