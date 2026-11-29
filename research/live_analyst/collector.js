@@ -384,6 +384,16 @@ function qualityFor(snapshot, markets) {
     return 'missing';
 }
 
+function validEvaluation(evaluation) {
+    if (!evaluation) return false;
+    const p = Number(evaluation.p_model);
+    const fair = Number(evaluation.fair_odds);
+    const min = Number(evaluation.min_odds);
+    return Number.isFinite(p) && p > 0
+        && Number.isFinite(fair) && fair > 1
+        && Number.isFinite(min) && min > 1;
+}
+
 function persist(dbConn, matchRow, snapshot, markets, {
     settleHT = null,
     settleFT = null,
@@ -407,57 +417,74 @@ function persist(dbConn, matchRow, snapshot, markets, {
 
         const createdAlerts = [];
         let predictionsWritten = 0;
-        for (const evaluation of evaluations) {
+        const predictionErrors = [];
+        const evalList = Array.isArray(evaluations) ? evaluations : [];
+        for (let i = 0; i < evalList.length; i++) {
+            const evaluation = evalList[i];
+            if (!validEvaluation(evaluation)) {
+                predictionErrors.push(`invalid_prediction_${evaluation?.market_key || i}`);
+                continue;
+            }
             const createdAt = nowIso();
             const predictionId = db.alertId(['pred', snapshot.snapshot_id, evaluation.market_key, evaluation.selection]);
-            const predictionContext = {
-                ...(evaluation.context || {}),
-                league_name: matchRow.league_name,
-                home_team: matchRow.home_team,
-                away_team: matchRow.away_team
-            };
-            const predictionRow = {
-                prediction_id: predictionId,
-                snapshot_id: snapshot.snapshot_id,
-                match_id: snapshot.match_id,
-                market_key: evaluation.market_key,
-                selection: evaluation.selection,
-                line: evaluation.line,
-                minute: snapshot.minute,
-                score_home: snapshot.score_home,
-                score_away: snapshot.score_away,
-                p_model: evaluation.p_model,
-                fair_odds: evaluation.fair_odds,
-                min_odds: evaluation.min_odds,
-                market_odds: evaluation.market_odds,
-                edge_pct: evaluation.edge_pct,
-                passes_context: evaluation.passes_context ? 1 : 0,
-                passes_price: evaluation.passes_price ? 1 : 0,
-                verdict: evaluation.verdict,
-                model_version: evaluation.model_version,
-                context_json: JSON.stringify(predictionContext),
-                created_at: createdAt
-            };
-            db.upsertPrediction(dbConn, predictionRow);
-            predictionsWritten++;
+            try {
+                const saved = db.withSavepoint(dbConn, `prediction_${i}`, () => {
+                    const predictionContext = {
+                        ...(evaluation.context || {}),
+                        league_name: matchRow.league_name,
+                        home_team: matchRow.home_team,
+                        away_team: matchRow.away_team
+                    };
+                    const predictionRow = {
+                        prediction_id: predictionId,
+                        snapshot_id: snapshot.snapshot_id,
+                        match_id: snapshot.match_id,
+                        market_key: evaluation.market_key,
+                        selection: evaluation.selection,
+                        line: evaluation.line,
+                        minute: snapshot.minute,
+                        score_home: snapshot.score_home,
+                        score_away: snapshot.score_away,
+                        p_model: evaluation.p_model,
+                        fair_odds: evaluation.fair_odds,
+                        min_odds: evaluation.min_odds,
+                        market_odds: evaluation.market_odds,
+                        edge_pct: evaluation.edge_pct,
+                        passes_context: evaluation.passes_context ? 1 : 0,
+                        passes_price: evaluation.passes_price ? 1 : 0,
+                        verdict: evaluation.verdict,
+                        model_version: evaluation.model_version,
+                        context_json: JSON.stringify(predictionContext),
+                        created_at: createdAt
+                    };
+                    db.upsertPrediction(dbConn, predictionRow);
 
-            if (evaluation.passes_context
-                && ['ENTRAR', 'NO ENTRAR - mal precio'].includes(evaluation.verdict)) {
-                const limit = alerts.checkRateLimit(dbConn, {
-                    matchId: snapshot.match_id,
-                    marketKey: evaluation.market_key,
-                    now: Date.parse(createdAt)
+                    let alertRow = null;
+                    if (evaluation.passes_context
+                        && ['ENTRAR', 'NO ENTRAR - mal precio'].includes(evaluation.verdict)) {
+                        const limit = alerts.checkRateLimit(dbConn, {
+                            matchId: snapshot.match_id,
+                            marketKey: evaluation.market_key,
+                            now: Date.parse(createdAt)
+                        });
+                        if (limit.allowed) {
+                            alertRow = alerts.buildAlertRow({
+                                snapshot,
+                                match: matchRow,
+                                evaluation,
+                                predictionId,
+                                createdAt
+                            });
+                            const inserted = db.insertAlertIfAbsent(dbConn, alertRow);
+                            if (!inserted.changes) alertRow = null;
+                        }
+                    }
+                    return { alertRow };
                 });
-                if (!limit.allowed) continue;
-                const alertRow = alerts.buildAlertRow({
-                    snapshot,
-                    match: matchRow,
-                    evaluation,
-                    predictionId,
-                    createdAt
-                });
-                const inserted = db.insertAlertIfAbsent(dbConn, alertRow);
-                if (inserted.changes) createdAlerts.push(alertRow);
+                predictionsWritten++;
+                if (saved.alertRow) createdAlerts.push(saved.alertRow);
+            } catch (err) {
+                predictionErrors.push(`${evaluation.market_key}_${i}: ${err.message}`);
             }
         }
 
@@ -478,7 +505,7 @@ function persist(dbConn, matchRow, snapshot, markets, {
             });
             db.settleFTAlerts(dbConn, matchRow.match_id, settleFT.ft90Home, settleFT.ft90Away);
         }
-        return { alerts: createdAlerts, predictions: predictionsWritten };
+        return { alerts: createdAlerts, predictions: predictionsWritten, prediction_errors: predictionErrors };
     });
 }
 
@@ -521,12 +548,19 @@ async function processLiveMatch(dbConn, event, fixtures, opts) {
         && snapshot.score_home === 0 && snapshot.score_away === 0
         && snapshot.minute >= 20 && snapshot.minute <= 32;
     const m2LineMissing = m2Window && !markets.some(m => m.market_key === 'HT_UNDER_0_5');
-    const evaluations = snapshot.delta_quality !== 'missing'
-        ? modelBaseline.evaluateSnapshot(snapshot, markets, {
-            recentGoalOrRed: recent,
-            m2LineMissing
-        })
-        : [];
+    let evaluations = [];
+    let evaluationError = null;
+    if (snapshot.delta_quality !== 'missing') {
+        try {
+            evaluations = modelBaseline.evaluateSnapshot(snapshot, markets, {
+                recentGoalOrRed: recent,
+                m2LineMissing
+            });
+        } catch (err) {
+            evaluationError = err.message;
+            evaluations = [];
+        }
+    }
     matchRow.coverage_json = JSON.stringify({
         source_fixture_id: matchRow.source_fixture_id,
         has_bet365_odds: Boolean(oddsInfo.odds),
@@ -572,6 +606,8 @@ async function processLiveMatch(dbConn, event, fixtures, opts) {
         predictions: persisted.predictions || 0,
         alerts_entrar: (persisted.alerts || []).filter(a => a.verdict === 'ENTRAR').length,
         alerts_no_entrar: (persisted.alerts || []).filter(a => a.verdict === 'NO ENTRAR - mal precio').length,
+        prediction_errors: persisted.prediction_errors || [],
+        evaluation_error: evaluationError,
         deliveries: delivery,
         m2_line_missing: m2LineMissing,
         odds_error: oddsInfo.error,
@@ -728,6 +764,8 @@ async function runCycle(dbConn, opts = {}) {
                     predictions: res.predictions || 0,
                     alerts_entrar: res.alerts_entrar || 0,
                     alerts_no_entrar: res.alerts_no_entrar || 0,
+                    prediction_errors: res.prediction_errors || [],
+                    evaluation_error: res.evaluation_error || null,
                     m2_line_missing: Boolean(res.m2_line_missing),
                     odds_error: res.odds_error || null
                 };

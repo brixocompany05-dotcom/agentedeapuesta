@@ -205,7 +205,8 @@ function evaluateSnapshot(snapshot, markets, opts = {}) {
     const pressureHome = num(snapshot.pressure_home);
     const pressureAway = num(snapshot.pressure_away);
 
-    // M1
+    // M1: fuera de la ventana 15–85 no se emite predicción (evita p=0/Infinity
+    // en tiempo de descuento, p.ej. minuto 92).
     {
         const recent = opts.recentGoalOrRed !== undefined
             ? Boolean(opts.recentGoalOrRed)
@@ -219,43 +220,55 @@ function evaluateSnapshot(snapshot, markets, opts = {}) {
         }
         const line = scoreHome + scoreAway + 0.5;
         const market = _marketFor(markets, 'OVER_CURRENT_PLUS_0_5', 'over', line);
-        const price = _priceResult(market, p || 0.000001, params);
-        const contextOk = p !== null
-            && p >= params.m1_threshold
-            && Object.values(ctx.checks).every(Boolean);
-        const verdict = !contextOk
-            ? 'NO_ALERTA'
-            : (price.market_odds === null ? 'NO_ALERTA' : (price.passes_price ? 'ENTRAR' : 'NO ENTRAR - mal precio'));
-        const reasons = [];
-        if (!contextOk) reasons.push('context');
-        if (price.market_odds === null) reasons.push('no_price');
-        else if (!price.price_in_range) reasons.push('price_out_of_range');
-        else if (!price.passes_price) reasons.push('price_below_min');
-        out.push({
-            market_key: 'OVER_CURRENT_PLUS_0_5',
-            selection: 'over',
-            line,
-            minute,
-            p_model: p,
-            fair_odds: p ? 1 / p : null,
-            min_odds: p ? (1 / p) * params.price_buffer : null,
-            market_odds: price.market_odds,
-            edge_pct: price.edge_pct,
-            passes_context: contextOk,
-            passes_price: price.passes_price,
-            verdict,
-            confidence: p ? _confidence(p, snapshot.delta_quality, params.m1_threshold) : 'BAJA',
-            reason_codes: reasons,
-            context: _contextJson(snapshot, {
-                pressure_total: ctx.pressureTotal,
-                dominance: (pressureHome !== null && pressureAway !== null) ? pressureHome - pressureAway : null,
-                xgot_total_10: ctx.xgotTotal,
-                shots_in_box_total_10: ctx.shotsBoxTotal,
-                recent_goal_or_red: ctx.recent,
-                line
-            }),
-            model_version: MODEL_VERSION
-        });
+        const fairOdds = (p !== null && Number.isFinite(p) && p > 0) ? 1 / p : null;
+        const minOdds = fairOdds !== null ? fairOdds * params.price_buffer : null;
+        const canPersist = minute >= params.m1_min_minute
+            && minute <= params.m1_max_minute
+            && p !== null
+            && Number.isFinite(p)
+            && p > 0
+            && Number.isFinite(fairOdds)
+            && Number.isFinite(minOdds);
+        if (!canPersist) {
+            // No se inserta model_predictions fuera de ventana o con p inválida.
+        } else {
+            const price = _priceResult(market, p, params);
+            const contextOk = p >= params.m1_threshold
+                && Object.values(ctx.checks).every(Boolean);
+            const verdict = !contextOk
+                ? 'NO_ALERTA'
+                : (price.market_odds === null ? 'NO_ALERTA' : (price.passes_price ? 'ENTRAR' : 'NO ENTRAR - mal precio'));
+            const reasons = [];
+            if (!contextOk) reasons.push('context');
+            if (price.market_odds === null) reasons.push('no_price');
+            else if (!price.price_in_range) reasons.push('price_out_of_range');
+            else if (!price.passes_price) reasons.push('price_below_min');
+            out.push({
+                market_key: 'OVER_CURRENT_PLUS_0_5',
+                selection: 'over',
+                line,
+                minute,
+                p_model: p,
+                fair_odds: fairOdds,
+                min_odds: minOdds,
+                market_odds: price.market_odds,
+                edge_pct: price.edge_pct,
+                passes_context: contextOk,
+                passes_price: price.passes_price,
+                verdict,
+                confidence: _confidence(p, snapshot.delta_quality, params.m1_threshold),
+                reason_codes: reasons,
+                context: _contextJson(snapshot, {
+                    pressure_total: ctx.pressureTotal,
+                    dominance: (pressureHome !== null && pressureAway !== null) ? pressureHome - pressureAway : null,
+                    xgot_total_10: ctx.xgotTotal,
+                    shots_in_box_total_10: ctx.shotsBoxTotal,
+                    recent_goal_or_red: ctx.recent,
+                    line
+                }),
+                model_version: MODEL_VERSION
+            });
+        }
     }
 
     // M2: solo en la ventana 0-0 / 20-32 / 1H.
@@ -270,9 +283,14 @@ function evaluateSnapshot(snapshot, markets, opts = {}) {
             p = Math.exp(-lambdaHt);
         }
         const market = _marketFor(markets, 'HT_UNDER_0_5', 'under', 0.5);
-        const price = _priceResult(market, p || 0.000001, params);
-        const contextOk = p !== null
-            && p >= params.m2_threshold
+        const fairOdds = (p !== null && Number.isFinite(p) && p > 0) ? 1 / p : null;
+        const minOdds = fairOdds !== null ? fairOdds * params.price_buffer : null;
+        if (p === null || !Number.isFinite(p) || p <= 0
+            || !Number.isFinite(fairOdds) || !Number.isFinite(minOdds)) {
+            return out;
+        }
+        const price = _priceResult(market, p, params);
+        const contextOk = p >= params.m2_threshold
             && Object.values(ctx.checks).every(Boolean);
         const m2LineMissing = Boolean(opts.m2LineMissing);
         const verdict = !contextOk
@@ -290,14 +308,14 @@ function evaluateSnapshot(snapshot, markets, opts = {}) {
             line: 0.5,
             minute,
             p_model: p,
-            fair_odds: p ? 1 / p : null,
-            min_odds: p ? (1 / p) * params.price_buffer : null,
+            fair_odds: fairOdds,
+            min_odds: minOdds,
             market_odds: price.market_odds,
             edge_pct: price.edge_pct,
             passes_context: contextOk,
             passes_price: price.passes_price,
             verdict,
-            confidence: p ? _confidence(p, snapshot.delta_quality, params.m2_threshold) : 'BAJA',
+            confidence: _confidence(p, snapshot.delta_quality, params.m2_threshold),
             reason_codes: reasons,
             context: _contextJson(snapshot, {
                 pressure_total: ctx.pressureTotal,

@@ -119,3 +119,139 @@ test('persist guarda prediction + alert en la misma transacción', () => {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('minuto 92 con evaluación inválida persiste snapshot y cierre FT90', () => {
+    const { dir, file } = tempDb();
+    const conn = db.openDb(file);
+    try {
+        const match = {
+            match_id: 'm-stoppage',
+            league_id: 'bra.1',
+            league_name: 'Brasileirao',
+            kickoff_utc: '2026-01-01T00:00:00.000Z',
+            home_team: 'Coritiba',
+            away_team: 'Flamengo',
+            status: 'live',
+            created_at: '2026-01-01T00:00:00.000Z'
+        };
+        const snapshot = {
+            snapshot_id: 'snap-stoppage',
+            match_id: 'm-stoppage',
+            league_id: 'bra.1',
+            league_name: 'Brasileirao',
+            kickoff_utc: '2026-01-01T00:00:00.000Z',
+            captured_at_utc: '2026-01-01T00:92:00.000Z',
+            source_ts_utc: '2026-01-01T00:92:00.000Z',
+            period: '2H',
+            minute: 92,
+            status: 'live',
+            score_home: 2,
+            score_away: 2,
+            red_home: 0,
+            red_away: 0,
+            data_quality: 'complete',
+            created_at: '2026-01-01T00:92:00.000Z'
+        };
+        // Simula exactamente el valor que SQLite rechazaba antes.
+        const badEvaluation = {
+            market_key: 'OVER_CURRENT_PLUS_0_5',
+            selection: 'over',
+            line: 4.5,
+            p_model: 0,
+            fair_odds: null,
+            min_odds: null,
+            market_odds: 1.5,
+            passes_context: false,
+            passes_price: false,
+            verdict: 'NO_ALERTA',
+            confidence: 'BAJA',
+            reason_codes: [],
+            model_version: 'baseline-v0',
+            context: {}
+        };
+        const res = collector.persist(conn, match, snapshot, [], {
+            evaluations: [badEvaluation],
+            settleFT: { ftHome: 2, ftAway: 2, ft90Home: 2, ft90Away: 2 }
+        });
+        assert.equal(res.predictions, 0);
+        assert.equal(res.prediction_errors.length, 1);
+        const counts = db.summary(conn);
+        assert.equal(counts.snapshots, 1);
+        assert.equal(counts.predictions, 0);
+        const closed = db.getMatch(conn, 'm-stoppage');
+        assert.equal(closed.status, 'ft');
+        assert.equal(closed.ft90_home, 2);
+        assert.equal(closed.ft90_away, 2);
+    } finally {
+        conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('un error de serialización de predicción no revierte snapshot ni cierre', () => {
+    const { dir, file } = tempDb();
+    const conn = db.openDb(file);
+    try {
+        const match = {
+            match_id: 'm-serialize',
+            league_id: 'bra.1',
+            league_name: 'Brasileirao',
+            kickoff_utc: '2026-01-01T00:00:00.000Z',
+            home_team: 'Coritiba',
+            away_team: 'Flamengo',
+            status: 'live',
+            created_at: '2026-01-01T00:00:00.000Z'
+        };
+        const snapshot = {
+            snapshot_id: 'snap-serialize',
+            match_id: 'm-serialize',
+            league_id: 'bra.1',
+            league_name: 'Brasileirao',
+            kickoff_utc: '2026-01-01T00:00:00.000Z',
+            captured_at_utc: '2026-01-01T00:95:00.000Z',
+            source_ts_utc: '2026-01-01T00:95:00.000Z',
+            period: '2H',
+            minute: 95,
+            status: 'live',
+            score_home: 2,
+            score_away: 2,
+            red_home: 0,
+            red_away: 0,
+            data_quality: 'complete',
+            created_at: '2026-01-01T00:95:00.000Z'
+        };
+        const circular = {};
+        circular.self = circular;
+        const validButUnserializable = {
+            market_key: 'OVER_CURRENT_PLUS_0_5',
+            selection: 'over',
+            line: 4.5,
+            p_model: 0.5,
+            fair_odds: 2.0,
+            min_odds: 2.1,
+            market_odds: 1.5,
+            passes_context: false,
+            passes_price: false,
+            verdict: 'NO_ALERTA',
+            confidence: 'BAJA',
+            reason_codes: [],
+            model_version: 'baseline-v0',
+            context: circular
+        };
+        const res = collector.persist(conn, match, snapshot, [], {
+            evaluations: [validButUnserializable],
+            settleFT: { ftHome: 2, ftAway: 2, ft90Home: 2, ft90Away: 2 }
+        });
+        assert.equal(res.predictions, 0);
+        assert.equal(res.prediction_errors.length, 1);
+        assert.equal(db.summary(conn).snapshots, 1);
+        assert.equal(db.summary(conn).predictions, 0);
+        const closed = db.getMatch(conn, 'm-serialize');
+        assert.equal(closed.status, 'ft');
+        assert.equal(closed.ft90_home, 2);
+        assert.equal(closed.ft90_away, 2);
+    } finally {
+        conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

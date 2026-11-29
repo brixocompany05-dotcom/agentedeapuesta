@@ -54,6 +54,24 @@ function withTransaction(db, fn) {
     }
 }
 
+/**
+ * Ejecuta fn dentro de un SAVEPOINT. Si fn falla, revierte solo ese savepoint
+ * y deja intacta la transacción externa (snapshot/cierre).
+ */
+function withSavepoint(db, name, fn) {
+    const safe = String(name || 'sp').replace(/[^a-zA-Z0-9_]/g, '_');
+    db.exec(`SAVEPOINT ${safe};`);
+    try {
+        const result = fn();
+        db.exec(`RELEASE ${safe};`);
+        return result;
+    } catch (err) {
+        try { db.exec(`ROLLBACK TO ${safe};`); } catch (_) {}
+        try { db.exec(`RELEASE ${safe};`); } catch (_) {}
+        throw err;
+    }
+}
+
 function snapshotId(matchId, period, minute) {
     return crypto.createHash('sha1')
         .update(`${matchId}|${period}|${minute}`)
@@ -324,6 +342,7 @@ module.exports = {
     openDb,
     initSchema,
     withTransaction,
+    withSavepoint,
     snapshotId,
     alertId,
     upsertMatch,

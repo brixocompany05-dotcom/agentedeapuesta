@@ -77,10 +77,26 @@ test('M1 calcula probabilidad, cuota justa y cuota mínima', () => {
     assert.equal(m1.verdict, 'ENTRAR');
 });
 
-test('M1: contexto falla por minuto', () => {
-    const [m1] = model.evaluateSnapshot(snapshot({ minute: 10 }), m1Market(2.0));
-    assert.equal(m1.passes_context, false);
-    assert.equal(m1.verdict, 'NO_ALERTA');
+test('M1: fuera de la ventana 15-85 no genera predicción', () => {
+    const out = model.evaluateSnapshot(snapshot({ minute: 10 }), m1Market(2.0));
+    assert.equal(out.filter(x => x.market_key === 'OVER_CURRENT_PLUS_0_5').length, 0);
+});
+
+test('95/92 de descuento no generan p=0 ni fair_odds Infinity', () => {
+    for (const minute of [92, 95]) {
+        const out = model.evaluateSnapshot(snapshot({ minute }), m1Market(2.0));
+        assert.equal(out.length, 0);
+    }
+});
+
+test("45'+ no rompe M1 y no expone valores no finitos", () => {
+    const out = model.evaluateSnapshot(snapshot({ minute: 45 }), m1Market(2.0));
+    const m1 = out.find(x => x.market_key === 'OVER_CURRENT_PLUS_0_5');
+    assert.ok(m1);
+    assert.ok(Number.isFinite(m1.p_model));
+    assert.ok(m1.p_model > 0);
+    assert.ok(Number.isFinite(m1.fair_odds));
+    assert.ok(Number.isFinite(m1.min_odds));
 });
 
 test('M1: pico de presión insuficiente no genera alerta', () => {
