@@ -503,6 +503,14 @@ function persist(dbConn, matchRow, snapshot, markets, {
                 snapshotAt: snapshot.captured_at_utc,
                 closedAt: nowIso()
             });
+            if (merged.ht_home === null || merged.ht_home === undefined
+                || merged.ht_away === null || merged.ht_away === undefined) {
+                // El loop no capturó el HT: M2 no se puede liquidar y no debe
+                // quedar abierta para siempre.
+                db.voidOpenAlertsForMarket(dbConn, matchRow.match_id, 'HT_UNDER_0_5', 'ht_missing_at_ft90');
+            } else {
+                db.settleHTAlerts(dbConn, matchRow.match_id, merged.ht_home, merged.ht_away);
+            }
             db.settleFTAlerts(dbConn, matchRow.match_id, settleFT.ft90Home, settleFT.ft90Away);
         }
         return { alerts: createdAlerts, predictions: predictionsWritten, prediction_errors: predictionErrors };

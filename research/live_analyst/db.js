@@ -323,6 +323,18 @@ function voidOpenAlerts(db, matchId, reason) {
     `).run(nowIso(), String(reason || 'void'), String(matchId));
 }
 
+/** Voids only one open market, e.g. M2 if HT was never captured. */
+function voidOpenAlertsForMarket(db, matchId, marketKey, reason) {
+    return db.prepare(`
+        UPDATE alerts
+        SET status = 'void',
+            profit_1u = 0.0,
+            settled_at = ?,
+            settlement_basis = COALESCE(settlement_basis, ?)
+        WHERE match_id = ? AND market_key = ? AND status = 'open'
+    `).run(nowIso(), String(reason || 'void_market'), String(matchId), String(marketKey));
+}
+
 function summary(db) {
     const count = (table) => Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n);
     return {
@@ -368,6 +380,7 @@ module.exports = {
     settleHTAlerts,
     settleFTAlerts,
     voidOpenAlerts,
+    voidOpenAlertsForMarket,
     summary,
     nowIso
 };

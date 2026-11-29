@@ -188,6 +188,88 @@ test('minuto 92 con evaluación inválida persiste snapshot y cierre FT90', () =
     }
 });
 
+test('si el HT no se capturó, M2 abierta se anula al cerrar FT90', () => {
+    const { dir, file } = tempDb();
+    const conn = db.openDb(file);
+    try {
+        const match = {
+            match_id: 'm-ht-missing',
+            league_id: 'bra.1',
+            league_name: 'Brasileirao',
+            kickoff_utc: '2026-01-01T00:00:00.000Z',
+            home_team: 'Coritiba',
+            away_team: 'Flamengo',
+            status: 'live',
+            created_at: '2026-01-01T00:00:00.000Z'
+        };
+        const snapshot = {
+            snapshot_id: 'snap-ht-missing',
+            match_id: 'm-ht-missing',
+            league_id: 'bra.1',
+            league_name: 'Brasileirao',
+            kickoff_utc: '2026-01-01T00:00:00.000Z',
+            captured_at_utc: '2026-01-01T01:35:00.000Z',
+            source_ts_utc: '2026-01-01T01:35:00.000Z',
+            period: 'FT',
+            minute: 90,
+            status: 'ft',
+            score_home: 2,
+            score_away: 2,
+            red_home: 0,
+            red_away: 0,
+            data_quality: 'partial',
+            created_at: '2026-01-01T01:35:00.000Z'
+        };
+        const alert = {
+            alert_id: 'a-ht-missing',
+            prediction_id: 'p-ht-missing',
+            snapshot_id: 'snap-ht-missing',
+            match_id: 'm-ht-missing',
+            league_id: 'bra.1',
+            market_key: 'HT_UNDER_0_5',
+            selection: 'under',
+            line: 0.5,
+            minute: 27,
+            period: '1H',
+            score_home: 0,
+            score_away: 0,
+            p_model: 0.64,
+            fair_odds: 1.5625,
+            min_odds: 1.640625,
+            market_odds: 1.78,
+            bookmaker: 'Bet365',
+            edge_pct: 0.139,
+            verdict: 'ENTRAR',
+            confidence: 'MEDIA',
+            context_json: '{}',
+            reason_codes: '',
+            model_version: 'baseline-v0',
+            data_quality: 'complete',
+            created_at: '2026-01-01T00:27:00.000Z',
+            valid_until: '2026-01-01T00:29:00.000Z',
+            status: 'open',
+            settled_at: null,
+            settlement_basis: null,
+            profit_1u: null,
+            sent_at: null,
+            send_attempts: 0,
+            send_error: null
+        };
+        db.insertAlertIfAbsent(conn, alert);
+        collector.persist(conn, match, snapshot, [], {
+            settleFT: { ftHome: 2, ftAway: 2, ft90Home: 2, ft90Away: 2 }
+        });
+        const settled = db.getAlert(conn, 'a-ht-missing');
+        assert.equal(settled.status, 'void');
+        assert.equal(settled.profit_1u, 0);
+        assert.equal(settled.settlement_basis, 'ht_missing_at_ft90');
+        assert.equal(db.getMatch(conn, 'm-ht-missing').status, 'ft');
+    } finally {
+        conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('un error de serialización de predicción no revierte snapshot ni cierre', () => {
     const { dir, file } = tempDb();
     const conn = db.openDb(file);
