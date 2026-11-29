@@ -1,9 +1,9 @@
 name: Keep Render Alive
 
 on:
-  schedule:
-    # Ping cada 8 minutos para evitar que Render Free se duerma a los 15 min de inactividad
-    - cron: '*/8 * * * *'
+  # Schedule desactivado: ~5.400 min/mes en repo privado. El keep-alive de Render
+  # free queda a cargo de un ping externo gratuito a /status; este workflow
+  # queda solo para disparo manual.
   workflow_dispatch:
 
 jobs:

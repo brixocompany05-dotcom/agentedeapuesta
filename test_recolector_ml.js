@@ -75,3 +75,48 @@ test('no guarda observaciones fuera de la ventana o sin telemetría', () => {
     ), false);
     db.close();
 });
+
+test('la observación persiste fuente_cuota_live desde info.cuotas.fuenteLive', () => {
+    const db = new DatabaseSync(':memory:');
+    const mkInfo = (fuente) => ({
+        partidoId: 'p3',
+        ligaId: 'eng.1',
+        ligaNombre: 'Premier',
+        esEnVivo: true,
+        telemetriaDisponible: true,
+        minuto: 60,
+        local: { nombre: 'Local FC', goles: 0, rojas: 0 },
+        visitante: { nombre: 'Visita FC', goles: 0, rojas: 0 },
+        statsL: {},
+        statsV: {},
+        cuotas: {
+            H: 2.0, D: 3.4, A: 3.3,
+            fuenteLive: fuente,
+            live: { H: 1.9, D: 3.5, A: 4.0, fuenteLive: fuente }
+        }
+    });
+    const estado = { minuto: 60, probs: { L: 0.5, E: 0.3, V: 0.2 } };
+
+    assert.equal(R.guardarObservacionTelemetria(mkInfo('espn'), estado, null, null, db), true);
+    let row = db.prepare('SELECT fuente_cuota_live, live_h FROM observaciones_vivo WHERE partido_id = ?').get('p3');
+    assert.equal(row.fuente_cuota_live, 'espn');
+    assert.equal(row.live_h, 1.9);
+
+    assert.equal(R.guardarObservacionTelemetria(
+        { ...mkInfo('5dollar'), partidoId: 'p4', minuto: 61 },
+        { minuto: 61, probs: { L: 0.5, E: 0.3, V: 0.2 } },
+        null, null, db
+    ), true);
+    row = db.prepare('SELECT fuente_cuota_live FROM observaciones_vivo WHERE partido_id = ?').get('p4');
+    assert.equal(row.fuente_cuota_live, '5dollar');
+
+    // Sin fuente etiquetada (bug previo) queda NULL: el test documenta el contrato
+    assert.equal(R.guardarObservacionTelemetria(
+        { ...mkInfo(null), partidoId: 'p5', minuto: 62, cuotas: { H: 2, D: 3, A: 3, live: { H: 1.9, D: 3.5, A: 4 } } },
+        { minuto: 62, probs: { L: 0.5, E: 0.3, V: 0.2 } },
+        null, null, db
+    ), true);
+    row = db.prepare('SELECT fuente_cuota_live FROM observaciones_vivo WHERE partido_id = ?').get('p5');
+    assert.equal(row.fuente_cuota_live, null);
+    db.close();
+});

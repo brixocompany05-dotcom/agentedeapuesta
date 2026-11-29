@@ -4209,6 +4209,17 @@ test('combinarCuotas: prioriza 5Dollar cuando tiene 1X2 live y cae a ESPN si fal
     assert.equal(m2.fuenteLive, 'espn');
 });
 
+test('combinarCuotas: 5Dollar null (rate limit/sin cobertura) igual etiqueta fuente ESPN', () => {
+    const espnLive = { H: 2.10, D: 3.40, A: 3.20, Over: 1.90, Under: 1.90, lineaTotales: 2.5, completo1X2: true, completosTotales: true, proveedor: 'DraftKings - Live Odds' };
+    const base = { H: 2.20, D: 3.30, A: 3.10, live: espnLive, esPrecioEnVivoVerificado: true };
+    const m = VIVO.combinarCuotasConFiveDollar(base, null);
+    assert.equal(m.fuenteLive, 'espn', 'Sin 5Dollar las cuotas live son ESPN y deben etiquetarse');
+    assert.equal(m.live.fuenteLive, 'espn');
+    assert.equal(m.live.H, 2.10);
+    const sinLive = VIVO.combinarCuotasConFiveDollar({ H: 1.5, D: 3.8, A: 6.5 }, null);
+    assert.equal(sinLive.fuenteLive, null, 'Sin live no hay fuente live');
+});
+
 test('68. Motor de combos acertables: prioriza patas prob>=0.56 en Ticket 1 (3-4.5), rechaza <0.48 y usa dangerousAttacks', () => {
     const mkC = (id, liga, clave, prob, cuota, ev) => ({
         info: { partidoId: id, ligaId: liga, ligaNombre: liga, local: { nombre: `L_${id}` }, visitante: { nombre: `V_${id}` } },

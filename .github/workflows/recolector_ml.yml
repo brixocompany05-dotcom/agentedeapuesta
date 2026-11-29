@@ -2,8 +2,10 @@ name: Recolector ML y Cierre Automático ($0 IA)
 
 on:
   schedule:
-    # Cada 20 minutos recoge telemetría real en vivo (ESPN + FotMob xG) y cierra partidos en Turso ($0 IA)
-    - cron: '*/20 * * * *'
+    # Cada ~30 min (7 y 37) recoge telemetría real en vivo (ESPN + FotMob xG) y cierra
+    # partidos en Turso ($0 IA). Offset respecto a paper_motor3 (10,40) para no
+    # solapar la cuota de 5DollarFootballAPI entre ambos procesos.
+    - cron: '7,37 * * * *'
   workflow_dispatch:
 
 jobs:

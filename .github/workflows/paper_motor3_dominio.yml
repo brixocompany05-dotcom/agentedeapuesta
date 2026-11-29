@@ -2,7 +2,9 @@ name: Paper Motor 3 · Dominio en vivo
 
 on:
   schedule:
-    - cron: '*/30 * * * *'
+    # Minutos 10 y 40: nunca coincide con recolector_ml (7,37) para no compartir
+    # la cuota de 9 req/min de 5DollarFootballAPI entre ambos procesos.
+    - cron: '10,40 * * * *'
   workflow_dispatch:
 
 permissions:

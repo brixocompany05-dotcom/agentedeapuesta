@@ -1399,6 +1399,10 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
             if (c5) cuotas = combinarCuotasConFiveDollar(cuotas, c5);
         } catch (_) {}
     }
+    // Si 5Dollar no participó (rate limit, sin cobertura o error), las cuotas live
+    // son 100% ESPN: etiquetar la fuente para que observaciones_vivo.fuente_cuota_live
+    // no quede NULL teniendo live_h/live_d/live_a poblados.
+    if (cuotas && !cuotas.fuenteLive) cuotas = combinarCuotasConFiveDollar(cuotas, null);
 
     // Alineaciones confirmadas y detección de rotación fuerte (>= 5 cambios vs último XI)
     let alineaciones = null;

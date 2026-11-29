@@ -45,3 +45,9 @@ ia/piloto_xi_datos.json
 ia/paper_radar_decisiones.json
 resultado_vivo.json
 eval_shocks_clv_resultado.json
+
+# Entorno Python y datasets de entrenamiento (pesados, no versionar)
+.venv/
+ml_entrenamiento/data/
+*.parquet
+*.csv
