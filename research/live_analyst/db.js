@@ -1,19 +1,20 @@
 'use strict';
 
 /**
- * db.js — capa única de acceso a SQLite para F0.
+ * db.js — capa única y asíncrona para live_analyst.
  *
- * Objetivo: que collector.js nunca escriba SQL suelto. Cuando se migre a Turso,
- * se reemplaza esta implementación por un adapter HTTP con las mismas funciones.
+ * Backends:
+ *  - Turso HTTP si existen LA_TURSO_URL y LA_TURSO_AUTH_TOKEN.
+ *  - SQLite local (node:sqlite) para desarrollo/tests si no existen.
  *
- * No importa ni escribe nada de producción. DB por defecto:
- *   research/live_analyst/data/live_analyst.sqlite  (gitignored)
+ * Nunca lee TURSO_DATABASE_URL/TURSO_AUTH_TOKEN (producción).
  */
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { TursoConnection } = require('./turso_backend');
 
 const ROOT = __dirname;
 const DEFAULT_DB_PATH = path.join(ROOT, 'data', 'live_analyst.sqlite');
@@ -24,50 +25,95 @@ function nowIso() {
 }
 
 function ensureDir(filePath) {
+    if (filePath === ':memory:') return;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
 }
 
-function initSchema(db, schemaPath = SCHEMA_PATH) {
-    db.exec('PRAGMA foreign_keys = ON;');
-    db.exec('PRAGMA journal_mode = WAL;');
-    db.exec('PRAGMA busy_timeout = 5000;');
-    db.exec(fs.readFileSync(schemaPath, 'utf8'));
-    return db;
+class SqliteConnection {
+    constructor(dbPath, { readOnly = false } = {}) {
+        this.kind = 'sqlite';
+        this.path = dbPath;
+        this.readOnly = readOnly;
+        this.raw = readOnly
+            ? new DatabaseSync(dbPath, { readOnly: true })
+            : new DatabaseSync(dbPath);
+    }
+
+    async query(sql, args = []) {
+        const stmt = this.raw.prepare(String(sql));
+        const isRead = /^\s*(select|pragma|with|explain)\b/i.test(String(sql));
+        if (isRead) {
+            return { rows: stmt.all(...(args || [])), changes: 0, lastInsertRowid: null };
+        }
+        const r = stmt.run(...(args || []));
+        return { rows: [], changes: Number(r.changes || 0), lastInsertRowid: r.lastInsertRowid ?? null };
+    }
+
+    async exec(sql) {
+        this.raw.exec(String(sql));
+        return { rows: [], changes: 0 };
+    }
+
+    async begin() { this.raw.exec('BEGIN IMMEDIATE;'); }
+    async commit() { this.raw.exec('COMMIT;'); }
+    async rollback() { this.raw.exec('ROLLBACK;'); }
+    async close() { this.raw.close(); }
 }
 
-function openDb(dbPath = process.env.LA_DB_PATH || DEFAULT_DB_PATH) {
+async function initSchema(conn) {
+    if (conn.kind === 'sqlite') {
+        if (!conn.readOnly) {
+            await conn.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+        }
+    }
+    await conn.exec(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+    return conn;
+}
+
+async function openDb(options = {}) {
+    const opts = typeof options === 'string' ? { dbPath: options } : (options || {});
+    const dbPath = opts.dbPath || process.env.LA_DB_PATH || DEFAULT_DB_PATH;
+    const readOnly = Boolean(opts.readOnly);
+    const url = String(process.env.LA_TURSO_URL || '').trim();
+    const token = String(process.env.LA_TURSO_AUTH_TOKEN || '').trim();
+
+    if (url || token) {
+        if (!url || !token) {
+            throw new Error('LA_TURSO_URL y LA_TURSO_AUTH_TOKEN deben estar ambos definidos');
+        }
+        const conn = new TursoConnection({ url, token, fetchImpl: opts.fetchImpl });
+        if (!readOnly) await initSchema(conn);
+        return conn;
+    }
+
     ensureDir(dbPath);
-    const db = new DatabaseSync(dbPath);
-    initSchema(db);
-    return db;
+    const conn = new SqliteConnection(dbPath, { readOnly });
+    if (!readOnly) await initSchema(conn);
+    return conn;
 }
 
-function withTransaction(db, fn) {
-    db.exec('BEGIN IMMEDIATE;');
+async function withTransaction(conn, fn) {
+    await conn.begin();
     try {
-        const result = fn();
-        db.exec('COMMIT;');
+        const result = await fn();
+        await conn.commit();
         return result;
     } catch (err) {
-        try { db.exec('ROLLBACK;'); } catch (_) {}
+        try { await conn.rollback(); } catch (_) {}
         throw err;
     }
 }
 
-/**
- * Ejecuta fn dentro de un SAVEPOINT. Si fn falla, revierte solo ese savepoint
- * y deja intacta la transacción externa (snapshot/cierre).
- */
-function withSavepoint(db, name, fn) {
+async function withSavepoint(conn, name, fn) {
     const safe = String(name || 'sp').replace(/[^a-zA-Z0-9_]/g, '_');
-    db.exec(`SAVEPOINT ${safe};`);
+    await conn.query(`SAVEPOINT ${safe};`);
     try {
-        const result = fn();
-        db.exec(`RELEASE ${safe};`);
+        const result = await fn();
+        await conn.query(`RELEASE ${safe};`);
         return result;
     } catch (err) {
-        try { db.exec(`ROLLBACK TO ${safe};`); } catch (_) {}
-        try { db.exec(`RELEASE ${safe};`); } catch (_) {}
+        try { await conn.query(`ROLLBACK TO ${safe};`); } catch (_) {}
+        try { await conn.query(`RELEASE ${safe};`); } catch (_) {}
         throw err;
     }
 }
@@ -88,8 +134,22 @@ function _clean(value) {
     return value === undefined ? null : value;
 }
 
+async function query(conn, sql, args = []) {
+    return conn.query(sql, args || []);
+}
+
+async function _rows(conn, sql, args = []) {
+    const r = await query(conn, sql, args);
+    return r.rows;
+}
+
+async function _get(conn, sql, args = []) {
+    const rows = await _rows(conn, sql, args);
+    return rows[0] || null;
+}
+
 /** UPSERT genérico para tablas internas (nombres controlados por el código). */
-function upsert(db, table, row, conflictCols) {
+async function upsert(conn, table, row, conflictCols) {
     const cols = Object.keys(row).filter(k => row[k] !== undefined);
     if (!cols.length) throw new Error(`upsert ${table}: fila vacía`);
     const placeholders = cols.map(() => '?').join(', ');
@@ -99,159 +159,155 @@ function upsert(db, table, row, conflictCols) {
         .join(', ');
     const sql = `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})
                  ON CONFLICT(${conflictCols.join(', ')}) DO UPDATE SET ${updates}`;
-    return db.prepare(sql).run(...cols.map(c => _clean(row[c])));
+    return query(conn, sql, cols.map(c => _clean(row[c])));
 }
 
-function upsertMatch(db, row) {
-    return upsert(db, 'matches', row, ['match_id']);
+async function upsertMatch(conn, row) {
+    return upsert(conn, 'matches', row, ['match_id']);
 }
 
-function upsertSnapshot(db, row) {
-    return upsert(db, 'snapshots', row, ['match_id', 'period', 'minute']);
+async function upsertSnapshot(conn, row) {
+    return upsert(conn, 'snapshots', row, ['match_id', 'period', 'minute']);
 }
 
-function upsertSnapshotMarket(db, row) {
-    return upsert(db, 'snapshot_markets', row, ['snapshot_id', 'market_key', 'selection', 'bookmaker']);
+async function upsertSnapshotMarket(conn, row) {
+    return upsert(conn, 'snapshot_markets', row, ['snapshot_id', 'market_key', 'selection', 'bookmaker']);
 }
 
-function deleteSnapshotMarkets(db, snapshotId) {
-    return db.prepare('DELETE FROM snapshot_markets WHERE snapshot_id = ?').run(String(snapshotId));
+async function deleteSnapshotMarkets(conn, snapshotIdValue) {
+    return query(conn, 'DELETE FROM snapshot_markets WHERE snapshot_id = ?', [String(snapshotIdValue)]);
 }
 
-function upsertPrediction(db, row) {
-    return upsert(db, 'model_predictions', row, ['prediction_id']);
+async function upsertPrediction(conn, row) {
+    return upsert(conn, 'model_predictions', row, ['prediction_id']);
 }
 
-function ensureModelRegistry(db, row) {
+async function ensureModelRegistry(conn, row) {
     const cols = Object.keys(row).filter(k => row[k] !== undefined);
     const sql = `INSERT INTO model_registry (${cols.join(', ')})
                  VALUES (${cols.map(() => '?').join(', ')})
                  ON CONFLICT(model_version) DO NOTHING`;
-    return db.prepare(sql).run(...cols.map(c => _clean(row[c])));
+    return query(conn, sql, cols.map(c => _clean(row[c])));
 }
 
-function getModelRegistry(db, version) {
-    return db.prepare('SELECT * FROM model_registry WHERE model_version = ?').get(String(version));
+async function getModelRegistry(conn, version) {
+    return _get(conn, 'SELECT * FROM model_registry WHERE model_version = ?', [String(version)]);
 }
 
 /** Inserta una alerta solo si su alert_id determinístico no existe. */
-function insertAlertIfAbsent(db, row) {
+async function insertAlertIfAbsent(conn, row) {
     const cols = Object.keys(row).filter(k => row[k] !== undefined);
     const sql = `INSERT INTO alerts (${cols.join(', ')})
                  VALUES (${cols.map(() => '?').join(', ')})
                  ON CONFLICT(alert_id) DO NOTHING`;
-    return db.prepare(sql).run(...cols.map(c => _clean(row[c])));
+    return query(conn, sql, cols.map(c => _clean(row[c])));
 }
 
-function getAlert(db, alertId) {
-    return db.prepare('SELECT * FROM alerts WHERE alert_id = ?').get(String(alertId));
+async function getAlert(conn, alertIdValue) {
+    return _get(conn, 'SELECT * FROM alerts WHERE alert_id = ?', [String(alertIdValue)]);
 }
 
-function getLastAlertAt(db, matchId, marketKey) {
-    const row = db.prepare(`
+async function getLastAlertAt(conn, matchId, marketKey) {
+    const row = await _get(conn, `
         SELECT created_at FROM alerts
         WHERE match_id = ? AND market_key = ?
         ORDER BY created_at DESC LIMIT 1
-    `).get(String(matchId), String(marketKey));
+    `, [String(matchId), String(marketKey)]);
     return row?.created_at || null;
 }
 
-function countAlertsForMatch(db, matchId) {
-    return Number(db.prepare('SELECT COUNT(*) AS n FROM alerts WHERE match_id = ?')
-        .get(String(matchId)).n);
+async function countAlertsForMatch(conn, matchId) {
+    const row = await _get(conn, 'SELECT COUNT(*) AS n FROM alerts WHERE match_id = ?', [String(matchId)]);
+    return Number(row?.n || 0);
 }
 
-function markAlertSent(db, alertId, attempts = 1) {
-    return db.prepare(`
+async function markAlertSent(conn, alertIdValue, attempts = 1) {
+    return query(conn, `
         UPDATE alerts
         SET sent_at = ?, send_error = NULL, send_attempts = ?
         WHERE alert_id = ?
-    `).run(nowIso(), Number(attempts), String(alertId));
+    `, [nowIso(), Number(attempts), String(alertIdValue)]);
 }
 
-function markAlertError(db, alertId, error, attempts = 0) {
-    return db.prepare(`
+async function markAlertError(conn, alertIdValue, error, attempts = 0) {
+    return query(conn, `
         UPDATE alerts
         SET send_error = ?, send_attempts = ?
         WHERE alert_id = ?
-    `).run(String(error || 'send_error'), Number(attempts), String(alertId));
+    `, [String(error || 'send_error'), Number(attempts), String(alertIdValue)]);
 }
 
-function recordRun(db, row) {
-    return upsert(db, 'collector_runs', row, ['run_id']);
+async function recordRun(conn, row) {
+    return upsert(conn, 'collector_runs', row, ['run_id']);
 }
 
-function getMatch(db, matchId) {
-    return db.prepare('SELECT * FROM matches WHERE match_id = ?').get(String(matchId));
+async function getMatch(conn, matchId) {
+    return _get(conn, 'SELECT * FROM matches WHERE match_id = ?', [String(matchId)]);
 }
 
-function getRecentSnapshots(db, matchId, period, fromIso, toIso, limit = 12) {
-    return db.prepare(`
+async function getRecentSnapshots(conn, matchId, period, fromIso, toIso, limit = 12) {
+    return _rows(conn, `
         SELECT * FROM snapshots
         WHERE match_id = ? AND period = ?
           AND captured_at_utc >= ? AND captured_at_utc <= ?
         ORDER BY captured_at_utc DESC
         LIMIT ?
-    `).all(String(matchId), String(period), String(fromIso), String(toIso), Number(limit));
+    `, [String(matchId), String(period), String(fromIso), String(toIso), Number(limit)]);
 }
 
-function getLastSnapshots(db, matchId, limit = 3) {
-    return db.prepare(`
+async function getLastSnapshots(conn, matchId, limit = 3) {
+    return _rows(conn, `
         SELECT * FROM snapshots
         WHERE match_id = ?
         ORDER BY captured_at_utc DESC
         LIMIT ?
-    `).all(String(matchId), Number(limit));
+    `, [String(matchId), Number(limit)]);
 }
 
-function getPendingMatches(db, sinceIso, limit = 12) {
-    return db.prepare(`
+async function getPendingMatches(conn, sinceIso, limit = 12) {
+    return _rows(conn, `
         SELECT * FROM matches
         WHERE status IN ('live', 'ht')
           AND kickoff_utc >= ?
         ORDER BY kickoff_utc ASC
         LIMIT ?
-    `).all(String(sinceIso), Number(limit));
+    `, [String(sinceIso), Number(limit)]);
 }
 
-function updateMatchHT(db, matchId, htHome, htAway, snapshotAt) {
-    db.prepare(`
+async function updateMatchHT(conn, matchId, htHome, htAway, snapshotAt) {
+    return query(conn, `
         UPDATE matches
         SET status = 'ht', ht_home = ?, ht_away = ?, last_snapshot_at = ?
         WHERE match_id = ?
-    `).run(htHome, htAway, snapshotAt, String(matchId));
+    `, [htHome, htAway, snapshotAt, String(matchId)]);
 }
 
-function updateMatchFT(db, matchId, {
+async function updateMatchFT(conn, matchId, {
     ftHome, ftAway, ft90Home, ft90Away, snapshotAt, closedAt
 }) {
-    db.prepare(`
+    return query(conn, `
         UPDATE matches
         SET status = 'ft',
             ft_home = ?, ft_away = ?,
             ft90_home = ?, ft90_away = ?,
             last_snapshot_at = ?, closed_at = ?
         WHERE match_id = ?
-    `).run(
+    `, [
         ftHome, ftAway, ft90Home, ft90Away,
         snapshotAt, closedAt || nowIso(), String(matchId)
-    );
+    ]);
 }
 
-function markAbandoned(db, matchId, snapshotAt) {
-    db.prepare(`
+async function markAbandoned(conn, matchId, snapshotAt) {
+    return query(conn, `
         UPDATE matches
         SET status = 'abandoned', last_snapshot_at = ?, closed_at = ?
         WHERE match_id = ?
-    `).run(snapshotAt, nowIso(), String(matchId));
+    `, [snapshotAt, nowIso(), String(matchId)]);
 }
 
-/**
- * Liquida M2 (Under 0.5 HT) al descanso.
- * Si el marcador HT es 0-0: won y profit = cuota-1; si no: lost y -1.
- */
-function settleHTAlerts(db, matchId, htHome, htAway) {
-    return db.prepare(`
+async function settleHTAlerts(conn, matchId, htHome, htAway) {
+    return query(conn, `
         UPDATE alerts
         SET status = CASE WHEN ? = 0 AND ? = 0 THEN 'won' ELSE 'lost' END,
             profit_1u = CASE
@@ -264,20 +320,16 @@ function settleHTAlerts(db, matchId, htHome, htAway) {
         WHERE match_id = ?
           AND market_key = 'HT_UNDER_0_5'
           AND status = 'open'
-    `).run(Number(htHome), Number(htAway), Number(htHome), Number(htAway), nowIso(), String(matchId));
+    `, [Number(htHome), Number(htAway), Number(htHome), Number(htAway), nowIso(), String(matchId)]);
 }
 
-/**
- * Liquida M1 (Over current+0.5) y M3 (Team Over current+0.5) a los 90'.
- * Si ft90 es null (no reconstruible), deja void.
- */
-function settleFTAlerts(db, matchId, ft90Home, ft90Away) {
+async function settleFTAlerts(conn, matchId, ft90Home, ft90Away) {
     if (ft90Home === null || ft90Away === null || ft90Home === undefined || ft90Away === undefined) {
-        return voidOpenAlerts(db, matchId, 'ft90_missing');
+        return voidOpenAlerts(conn, matchId, 'ft90_missing');
     }
     const h = Number(ft90Home);
     const a = Number(ft90Away);
-    return db.prepare(`
+    return query(conn, `
         UPDATE alerts
         SET status = CASE
                 WHEN market_key = 'OVER_CURRENT_PLUS_0_5'
@@ -315,45 +367,67 @@ function settleFTAlerts(db, matchId, ft90Home, ft90Away) {
         WHERE match_id = ?
           AND market_key IN ('OVER_CURRENT_PLUS_0_5','TEAM_OVER_CURRENT_PLUS_0_5')
           AND status = 'open'
-    `).run(
+    `, [
         h, a, h, a, h, a, h, a, h, a, h, a,
         nowIso(), String(matchId)
-    );
+    ]);
 }
 
-function voidOpenAlerts(db, matchId, reason) {
-    return db.prepare(`
+async function voidOpenAlerts(conn, matchId, reason) {
+    return query(conn, `
         UPDATE alerts
         SET status = 'void',
             profit_1u = 0.0,
             settled_at = ?,
             settlement_basis = COALESCE(settlement_basis, ?)
         WHERE match_id = ? AND status = 'open'
-    `).run(nowIso(), String(reason || 'void'), String(matchId));
+    `, [nowIso(), String(reason || 'void'), String(matchId)]);
 }
 
-/** Voids only one open market, e.g. M2 if HT was never captured. */
-function voidOpenAlertsForMarket(db, matchId, marketKey, reason) {
-    return db.prepare(`
+async function voidOpenAlertsForMarket(conn, matchId, marketKey, reason) {
+    return query(conn, `
         UPDATE alerts
         SET status = 'void',
             profit_1u = 0.0,
             settled_at = ?,
             settlement_basis = COALESCE(settlement_basis, ?)
         WHERE match_id = ? AND market_key = ? AND status = 'open'
-    `).run(nowIso(), String(reason || 'void_market'), String(matchId), String(marketKey));
+    `, [nowIso(), String(reason || 'void_market'), String(matchId), String(marketKey)]);
 }
 
-function summary(db) {
-    const count = (table) => Number(db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n);
-    return {
-        matches: count('matches'),
-        snapshots: count('snapshots'),
-        markets: count('snapshot_markets'),
-        predictions: count('model_predictions'),
-        alerts: count('alerts'),
-        runs: count('collector_runs')
+async function summary(conn) {
+    const count = async (table) => {
+        const row = await _get(conn, `SELECT COUNT(*) AS n FROM ${table}`);
+        return Number(row?.n || 0);
     };
+    return {
+        matches: await count('matches'),
+        snapshots: await count('snapshots'),
+        markets: await count('snapshot_markets'),
+        predictions: await count('model_predictions'),
+        alerts: await count('alerts'),
+        runs: await count('collector_runs')
+    };
+}
+
+async function acquireLock(conn, lockKey, ownerId, ttlMs = 5 * 60 * 1000) {
+    const now = nowIso();
+    const expires = new Date(Date.now() + Math.max(1000, Number(ttlMs) || 0)).toISOString();
+    return withTransaction(conn, async () => {
+        await query(conn, 'DELETE FROM la_locks WHERE lock_key = ? AND expires_at <= ?', [String(lockKey), now]);
+        const inserted = await query(conn, `
+            INSERT INTO la_locks (lock_key, owner_id, expires_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(lock_key) DO NOTHING
+        `, [String(lockKey), String(ownerId), expires]);
+        if (Number(inserted.changes || 0) > 0) return true;
+        const row = await _get(conn, 'SELECT owner_id FROM la_locks WHERE lock_key = ?', [String(lockKey)]);
+        return row?.owner_id === String(ownerId);
+    });
+}
+
+async function releaseLock(conn, lockKey, ownerId) {
+    return query(conn, 'DELETE FROM la_locks WHERE lock_key = ? AND owner_id = ?', [String(lockKey), String(ownerId)]);
 }
 
 module.exports = {
@@ -364,6 +438,7 @@ module.exports = {
     initSchema,
     withTransaction,
     withSavepoint,
+    query,
     snapshotId,
     alertId,
     upsertMatch,
@@ -392,5 +467,7 @@ module.exports = {
     voidOpenAlerts,
     voidOpenAlertsForMarket,
     summary,
+    acquireLock,
+    releaseLock,
     nowIso
 };

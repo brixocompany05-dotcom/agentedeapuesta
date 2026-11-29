@@ -125,9 +125,9 @@ function isExcluded(info) {
  * no_xgot: el partido ya pasó el minuto 15 y sus últimos 3 snapshots
  * tienen xgot_home y xgot_away nulos. Se usa solo para priorizar.
  */
-function isNoXgot(dbConn, matchId) {
+async function isNoXgot(dbConn, matchId) {
     try {
-        const rows = db.getLastSnapshots(dbConn, matchId, 3);
+        const rows = await db.getLastSnapshots(dbConn, matchId, 3);
         if (rows.length < 3) return false;
         const latestMinute = Number(rows[0]?.minute);
         if (!Number.isFinite(latestMinute) || latestMinute <= 15) return false;
@@ -157,15 +157,16 @@ function recentGoalOrRed(info, minute) {
     return false;
 }
 
-function selectEligible(list, dbConn) {
-    return (Array.isArray(list) ? list : [])
-        .map((ev, idx) => ({
+async function selectEligible(list, dbConn) {
+    const candidates = await Promise.all((Array.isArray(list) ? list : [])
+        .map(async (ev, idx) => ({
             ev,
             idx,
             prio: priorityOf(ev.ligaId),
-            no_xgot: isNoXgot(dbConn, ev.id),
+            no_xgot: await isNoXgot(dbConn, ev.id),
             infoLite: { ligaId: ev.ligaId, ligaNombre: ev.ligaNombre }
-        }))
+        })));
+    return candidates
         .filter(x => isEligible(x.infoLite))
         .sort((a, b) => (Number(a.no_xgot) - Number(b.no_xgot))
             || (a.prio - b.prio)
@@ -391,11 +392,11 @@ function pickBaseline(rows, capturedAt) {
         .sort((a, b) => Math.abs(Date.parse(a.captured_at_utc) - target) - Math.abs(Date.parse(b.captured_at_utc) - target))[0];
 }
 
-function enrichSnapshotWithDeltas(matchDb, snapshot) {
+async function enrichSnapshotWithDeltas(dbConn, snapshot) {
     const captured = Date.parse(snapshot.captured_at_utc);
     const from = new Date(captured - 12 * 60 * 1000).toISOString();
     const to = new Date(captured - 8 * 60 * 1000).toISOString();
-    const rows = matchDb.getRecentSnapshots(matchDb.db, snapshot.match_id, snapshot.period, from, to, 12);
+    const rows = await db.getRecentSnapshots(dbConn, snapshot.match_id, snapshot.period, from, to, 12);
     const baseline = pickBaseline(rows, snapshot.captured_at_utc);
     const delta = metrics.computeDeltas(snapshot, baseline);
     Object.assign(snapshot, delta);
@@ -427,15 +428,15 @@ function validEvaluation(evaluation) {
         && Number.isFinite(min) && min > 1;
 }
 
-function persist(dbConn, matchRow, snapshot, markets, {
+async function persist(dbConn, matchRow, snapshot, markets, {
     settleHT = null,
     settleFT = null,
     abandoned = false,
     evaluations = []
 } = {}) {
-    return db.withTransaction(dbConn, () => {
+    return db.withTransaction(dbConn, async () => {
         // No pisar HT/FT ya guardados con null en un update posterior.
-        const existing = db.getMatch(dbConn, matchRow.match_id);
+        const existing = await db.getMatch(dbConn, matchRow.match_id);
         const merged = { ...matchRow };
         for (const k of ['ht_home', 'ht_away', 'ft90_home', 'ft90_away', 'ft_home', 'ft_away', 'first_goal_minute']) {
             if ((merged[k] === null || merged[k] === undefined) && existing && existing[k] !== null && existing[k] !== undefined) {
@@ -443,10 +444,10 @@ function persist(dbConn, matchRow, snapshot, markets, {
             }
         }
         if (!merged.source_fixture_id && existing?.source_fixture_id) merged.source_fixture_id = existing.source_fixture_id;
-        db.upsertMatch(dbConn, merged);
-        db.deleteSnapshotMarkets(dbConn, snapshot.snapshot_id);
-        db.upsertSnapshot(dbConn, snapshot);
-        for (const m of markets) db.upsertSnapshotMarket(dbConn, m);
+        await db.upsertMatch(dbConn, merged);
+        await db.deleteSnapshotMarkets(dbConn, snapshot.snapshot_id);
+        await db.upsertSnapshot(dbConn, snapshot);
+        for (const m of markets) await db.upsertSnapshotMarket(dbConn, m);
 
         const createdAlerts = [];
         let predictionsWritten = 0;
@@ -461,7 +462,7 @@ function persist(dbConn, matchRow, snapshot, markets, {
             const createdAt = nowIso();
             const predictionId = db.alertId(['pred', snapshot.snapshot_id, evaluation.market_key, evaluation.selection]);
             try {
-                const saved = db.withSavepoint(dbConn, `prediction_${i}`, () => {
+                const saved = await db.withSavepoint(dbConn, `prediction_${i}`, async () => {
                     const predictionContext = {
                         ...(evaluation.context || {}),
                         league_name: matchRow.league_name,
@@ -490,12 +491,12 @@ function persist(dbConn, matchRow, snapshot, markets, {
                         context_json: JSON.stringify(predictionContext),
                         created_at: createdAt
                     };
-                    db.upsertPrediction(dbConn, predictionRow);
+                    await db.upsertPrediction(dbConn, predictionRow);
 
                     let alertRow = null;
                     if (evaluation.passes_context
                         && ['ENTRAR', 'NO ENTRAR - mal precio'].includes(evaluation.verdict)) {
-                        const limit = alerts.checkRateLimit(dbConn, {
+                        const limit = await alerts.checkRateLimit(dbConn, {
                             matchId: snapshot.match_id,
                             marketKey: evaluation.market_key,
                             now: Date.parse(createdAt)
@@ -508,7 +509,7 @@ function persist(dbConn, matchRow, snapshot, markets, {
                                 predictionId,
                                 createdAt
                             });
-                            const inserted = db.insertAlertIfAbsent(dbConn, alertRow);
+                            const inserted = await db.insertAlertIfAbsent(dbConn, alertRow);
                             if (!inserted.changes) alertRow = null;
                         }
                     }
@@ -522,13 +523,13 @@ function persist(dbConn, matchRow, snapshot, markets, {
         }
 
         if (abandoned) {
-            db.markAbandoned(dbConn, matchRow.match_id, snapshot.captured_at_utc);
-            db.voidOpenAlerts(dbConn, matchRow.match_id, 'abandoned');
+            await db.markAbandoned(dbConn, matchRow.match_id, snapshot.captured_at_utc);
+            await db.voidOpenAlerts(dbConn, matchRow.match_id, 'abandoned');
         } else if (settleHT) {
-            db.updateMatchHT(dbConn, matchRow.match_id, settleHT.home, settleHT.away, snapshot.captured_at_utc);
-            db.settleHTAlerts(dbConn, matchRow.match_id, settleHT.home, settleHT.away);
+            await db.updateMatchHT(dbConn, matchRow.match_id, settleHT.home, settleHT.away, snapshot.captured_at_utc);
+            await db.settleHTAlerts(dbConn, matchRow.match_id, settleHT.home, settleHT.away);
         } else if (settleFT) {
-            db.updateMatchFT(dbConn, matchRow.match_id, {
+            await db.updateMatchFT(dbConn, matchRow.match_id, {
                 ftHome: settleFT.ftHome,
                 ftAway: settleFT.ftAway,
                 ft90Home: settleFT.ft90Home,
@@ -540,11 +541,11 @@ function persist(dbConn, matchRow, snapshot, markets, {
                 || merged.ht_away === null || merged.ht_away === undefined) {
                 // El loop no capturó el HT: M2 no se puede liquidar y no debe
                 // quedar abierta para siempre.
-                db.voidOpenAlertsForMarket(dbConn, matchRow.match_id, 'HT_UNDER_0_5', 'ht_missing_at_ft90');
+                await db.voidOpenAlertsForMarket(dbConn, matchRow.match_id, 'HT_UNDER_0_5', 'ht_missing_at_ft90');
             } else {
-                db.settleHTAlerts(dbConn, matchRow.match_id, merged.ht_home, merged.ht_away);
+                await db.settleHTAlerts(dbConn, matchRow.match_id, merged.ht_home, merged.ht_away);
             }
-            db.settleFTAlerts(dbConn, matchRow.match_id, settleFT.ft90Home, settleFT.ft90Away);
+            await db.settleFTAlerts(dbConn, matchRow.match_id, settleFT.ft90Home, settleFT.ft90Away);
         }
         return { alerts: createdAlerts, predictions: predictionsWritten, prediction_errors: predictionErrors };
     });
@@ -583,7 +584,7 @@ async function processLiveMatch(dbConn, event, fixtures, opts) {
 
     const matchRow = matchRowFromInfo(info, event, oddsInfo.fixture?.id || null);
     const snapshot = snapshotRowFromInfo(info, matchRow, oddsInfo.odds, fotmobLive);
-    enrichSnapshotWithDeltas({ db: dbConn, getRecentSnapshots: db.getRecentSnapshots }, snapshot);
+    await enrichSnapshotWithDeltas(dbConn, snapshot);
     const markets = marketsForSnapshot(snapshot, oddsInfo.odds);
     snapshot.data_quality = qualityFor(snapshot, markets);
     const recent = recentGoalOrRed(info, snapshot.minute);
@@ -637,7 +638,7 @@ async function processLiveMatch(dbConn, event, fixtures, opts) {
         ft90Away: isET(info) ? null : (num(info.visitante.goles) ?? 0)
     } : null;
 
-    const persisted = persist(dbConn, matchRow, snapshot, markets, {
+    const persisted = await persist(dbConn, matchRow, snapshot, markets, {
         settleHT,
         settleFT,
         abandoned: status === 'abandoned',
@@ -675,7 +676,7 @@ async function processLiveMatch(dbConn, event, fixtures, opts) {
 
 async function settlePendingMatches(dbConn, processedIds) {
     const since = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
-    const pending = db.getPendingMatches(dbConn, since, MAX_PENDING);
+    const pending = await db.getPendingMatches(dbConn, since, MAX_PENDING);
     const results = [];
     for (const match of pending) {
         if (processedIds.has(String(match.match_id))) continue;
@@ -707,7 +708,7 @@ async function settlePendingMatches(dbConn, processedIds) {
                 ft90Home: isET(info) ? null : (num(info.local.goles) ?? 0),
                 ft90Away: isET(info) ? null : (num(info.visitante.goles) ?? 0)
             } : null;
-            persist(dbConn, matchRow, snapshot, [], {
+            await persist(dbConn, matchRow, snapshot, [], {
                 settleHT,
                 settleFT,
                 abandoned: statusFor(info) === 'abandoned'
@@ -751,7 +752,7 @@ async function runCycle(dbConn, opts = {}) {
             alerts_entrar: 0,
             alerts_no_entrar: 0,
             db: dbConn ? dbConn.path || db.DEFAULT_DB_PATH : db.DEFAULT_DB_PATH,
-            db_counts: dbConn ? db.summary(dbConn) : null,
+            db_counts: dbConn ? await db.summary(dbConn) : null,
             five_dollar_calls: 0,
             errors: 0,
             notes: { reason: 'LA_ENABLED=0' },
@@ -760,7 +761,7 @@ async function runCycle(dbConn, opts = {}) {
     }
 
     try {
-        modelBaseline.ensureModel(dbConn);
+        await modelBaseline.ensureModel(dbConn);
     } catch (err) {
         errors.push(`model_registry: ${err.message}`);
     }
@@ -772,12 +773,12 @@ async function runCycle(dbConn, opts = {}) {
         live = [];
     }
 
-    let eligible = selectEligible(live, dbConn);
+    let eligible = await selectEligible(live, dbConn);
     if (!eligible.length) {
         // El scoreboard global puede traer solo ligas fuera del universo P1/P2.
         try {
             live = await getLiveCandidates({ forceLeagues: true });
-            eligible = selectEligible(live, dbConn);
+            eligible = await selectEligible(live, dbConn);
         } catch (err) {
             errors.push(`espn_leagues: ${err.message}`);
         }
@@ -894,7 +895,7 @@ async function runCycle(dbConn, opts = {}) {
         notes: JSON.stringify(notes)
     };
     try {
-        db.recordRun(dbConn, run);
+        await db.recordRun(dbConn, run);
     } catch (err) {
         errors.push(`run_record: ${err.message}`);
     }
@@ -911,7 +912,7 @@ async function runCycle(dbConn, opts = {}) {
         alerts_entrar: alertsEntrar,
         alerts_no_entrar: alertsNoEntrar,
         db: dbConn.path || process.env.LA_DB_PATH || db.DEFAULT_DB_PATH,
-        db_counts: db.summary(dbConn),
+        db_counts: await db.summary(dbConn),
         five_dollar_calls: fiveCalls,
         errors: errors.length,
         notes,
@@ -925,6 +926,10 @@ function nextIntervalMs(mode) {
     return 15 * 60 * 1000;
 }
 
+async function runOnce(dbConn) {
+    return runCycle(dbConn);
+}
+
 async function main(argv = process.argv.slice(2)) {
     const loop = argv.includes('--loop');
     const once = argv.includes('--once') || !loop;
@@ -936,7 +941,7 @@ async function main(argv = process.argv.slice(2)) {
         return 0;
     }
 
-    const dbConn = db.openDb(process.env.LA_DB_PATH || db.DEFAULT_DB_PATH);
+    const dbConn = await db.openDb(process.env.LA_DB_PATH || db.DEFAULT_DB_PATH);
     try {
         if (loop) {
             let stopping = false;
@@ -958,7 +963,7 @@ async function main(argv = process.argv.slice(2)) {
         }
         return 0;
     } finally {
-        try { dbConn.close(); } catch (_) {}
+        try { await dbConn.close(); } catch (_) {}
     }
 }
 
@@ -972,6 +977,7 @@ if (require.main === module) {
 module.exports = {
     MAX_HOT,
     runCycle,
+    runOnce,
     main,
     nextIntervalMs,
     getLiveCandidates,

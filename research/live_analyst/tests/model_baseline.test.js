@@ -203,18 +203,18 @@ test('las odds no son feature: cambia el precio y no cambia p_model', () => {
     assert.notEqual(a.market_odds, b.market_odds);
 });
 
-test('ensureModel registra baseline-v0 una sola vez', () => {
+test('ensureModel registra baseline-v0 una sola vez', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'la-model-'));
-    const conn = db.openDb(path.join(dir, 'test.sqlite'));
+    const conn = await db.openDb(path.join(dir, 'test.sqlite'));
     try {
-        model.ensureModel(conn);
-        model.ensureModel(conn);
-        const rows = conn.prepare("SELECT * FROM model_registry WHERE model_version='baseline-v0'").all();
+        await model.ensureModel(conn);
+        await model.ensureModel(conn);
+        const rows = (await db.query(conn, "SELECT * FROM model_registry WHERE model_version='baseline-v0'")).rows;
         assert.equal(rows.length, 1);
         assert.equal(rows[0].active, 1);
         assert.ok(rows[0].params_json.includes('mu_league_total'));
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });

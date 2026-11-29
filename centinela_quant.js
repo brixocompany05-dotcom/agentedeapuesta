@@ -428,6 +428,10 @@ function iniciarServidorHTTP() {
     const server = http.createServer((req, res) => {
         const url = new URL(req.url || '/', 'http://localhost');
         const path = url.pathname;
+        // Router aislado de research/live_analyst; no comparte estado ni cron.
+        if (path === '/internal/live-analyst/tick') {
+            return require('./research/live_analyst/tick_router').handle(req, res);
+        }
         if (req.method === 'POST' && path === '/telegram-webhook') {
             const conf = obtenerConfigTelegram();
             const esperado = conf.botToken ? obtenerSecretoWebhook(conf.botToken) : null;

@@ -89,9 +89,9 @@ function buildAlertRow({ marketKey = 'HT_UNDER_0_5', createdAt = new Date().toIS
     });
 }
 
-function insertAlertRow(conn, opts = {}) {
+async function insertAlertRow(conn, opts = {}) {
     const row = buildAlertRow(opts);
-    db.insertAlertIfAbsent(conn, row);
+    await db.insertAlertIfAbsent(conn, row);
     return row;
 }
 
@@ -118,40 +118,40 @@ test('formatAlert de NO ENTRAR no recomienda stake', () => {
     assert.ok(!text.includes('Stake paper: 1u'));
 });
 
-test('checkRateLimit bloquea cooldown de 5 min', () => {
+test('checkRateLimit bloquea cooldown de 5 min', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
         const now = Date.now();
-        insertAlertRow(conn, { createdAt: new Date(now).toISOString() });
-        const blocked = alerts.checkRateLimit(conn, {
+        await insertAlertRow(conn, { createdAt: new Date(now).toISOString() });
+        const blocked = await alerts.checkRateLimit(conn, {
             matchId: 'match-1',
             marketKey: 'HT_UNDER_0_5',
             now: now + 60 * 1000
         });
         assert.equal(blocked.allowed, false);
         assert.equal(blocked.reason, 'cooldown');
-        const allowed = alerts.checkRateLimit(conn, {
+        const allowed = await alerts.checkRateLimit(conn, {
             matchId: 'match-1',
             marketKey: 'HT_UNDER_0_5',
             now: now + 5 * 60 * 1000 + 1
         });
         assert.equal(allowed.allowed, true);
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
-test('checkRateLimit bloquea al llegar a 3 alerts por partido', () => {
+test('checkRateLimit bloquea al llegar a 3 alerts por partido', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
         const now = Date.now();
-        insertAlertRow(conn, { marketKey: 'HT_UNDER_0_5', createdAt: new Date(now - 20 * 60 * 1000).toISOString() });
-        insertAlertRow(conn, { marketKey: 'OVER_CURRENT_PLUS_0_5', createdAt: new Date(now - 10 * 60 * 1000).toISOString() });
-        insertAlertRow(conn, { marketKey: 'OVER_CURRENT_PLUS_0_5', createdAt: new Date(now - 6 * 60 * 1000).toISOString() });
-        const blocked = alerts.checkRateLimit(conn, {
+        await insertAlertRow(conn, { marketKey: 'HT_UNDER_0_5', createdAt: new Date(now - 20 * 60 * 1000).toISOString() });
+        await insertAlertRow(conn, { marketKey: 'OVER_CURRENT_PLUS_0_5', createdAt: new Date(now - 10 * 60 * 1000).toISOString() });
+        await insertAlertRow(conn, { marketKey: 'OVER_CURRENT_PLUS_0_5', createdAt: new Date(now - 6 * 60 * 1000).toISOString() });
+        const blocked = await alerts.checkRateLimit(conn, {
             matchId: 'match-1',
             marketKey: 'HT_UNDER_0_5',
             now
@@ -159,16 +159,16 @@ test('checkRateLimit bloquea al llegar a 3 alerts por partido', () => {
         assert.equal(blocked.allowed, false);
         assert.equal(blocked.reason, 'max_alerts_per_match');
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
 test('dry run imprime, persiste y NO llama a Telegram', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
-        const row = insertAlertRow(conn, {});
+        const row = await insertAlertRow(conn, {});
         let fetchCalls = 0;
         const printed = [];
         const res = await alerts.deliverAlert(conn, row, {
@@ -180,20 +180,20 @@ test('dry run imprime, persiste y NO llama a Telegram', async () => {
         assert.equal(fetchCalls, 0);
         assert.equal(printed.length, 1);
         assert.ok(printed[0].includes('[PAPER]'));
-        const dbRow = db.getAlert(conn, row.alert_id);
+        const dbRow = await db.getAlert(conn, row.alert_id);
         assert.equal(dbRow.send_error, 'dry_run');
         assert.equal(dbRow.sent_at, null);
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
 test('envío real es idempotente', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
-        const row = insertAlertRow(conn, {});
+        const row = await insertAlertRow(conn, {});
         let fetchCalls = 0;
         const fetchImpl = async () => {
             fetchCalls++;
@@ -212,19 +212,19 @@ test('envío real es idempotente', async () => {
         const second = await alerts.deliverAlert(conn, row, opts);
         assert.equal(second.status, 'already_sent');
         assert.equal(fetchCalls, 1);
-        const dbRow = db.getAlert(conn, row.alert_id);
+        const dbRow = await db.getAlert(conn, row.alert_id);
         assert.ok(dbRow.sent_at);
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
 test('envío real hace 1 intento + 3 reintentos y luego marca sent', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
-        const row = insertAlertRow(conn, {});
+        const row = await insertAlertRow(conn, {});
         let calls = 0;
         const fetchImpl = async () => {
             calls++;
@@ -241,21 +241,21 @@ test('envío real hace 1 intento + 3 reintentos y luego marca sent', async () =>
         });
         assert.equal(res.status, 'sent');
         assert.equal(calls, 4);
-        const dbRow = db.getAlert(conn, row.alert_id);
+        const dbRow = await db.getAlert(conn, row.alert_id);
         assert.ok(dbRow.sent_at);
         assert.equal(dbRow.send_attempts, 4);
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
 test('alerta vencida no se envía', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
         const old = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-        const row = insertAlertRow(conn, { createdAt: old });
+        const row = await insertAlertRow(conn, { createdAt: old });
         let calls = 0;
         const res = await alerts.deliverAlert(conn, row, {
             dryRun: false,
@@ -267,18 +267,18 @@ test('alerta vencida no se envía', async () => {
         assert.equal(res.status, 'expired');
         assert.equal(calls, 0);
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
 test('LA_SEND_NO_ENTRAR=0 suprime el envío pero conserva la fila', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     const prev = process.env.LA_SEND_NO_ENTRAR;
     try {
         process.env.LA_SEND_NO_ENTRAR = '0';
-        const row = insertAlertRow(conn, { verdict: 'NO ENTRAR - mal precio' });
+        const row = await insertAlertRow(conn, { verdict: 'NO ENTRAR - mal precio' });
         let calls = 0;
         const res = await alerts.deliverAlert(conn, row, {
             dryRun: false,
@@ -288,12 +288,12 @@ test('LA_SEND_NO_ENTRAR=0 suprime el envío pero conserva la fila', async () => 
         });
         assert.equal(res.status, 'suppressed');
         assert.equal(calls, 0);
-        const dbRow = db.getAlert(conn, row.alert_id);
+        const dbRow = await db.getAlert(conn, row.alert_id);
         assert.equal(dbRow.send_error, 'suppressed_no_entrar');
     } finally {
         if (prev === undefined) delete process.env.LA_SEND_NO_ENTRAR;
         else process.env.LA_SEND_NO_ENTRAR = prev;
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });

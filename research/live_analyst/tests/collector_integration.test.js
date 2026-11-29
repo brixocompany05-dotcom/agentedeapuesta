@@ -14,9 +14,9 @@ function tempDb() {
     return { dir, file: path.join(dir, 'test.sqlite') };
 }
 
-test('persist guarda prediction + alert en la misma transacción', () => {
+test('persist guarda prediction + alert en la misma transacción', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
         const match = {
             match_id: 'm-int',
@@ -97,32 +97,32 @@ test('persist guarda prediction + alert en la misma transacción', () => {
             }
         };
 
-        const res = collector.persist(conn, match, snapshot, markets, {
+        const res = await collector.persist(conn, match, snapshot, markets, {
             evaluations: [evaluation]
         });
         assert.equal(res.predictions, 1);
         assert.equal(res.alerts.length, 1);
         assert.equal(res.alerts[0].verdict, 'ENTRAR');
 
-        const counts = db.summary(conn);
+        const counts = await db.summary(conn);
         assert.equal(counts.matches, 1);
         assert.equal(counts.snapshots, 1);
         assert.equal(counts.markets, 1);
         assert.equal(counts.predictions, 1);
         assert.equal(counts.alerts, 1);
-        const alert = conn.prepare('SELECT * FROM alerts').get();
+        const alert = (await db.query(conn, 'SELECT * FROM alerts')).rows[0];
         assert.equal(alert.verdict, 'ENTRAR');
         assert.equal(alert.sent_at, null);
         assert.ok(JSON.parse(alert.context_json).home_team === 'Getafe');
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
-test('minuto 92 con evaluación inválida persiste snapshot y cierre FT90', () => {
+test('minuto 92 con evaluación inválida persiste snapshot y cierre FT90', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
         const match = {
             match_id: 'm-stoppage',
@@ -169,28 +169,28 @@ test('minuto 92 con evaluación inválida persiste snapshot y cierre FT90', () =
             model_version: 'baseline-v0',
             context: {}
         };
-        const res = collector.persist(conn, match, snapshot, [], {
+        const res = await collector.persist(conn, match, snapshot, [], {
             evaluations: [badEvaluation],
             settleFT: { ftHome: 2, ftAway: 2, ft90Home: 2, ft90Away: 2 }
         });
         assert.equal(res.predictions, 0);
         assert.equal(res.prediction_errors.length, 1);
-        const counts = db.summary(conn);
+        const counts = await db.summary(conn);
         assert.equal(counts.snapshots, 1);
         assert.equal(counts.predictions, 0);
-        const closed = db.getMatch(conn, 'm-stoppage');
+        const closed = await db.getMatch(conn, 'm-stoppage');
         assert.equal(closed.status, 'ft');
         assert.equal(closed.ft90_home, 2);
         assert.equal(closed.ft90_away, 2);
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
-test('si el HT no se capturó, M2 abierta se anula al cerrar FT90', () => {
+test('si el HT no se capturó, M2 abierta se anula al cerrar FT90', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
         const match = {
             match_id: 'm-ht-missing',
@@ -255,24 +255,24 @@ test('si el HT no se capturó, M2 abierta se anula al cerrar FT90', () => {
             send_attempts: 0,
             send_error: null
         };
-        db.insertAlertIfAbsent(conn, alert);
-        collector.persist(conn, match, snapshot, [], {
+        await db.insertAlertIfAbsent(conn, alert);
+        await collector.persist(conn, match, snapshot, [], {
             settleFT: { ftHome: 2, ftAway: 2, ft90Home: 2, ft90Away: 2 }
         });
-        const settled = db.getAlert(conn, 'a-ht-missing');
+        const settled = await db.getAlert(conn, 'a-ht-missing');
         assert.equal(settled.status, 'void');
         assert.equal(settled.profit_1u, 0);
         assert.equal(settled.settlement_basis, 'ht_missing_at_ft90');
-        assert.equal(db.getMatch(conn, 'm-ht-missing').status, 'ft');
+        assert.equal((await db.getMatch(conn, 'm-ht-missing')).status, 'ft');
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
-test('un error de serialización de predicción no revierte snapshot ni cierre', () => {
+test('un error de serialización de predicción no revierte snapshot ni cierre', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
         const match = {
             match_id: 'm-serialize',
@@ -320,20 +320,20 @@ test('un error de serialización de predicción no revierte snapshot ni cierre',
             model_version: 'baseline-v0',
             context: circular
         };
-        const res = collector.persist(conn, match, snapshot, [], {
+        const res = await collector.persist(conn, match, snapshot, [], {
             evaluations: [validButUnserializable],
             settleFT: { ftHome: 2, ftAway: 2, ft90Home: 2, ft90Away: 2 }
         });
         assert.equal(res.predictions, 0);
         assert.equal(res.prediction_errors.length, 1);
-        assert.equal(db.summary(conn).snapshots, 1);
-        assert.equal(db.summary(conn).predictions, 0);
-        const closed = db.getMatch(conn, 'm-serialize');
+        assert.equal((await db.summary(conn)).snapshots, 1);
+        assert.equal((await db.summary(conn)).predictions, 0);
+        const closed = await db.getMatch(conn, 'm-serialize');
         assert.equal(closed.status, 'ft');
         assert.equal(closed.ft90_home, 2);
         assert.equal(closed.ft90_away, 2);
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });

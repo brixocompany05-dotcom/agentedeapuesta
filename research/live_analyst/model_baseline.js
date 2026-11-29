@@ -60,7 +60,7 @@ function getParams(overrides = {}) {
     return { ...DEFAULTS, ...overrides };
 }
 
-function ensureModel(dbConn, params = getParams()) {
+async function ensureModel(dbConn, params = getParams()) {
     const row = {
         model_version: MODEL_VERSION,
         created_at: new Date().toISOString(),
@@ -71,7 +71,7 @@ function ensureModel(dbConn, params = getParams()) {
         calibration_json: null,
         active: 1
     };
-    db.ensureModelRegistry(dbConn, row);
+    await db.ensureModelRegistry(dbConn, row);
     return db.getModelRegistry(dbConn, MODEL_VERSION);
 }
 

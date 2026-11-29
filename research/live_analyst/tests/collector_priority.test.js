@@ -63,35 +63,35 @@ test('LA_EXCLUDED_LEAGUES excluye la liga configurada', () => {
     }
 });
 
-test('isNoXgot exige 3 snapshots consecutivos y minuto > 15', () => {
+test('isNoXgot exige 3 snapshots consecutivos y minuto > 15', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
-        db.upsertMatch(conn, matchRow('m-no'));
-        for (const m of [16, 18, 20]) db.upsertSnapshot(conn, snapshotRow('m-no', m));
-        assert.equal(collector.isNoXgot(conn, 'm-no'), true);
+        await db.upsertMatch(conn, matchRow('m-no'));
+        for (const m of [16, 18, 20]) await db.upsertSnapshot(conn, snapshotRow('m-no', m));
+        assert.equal(await collector.isNoXgot(conn, 'm-no'), true);
 
-        db.upsertMatch(conn, matchRow('m-two'));
-        for (const m of [18, 20]) db.upsertSnapshot(conn, snapshotRow('m-two', m));
-        assert.equal(collector.isNoXgot(conn, 'm-two'), false);
+        await db.upsertMatch(conn, matchRow('m-two'));
+        for (const m of [18, 20]) await db.upsertSnapshot(conn, snapshotRow('m-two', m));
+        assert.equal(await collector.isNoXgot(conn, 'm-two'), false);
 
-        db.upsertMatch(conn, matchRow('m-xgot'));
-        db.upsertSnapshot(conn, snapshotRow('m-xgot', 16, 0.1, 0.1));
-        db.upsertSnapshot(conn, snapshotRow('m-xgot', 18));
-        db.upsertSnapshot(conn, snapshotRow('m-xgot', 20));
-        assert.equal(collector.isNoXgot(conn, 'm-xgot'), false);
+        await db.upsertMatch(conn, matchRow('m-xgot'));
+        await db.upsertSnapshot(conn, snapshotRow('m-xgot', 16, 0.1, 0.1));
+        await db.upsertSnapshot(conn, snapshotRow('m-xgot', 18));
+        await db.upsertSnapshot(conn, snapshotRow('m-xgot', 20));
+        assert.equal(await collector.isNoXgot(conn, 'm-xgot'), false);
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
-test('selectEligible deja no_xgot al final y libera slot max_hot', () => {
+test('selectEligible deja no_xgot al final y libera slot max_hot', async () => {
     const { dir, file } = tempDb();
-    const conn = db.openDb(file);
+    const conn = await db.openDb(file);
     try {
-        db.upsertMatch(conn, matchRow('m-no'));
-        for (const m of [16, 18, 20]) db.upsertSnapshot(conn, snapshotRow('m-no', m));
+        await db.upsertMatch(conn, matchRow('m-no'));
+        for (const m of [16, 18, 20]) await db.upsertSnapshot(conn, snapshotRow('m-no', m));
 
         const events = [
             { id: 'm-no', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: '20' },
@@ -100,11 +100,11 @@ test('selectEligible deja no_xgot al final y libera slot max_hot', () => {
             { id: 'n3', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: '20' },
             { id: 'n4', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: '20' }
         ];
-        const selected = collector.selectEligible(events, conn);
+        const selected = await collector.selectEligible(events, conn);
         assert.equal(selected.length, 4);
         assert.equal(selected.some(e => e.id === 'm-no'), false);
 
-        const two = collector.selectEligible([
+        const two = await collector.selectEligible([
             events[0],
             { id: 'n5', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: '20' }
         ], conn);
@@ -112,7 +112,7 @@ test('selectEligible deja no_xgot al final y libera slot max_hot', () => {
         assert.equal(two[1].id, 'm-no');
         assert.equal(two[1].no_xgot, true);
     } finally {
-        conn.close();
+        await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });

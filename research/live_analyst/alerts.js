@@ -34,21 +34,21 @@ function esc(s) {
         .replace(/>/g, '&gt;');
 }
 
-function checkRateLimit(dbConn, {
+async function checkRateLimit(dbConn, {
     matchId,
     marketKey,
     now = Date.now(),
     cooldownMs = COOLDOWN_MS,
     maxPerMatch = MAX_ALERTS_PER_MATCH
 } = {}) {
-    const last = db.getLastAlertAt(dbConn, matchId, marketKey);
+    const last = await db.getLastAlertAt(dbConn, matchId, marketKey);
     if (last) {
         const diff = now - Date.parse(last);
         if (Number.isFinite(diff) && diff < cooldownMs) {
             return { allowed: false, reason: 'cooldown', last_alert_at: last };
         }
     }
-    const count = db.countAlertsForMatch(dbConn, matchId);
+    const count = await db.countAlertsForMatch(dbConn, matchId);
     if (count >= maxPerMatch) {
         return { allowed: false, reason: 'max_alerts_per_match', count };
     }
@@ -206,15 +206,15 @@ async function sendTelegram({
  * Entrega una alerta ya persistida. Idempotente: si sent_at existe, no reenvía.
  */
 async function deliverAlert(dbConn, alert, opts = {}) {
-    const current = db.getAlert(dbConn, alert.alert_id);
+    const current = await db.getAlert(dbConn, alert.alert_id);
     if (!current) return { status: 'missing' };
     if (current.sent_at) return { status: 'already_sent' };
     if (Date.parse(current.valid_until) <= Date.now()) {
-        db.markAlertError(dbConn, current.alert_id, 'expired', 0);
+        await db.markAlertError(dbConn, current.alert_id, 'expired', 0);
         return { status: 'expired' };
     }
     if (current.verdict === 'NO ENTRAR - mal precio' && !sendNoEntrarEnabled()) {
-        db.markAlertError(dbConn, current.alert_id, 'suppressed_no_entrar', 0);
+        await db.markAlertError(dbConn, current.alert_id, 'suppressed_no_entrar', 0);
         return { status: 'suppressed' };
     }
 
@@ -222,14 +222,14 @@ async function deliverAlert(dbConn, alert, opts = {}) {
     const consoleImpl = opts.consoleImpl || console;
     if (dryRun) {
         consoleImpl.log(formatAlert(current));
-        db.markAlertError(dbConn, current.alert_id, 'dry_run', 0);
+        await db.markAlertError(dbConn, current.alert_id, 'dry_run', 0);
         return { status: 'dry_run' };
     }
 
     const token = opts.token || process.env.LA_BOT_TOKEN;
     const chatId = opts.chatId || process.env.LA_CHAT_ID;
     if (!token || !chatId) {
-        db.markAlertError(dbConn, current.alert_id, 'missing_telegram_credentials', 0);
+        await db.markAlertError(dbConn, current.alert_id, 'missing_telegram_credentials', 0);
         return { status: 'missing_credentials' };
     }
 
@@ -242,10 +242,10 @@ async function deliverAlert(dbConn, alert, opts = {}) {
             sleepImpl: opts.sleepImpl,
             retryDelays: opts.retryDelays
         });
-        db.markAlertSent(dbConn, current.alert_id, res.attempts || 1);
+        await db.markAlertSent(dbConn, current.alert_id, res.attempts || 1);
         return { status: 'sent', attempts: res.attempts || 1 };
     } catch (err) {
-        db.markAlertError(dbConn, current.alert_id, String(err.message || err), 4);
+        await db.markAlertError(dbConn, current.alert_id, String(err.message || err), 4);
         return { status: 'failed', error: String(err.message || err) };
     }
 }

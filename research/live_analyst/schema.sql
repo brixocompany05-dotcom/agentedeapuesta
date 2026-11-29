@@ -223,3 +223,12 @@ CREATE INDEX IF NOT EXISTS idx_alert_match
   ON alerts(match_id, market_key, created_at);
 CREATE INDEX IF NOT EXISTS idx_matches_kickoff
   ON matches(kickoff_utc, status);
+
+CREATE TABLE IF NOT EXISTS la_locks (
+  lock_key    TEXT PRIMARY KEY,
+  owner_id    TEXT NOT NULL,
+  expires_at  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_la_locks_expires
+  ON la_locks(expires_at);
