@@ -17,22 +17,64 @@ const FOTMOB = require('./vivo/fotmob_cliente');
 let MOTOR_1X2 = null;
 try { MOTOR_1X2 = require('./ml/motor_1x2'); } catch (_) { MOTOR_1X2 = null; }
 
+// Prioridad de cobertura para el cupo de maxEnVivo y la cuota 9 req/min de 5Dollar:
+// las ligas top + copas UEFA y las de buena cobertura FotMob/Bet365 van primero.
+const LIGAS_P1 = new Set([
+    'eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1',
+    'uefa.champions', 'uefa.europa', 'uefa.europa.conf'
+]);
+const LIGAS_P2 = new Set([
+    'ned.1', 'por.1', 'eng.2', 'bra.1', 'arg.1', 'mex.1', 'usa.1',
+    'col.1', 'chi.1', 'conmebol.libertadores', 'conmebol.sudamericana',
+    'bel.1', 'tur.1', 'sco.1'
+]);
+const NOMBRE_P1 = [
+    /premier league/i, /laliga|la liga/i, /serie a/i, /bundesliga/i, /ligue 1/i,
+    /champions league|uefa champions/i, /europa league/i, /europa conference|conference league/i
+];
+const NOMBRE_P2 = [
+    /eredivisie/i, /primeira liga|liga portugal/i, /english championship/i,
+    /brasileir|brazilian serie a/i, /liga profesional|argentine primera|argentina primera/i,
+    /liga mx/i, /\bmls\b|major league soccer/i, /categoria primera a|colombian primera/i,
+    /chilean primera|primera divisi[oó]n de chile/i, /libertadores/i, /sudamericana/i,
+    /jupiler|belgian pro league/i, /s[uü]per lig|turkish super/i, /scottish premiership/i
+];
+
+function prioridadLiga(ligaId, ligaNombre) {
+    const slug = String(ligaId || '').trim().toLowerCase();
+    const texto = `${slug} ${String(ligaNombre || '')}`;
+    if (LIGAS_P1.has(slug) || NOMBRE_P1.some(re => re.test(texto))) return 1;
+    if (LIGAS_P2.has(slug) || NOMBRE_P2.some(re => re.test(texto))) return 2;
+    return 3;
+}
+
+function priorizarPartidosParaRecoleccion(partidos) {
+    const lista = Array.isArray(partidos) ? partidos.slice() : [];
+    return lista
+        .map((p, idx) => ({ p, idx, prio: prioridadLiga(p?.ligaId, p?.ligaNombre) }))
+        .sort((a, b) => (a.prio - b.prio) || (a.idx - b.idx))
+        .map(x => x.p);
+}
+
 function guardarObservacionTelemetria(info, estado, delta = null, base = null, dbOverride = null, fotmobLiveStats = null) {
     if (!info?.partidoId || !info?.esEnVivo || !info?.telemetriaDisponible || !estado) return false;
     if ((estado.minuto || 0) < 10 || (estado.minuto || 0) > 84) return false;
     let mlPred = null;
     try {
         if (MOTOR_1X2) {
-            const fmXgL = (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.xgL))) ? Number(fotmobLiveStats.xgL) : null;
-            const fmXgV = (fotmobLiveStats && Number.isFinite(Number(fotmobLiveStats.xgV))) ? Number(fotmobLiveStats.xgV) : null;
+            // Mismo xG que se persiste en observaciones_vivo (memoria_casos.guardarObservacionVivo):
+            // xgReal (si es real) ?? xgVivo ?? expectedGoals de stats. Evita discrepancia con estado.xgVivoL.
+            const numR = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+            const xgLFinal = numR(estado.usaXGReal ? estado.xgRealL : null) ?? numR(estado.xgVivoL) ?? numR(info.statsL?.expectedGoals);
+            const xgVFinal = numR(estado.usaXGReal ? estado.xgRealV : null) ?? numR(estado.xgVivoV) ?? numR(info.statsV?.expectedGoals);
             mlPred = MOTOR_1X2.predecir1X2Hibrido({
                 minuto: estado.minuto,
                 goles_l: info.local?.goles || 0,
                 goles_v: info.visitante?.goles || 0,
                 rojas_l: info.local?.rojas || 0,
                 rojas_v: info.visitante?.rojas || 0,
-                xg_l: fmXgL !== null ? fmXgL : estado.xgVivoL,
-                xg_v: fmXgV !== null ? fmXgV : estado.xgVivoV,
+                xg_l: xgLFinal,
+                xg_v: xgVFinal,
                 xgot_l: fotmobLiveStats?.xgotL ?? null,
                 xgot_v: fotmobLiveStats?.xgotV ?? null,
                 sot_l: info.statsL?.shotsOnTarget ?? null,
@@ -130,9 +172,9 @@ async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = n
 
     try {
         const vivos = await ESPN.obtenerPartidosGlobal({ soloEnVivo: true }).catch(() => []);
-        const filtrados = vivos
-            .filter(p => !ESPN.esLigaUniversitaria(p.ligaId, p.ligaNombre) && !ESPN.esCategoriaJuvenilOReserva(p.ligaId, p.ligaNombre, p.local, p.visitante))
-            .slice(0, maxEnVivo);
+        const filtrados = priorizarPartidosParaRecoleccion(
+            vivos.filter(p => !ESPN.esLigaUniversitaria(p.ligaId, p.ligaNombre) && !ESPN.esCategoriaJuvenilOReserva(p.ligaId, p.ligaNombre, p.local, p.visitante))
+        ).slice(0, maxEnVivo);
 
         for (let i = 0; i < filtrados.length; i += 4) {
             const lote = filtrados.slice(i, i + 4);
@@ -209,10 +251,19 @@ async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = n
         }
     } catch (_) {}
 
+    // Drenar upserts a Turso lanzados en fire-and-forget: /collect no debe
+    // responder 200 mientras queden escrituras en vuelo (riesgo si Render duerme).
+    try {
+        const FB = require('./firebase_sync');
+        if (FB && typeof FB.esperarSyncNube === 'function') await FB.esperarSyncNube(15000);
+    } catch (_) {}
+
     return { ok: true, capturados, eventosGuardados, cerrados, mlActualizado };
 }
 
 module.exports = {
     guardarObservacionTelemetria,
-    ejecutarCicloRecoleccion
+    ejecutarCicloRecoleccion,
+    prioridadLiga,
+    priorizarPartidosParaRecoleccion
 };

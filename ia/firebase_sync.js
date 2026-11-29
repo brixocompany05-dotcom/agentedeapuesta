@@ -289,6 +289,17 @@ function syncSistema(docId, data) {
     encolarSync(() => escribirDoc('sistema', docId, data));
 }
 
+/**
+ * Espera a que terminen los upserts a Turso lanzados en fire-and-forget.
+ * La usa /collect antes de responder 200 para no perder escrituras.
+ */
+async function esperarSyncNube(timeoutMs = 15000) {
+    if (TURSO.tursoConfigurado() && typeof TURSO.esperarSyncTurso === 'function') {
+        return TURSO.esperarSyncTurso(timeoutMs);
+    }
+    return { ok: true, pendientes: 0, timeout: false };
+}
+
 function leerJsonSeguro(ruta) {
     try {
         if (!fs.existsSync(ruta)) return null;
@@ -469,6 +480,7 @@ module.exports = {
     syncConversacion,
     syncMemoriaUsuario,
     syncSistema,
+    esperarSyncNube,
     subirTodoAFirebase,
     hidratarDesdeFirebase,
     verificarEstadoRemoto

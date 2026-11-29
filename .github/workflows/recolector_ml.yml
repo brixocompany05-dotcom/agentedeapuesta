@@ -10,6 +10,8 @@ jobs:
   collect-ml:
     runs-on: ubuntu-latest
     steps:
+      - name: Warm-up Render (anti cold start)
+        run: curl -fsS --max-time 60 --retry 2 --retry-delay 5 "https://agente-deportivo-vivo.onrender.com/status" || true
       - name: Trigger Render /collect endpoint
         env:
           COLECTA_TOKEN: ${{ secrets.COLECTA_TOKEN }}
@@ -19,6 +21,6 @@ jobs:
             exit 1
           fi
           echo "Ejecutando recolección ML en Render..."
-          curl -fsS --max-time 45 -H "x-collect-token: $COLECTA_TOKEN" "https://agente-deportivo-vivo.onrender.com/collect"
+          curl -fsS --max-time 90 --retry 2 --retry-delay 5 --retry-all-errors -H "x-collect-token: $COLECTA_TOKEN" "https://agente-deportivo-vivo.onrender.com/collect"
           echo ""
           curl -fsS --max-time 15 "https://agente-deportivo-vivo.onrender.com/status" || true

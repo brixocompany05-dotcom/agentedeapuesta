@@ -44,6 +44,31 @@ let envCargado = false;
 let esquemaAsegurado = false;
 let ultimoSync = { ts: null, ok: null, tabla: null, subidos: 0, error: null };
 
+// Promesas de upsert lanzadas en fire-and-forget: /collect las drena antes de
+// responder 200 para no perder escrituras si Render duerme o reinicia.
+const pendientesSync = new Set();
+
+function registrarPendienteSync(p) {
+    if (!p || typeof p.then !== 'function') return p;
+    pendientesSync.add(p);
+    p.finally(() => { pendientesSync.delete(p); });
+    return p;
+}
+
+function lanzarUpsert(tabla, rows, dbSqliteOverride = null) {
+    return registrarPendienteSync(upsertFilas(tabla, rows, dbSqliteOverride).catch(() => {}));
+}
+
+async function esperarSyncTurso(timeoutMs = 15000) {
+    if (!pendientesSync.size) return { ok: true, pendientes: 0, timeout: false };
+    let timer = null;
+    const limite = new Promise(res => { timer = setTimeout(() => res('timeout'), Math.max(0, Number(timeoutMs) || 0)); });
+    const fin = Promise.allSettled([...pendientesSync]).then(() => 'done');
+    const r = await Promise.race([fin, limite]);
+    if (timer) clearTimeout(timer);
+    return { ok: r === 'done', pendientes: pendientesSync.size, timeout: r === 'timeout' };
+}
+
 function cargarEnvLocalSiExiste() {
     if (envCargado) return;
     envCargado = true;
@@ -316,7 +341,7 @@ async function syncSistema(docId, data) {
 
 function syncObservacionVivoRow(row) {
     if (!tursoConfigurado() || !row || !row.id) return;
-    upsertFilas('observaciones_vivo', [row]).catch(() => {});
+    lanzarUpsert('observaciones_vivo', [row]);
 }
 
 function syncCierrePartidoObservaciones(dbSqlite, partidoId) {
@@ -324,7 +349,7 @@ function syncCierrePartidoObservaciones(dbSqlite, partidoId) {
     try {
         const rows = dbSqlite.prepare(`SELECT * FROM observaciones_vivo WHERE partido_id = ?`).all(String(partidoId));
         if (!rows.length) return;
-        upsertFilas('observaciones_vivo', rows, dbSqlite).catch(() => {});
+        lanzarUpsert('observaciones_vivo', rows, dbSqlite);
     } catch (e) {}
 }
 
@@ -333,7 +358,7 @@ function syncPrediccionPorId(dbSqlite, id) {
     try {
         const row = dbSqlite.prepare(`SELECT * FROM predicciones_ia WHERE id = ?`).get(String(id));
         if (!row) return;
-        upsertFilas('predicciones_ia', [row], dbSqlite).catch(() => {});
+        lanzarUpsert('predicciones_ia', [row], dbSqlite);
     } catch (e) {}
 }
 
@@ -342,7 +367,7 @@ function syncPrediccionesPartido(dbSqlite, partidoId) {
     try {
         const rows = dbSqlite.prepare(`SELECT * FROM predicciones_ia WHERE partido_id = ?`).all(String(partidoId));
         if (!rows.length) return;
-        upsertFilas('predicciones_ia', rows, dbSqlite).catch(() => {});
+        lanzarUpsert('predicciones_ia', rows, dbSqlite);
     } catch (e) {}
 }
 
@@ -351,7 +376,7 @@ function syncCandidatosPartido(dbSqlite, partidoId) {
     try {
         const rows = dbSqlite.prepare(`SELECT * FROM candidatos_jugadas WHERE partido_id = ?`).all(String(partidoId));
         if (!rows.length) return;
-        upsertFilas('candidatos_jugadas', rows, dbSqlite).catch(() => {});
+        lanzarUpsert('candidatos_jugadas', rows, dbSqlite);
     } catch (e) {}
 }
 
@@ -360,23 +385,23 @@ function syncCalibracionLiga(dbSqlite, ligaId) {
     try {
         const row = dbSqlite.prepare(`SELECT * FROM calibracion_algoritmo WHERE liga_id = ?`).get(String(ligaId));
         if (!row) return;
-        upsertFilas('calibracion_algoritmo', [row], dbSqlite).catch(() => {});
+        lanzarUpsert('calibracion_algoritmo', [row], dbSqlite);
     } catch (e) {}
 }
 
 function syncEventoAprendizaje(row) {
     if (!tursoConfigurado() || !row) return;
-    upsertFilas('eventos_aprendizaje', [row]).catch(() => {});
+    lanzarUpsert('eventos_aprendizaje', [row]);
 }
 
 function syncConversacion(row) {
     if (!tursoConfigurado() || !row) return;
-    upsertFilas('conversaciones', [row]).catch(() => {});
+    lanzarUpsert('conversaciones', [row]);
 }
 
 function syncMemoriaUsuario(row) {
     if (!tursoConfigurado() || !row || !row.clave) return;
-    upsertFilas('memoria_usuario', [row]).catch(() => {});
+    lanzarUpsert('memoria_usuario', [row]);
 }
 
 async function subirTodoATurso(onLog = null) {
@@ -527,6 +552,10 @@ module.exports = {
     syncEventoAprendizaje,
     syncConversacion,
     syncMemoriaUsuario,
+    lanzarUpsert,
+    registrarPendienteSync,
+    esperarSyncTurso,
+    pendientesSync,
     subirTodoATurso,
     hidratarDesdeTurso,
     verificarEstadoRemoto

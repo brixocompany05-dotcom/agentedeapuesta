@@ -4848,3 +4848,53 @@ test('94. Combinados no repiten familia de mercado correlacionada', () => {
     assert.equal(ARM.familiaMercado('DNB_L'), 'RESULTADO');
 });
 
+test('95. priorizarPartidosParaRecoleccion pone ligas con cobertura delante antes del slice', () => {
+    const RECO = require('./ia/recolector_ml');
+    const mk = (id, ligaId, ligaNombre) => ({ id, ligaId, ligaNombre, esEnVivo: true });
+    const lista = [
+        mk('usl', 'usa.usl', 'USL Championship'),
+        mk('bra', 'bra.1', 'Brasileirão'),
+        mk('premier', 'eng.1', 'Premier League'),
+        mk('laliga', 'esp.1', 'LaLiga'),
+        mk('seriea', 'ita.1', 'Serie A'),
+        mk('usl2', 'usa.usl', 'USL League One'),
+        mk('champ', 'uefa.champions', 'UEFA Champions League'),
+        mk('europa_por_nombre', 'foo.99', 'UEFA Europa League'),
+        mk('lower', 'lower.div', 'Lower Division')
+    ];
+    const out = RECO.priorizarPartidosParaRecoleccion(lista);
+    assert.deepEqual(out.map(p => p.id), [
+        'premier', 'laliga', 'seriea', 'champ', 'europa_por_nombre',
+        'bra', 'usl', 'usl2', 'lower'
+    ], 'P1 (top+UEFA) > P2 (cobertura FotMob/Bet365) > P3, estable dentro de cada prioridad');
+    // slice(0,10) sobre una lista de 12 dejaría fuera solo P3
+    const larga = Array.from({ length: 12 }, (_, i) => mk(`p${i}`, i < 2 ? 'eng.1' : 'lower.div', i < 2 ? 'Premier League' : 'Lower'));
+    const top10 = RECO.priorizarPartidosParaRecoleccion(larga).slice(0, 10);
+    assert.equal(top10.filter(p => p.ligaId === 'eng.1').length, 2, 'las de prioridad siempre entran en el cupo');
+});
+
+test('96. esperarSyncTurso drena promesas pendientes y respeta el timeout', async () => {
+    const TURSO = require('./ia/turso_sync');
+    let r = await TURSO.esperarSyncTurso(1000);
+    assert.equal(r.ok, true);
+    assert.equal(r.timeout, false);
+    assert.equal(r.pendientes, 0);
+
+    let resolveLate;
+    TURSO.registrarPendienteSync(new Promise(res => { resolveLate = res; }));
+    setTimeout(() => resolveLate('fin'), 60);
+    const t0 = Date.now();
+    r = await TURSO.esperarSyncTurso(2000);
+    assert.equal(r.ok, true);
+    assert.equal(r.timeout, false);
+    assert.ok(Date.now() - t0 >= 40, 'esperó a que la promesa pendiente terminara');
+    assert.equal(TURSO.pendientesSync.size, 0, 'la promesa resuelta sale del set');
+
+    TURSO.registrarPendienteSync(new Promise(() => {}));
+    const t1 = Date.now();
+    r = await TURSO.esperarSyncTurso(60);
+    assert.equal(r.timeout, true, 'timeout con promesa colgada');
+    assert.ok(Date.now() - t1 < 1500, 'no esperó más que el timeout');
+    TURSO.pendientesSync.clear();
+});
+
