@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
+require('./env').loadEnv();
+
 /**
  * report.js — reporte rápido F1 sobre la SQLite local.
  * Solo lectura. No toca DB de producción ni Telegram.

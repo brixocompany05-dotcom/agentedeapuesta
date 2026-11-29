@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
+// Carga local; las variables del entorno del sistema tienen prioridad.
+require('./env').loadEnv();
+
 /**
  * collector.js — F0 standalone del Analista de Eventos en Vivo.
  *

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
+require('./env').loadEnv();
+
 /**
  * probe_m3.js — F0: verifica si 5Dollar publica mercados reales de
  * team totals o next goal con cuota Bet365 para partidos live.

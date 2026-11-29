@@ -60,3 +60,4 @@ research/backtest_prematch/output/
 
 # Analista de eventos en vivo (F0: SQLite local, probes y artefactos)
 research/live_analyst/data/
+research/live_analyst/.env
