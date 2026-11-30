@@ -62,6 +62,92 @@ const LEAGUE_NAMES = {
     'conmebol.libertadores': 'Libertadores', 'conmebol.sudamericana': 'Sudamericana',
     'bel.1': 'Jupiler Pro League', 'tur.1': 'Super Lig', 'sco.1': 'Scottish Premiership'
 };
+
+// El scoreboard global de ESPN puede devolver el slug de temporada
+// (`2026-27-italian-serie-a`) en vez del ID canónico (`ita.1`). Estas reglas
+// cubren todas las ligas de P1/P2; el fallback por liga sigue siendo la fuente
+// autoritativa cuando el slug no alcanza (ej. `regular-season`).
+const LEAGUE_SLUG_RULES = [
+    [/^(?:uefa-)?champions-league$/, 'uefa.champions'],
+    [/^(?:uefa-)?europa-conference-league$|^uefa-europa-conference$/, 'uefa.europa.conf'],
+    [/^(?:uefa-)?europa-league$/, 'uefa.europa'],
+    [/^(?:english-)?premier-league$/, 'eng.1'],
+    [/^(?:spanish-)?laliga$/, 'esp.1'],
+    [/^(?:italian-)?serie-a$/, 'ita.1'],
+    [/^(?:german-)?bundesliga$/, 'ger.1'],
+    [/^(?:french-)?ligue-1$/, 'fra.1'],
+    [/^(?:dutch-)?eredivisie$/, 'ned.1'],
+    [/^(?:portuguese-)?primeira-liga$/, 'por.1'],
+    [/^(?:english-)?(?:league-)?championship$/, 'eng.2'],
+    [/^(?:brazilian|brazil)-serie-a$|^brasileirao$/, 'bra.1'],
+    [/^(?:argentine|argentina)-liga-profesional$|^liga-profesional$/, 'arg.1'],
+    [/^(?:mexican-)?liga-mx$/, 'mex.1'],
+    [/^major-league-soccer$|^mls$/, 'usa.1'],
+    [/^(?:colombian-)?primera-a$/, 'col.1'],
+    [/^(?:chilean-)?primera-division$/, 'chi.1'],
+    [/^(?:copa-)?libertadores$/, 'conmebol.libertadores'],
+    [/^(?:copa-)?sudamericana$/, 'conmebol.sudamericana'],
+    [/^(?:belgian|jupiler)-pro-league$/, 'bel.1'],
+    [/^(?:turkish-)?super-lig$/, 'tur.1'],
+    [/^scottish-premiership$/, 'sco.1']
+];
+
+function canonicalLeagueId(value) {
+    const raw = String(value || '').trim().toLowerCase();
+    if (!raw) return null;
+    if (P1.has(raw) || P2.has(raw)) return raw;
+    const slug = raw
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/^\d{4}(?:-\d{2})?-/, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+    for (const [re, id] of LEAGUE_SLUG_RULES) {
+        if (re.test(slug)) return id;
+    }
+    return null;
+}
+
+function canonicalizeEventLeague(ev) {
+    if (!ev || typeof ev !== 'object') return ev;
+    const canonical = canonicalLeagueId(ev.ligaId)
+        || canonicalLeagueId(ev.league?.slug)
+        || canonicalLeagueId(ev.season?.slug);
+    if (!canonical) return ev;
+    const friendly = LEAGUE_NAMES[canonical];
+    if (canonical === ev.ligaId && (!friendly || !ev.ligaNombre || ev.ligaNombre === friendly)) {
+        return ev;
+    }
+    return {
+        ...ev,
+        ligaId: canonical,
+        ligaNombre: friendly || ev.ligaNombre || canonical
+    };
+}
+
+/**
+ * Combina global + fallback por id. Gana la liga de mejor prioridad (menor
+ * número); en empate gana el endpoint específico de liga (sourceRank 1),
+ * porque trae el slug canónico aunque el global venga con slug de temporada.
+ */
+function mergeLiveCandidates(baseEvents, fallbackEvents) {
+    const merged = new Map();
+    const add = (ev, sourceRank) => {
+        if (!ev?.id) return;
+        const canonical = canonicalizeEventLeague(ev);
+        const id = String(canonical.id);
+        const prio = priorityOf(canonical.ligaId);
+        const current = merged.get(id);
+        if (!current
+            || prio < current.prio
+            || (prio === current.prio && sourceRank > current.sourceRank)) {
+            merged.set(id, { ev: canonical, prio, sourceRank });
+        }
+    };
+    (Array.isArray(baseEvents) ? baseEvents : []).forEach(ev => add(ev, 0));
+    (Array.isArray(fallbackEvents) ? fallbackEvents : []).forEach(ev => add(ev, 1));
+    return [...merged.values()].map(x => x.ev);
+}
 const PROBE_PATH = path.join(__dirname, 'data', 'probe_m3_result.json');
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
@@ -107,7 +193,7 @@ function statusFor(info) {
     return 'live';
 }
 function priorityOf(ligaId) {
-    const id = String(ligaId || '').toLowerCase();
+    const id = canonicalLeagueId(ligaId) || String(ligaId || '').toLowerCase();
     if (P1.has(id)) return 1;
     if (P2.has(id)) return 2;
     return 99;
@@ -122,9 +208,11 @@ function excludedLeagueIds() {
 }
 
 function isExcluded(info) {
-    const id = String(info?.ligaId || '').toLowerCase();
-    if (id && excludedLeagueIds().has(id)) return true;
-    const s = `${info?.ligaId || ''} ${info?.ligaNombre || ''}`;
+    const raw = String(info?.ligaId || '').toLowerCase();
+    const canonical = canonicalLeagueId(raw);
+    const excluded = excludedLeagueIds();
+    if ((canonical && excluded.has(canonical)) || (raw && excluded.has(raw))) return true;
+    const s = `${canonical || raw} ${info?.ligaNombre || ''}`;
     return /(u1[5-9]|u2[0-3]|youth|juvenil|reserve|reservas|premier league 2|friendly|amistoso|universit)/i.test(s);
 }
 
@@ -205,13 +293,16 @@ function recentGoalOrRed(info, minute) {
 
 async function selectEligible(list, dbConn, { limit = MAX_HOT } = {}) {
     const candidates = await Promise.all((Array.isArray(list) ? list : [])
-        .map(async (ev, idx) => ({
-            ev,
-            idx,
-            prio: priorityOf(ev.ligaId),
-            no_xgot: await isNoXgot(dbConn, ev.id),
-            infoLite: { ligaId: ev.ligaId, ligaNombre: ev.ligaNombre }
-        })));
+        .map(async (ev, idx) => {
+            const canonical = canonicalizeEventLeague(ev);
+            return {
+                ev: canonical,
+                idx,
+                prio: priorityOf(canonical.ligaId),
+                no_xgot: await isNoXgot(dbConn, canonical.id),
+                infoLite: { ligaId: canonical.ligaId, ligaNombre: canonical.ligaNombre }
+            };
+        }));
     return candidates
         .filter(x => isEligible(x.infoLite))
         .sort((a, b) => (Number(a.no_xgot) - Number(b.no_xgot))
@@ -229,10 +320,11 @@ function eventFromEspnScoreboard(ev, ligaId, ligaNombre) {
     const estado = ev?.status?.type?.detail || comp?.status?.type?.detail || '';
     const state = ev?.status?.type?.state || comp?.status?.type?.state || '';
     if (state !== 'in' || ev?.status?.type?.completed) return null;
+    const canonicalId = canonicalLeagueId(ligaId) || ligaId;
     return {
         id: String(ev.id),
-        ligaId,
-        ligaNombre,
+        ligaId: canonicalId,
+        ligaNombre: LEAGUE_NAMES[canonicalId] || ligaNombre || canonicalId,
         fecha: new Date(ev.date),
         estado,
         esEnVivo: true,
@@ -270,21 +362,20 @@ async function fetchEspnLeagueLive(ligaId) {
 async function getLiveCandidates({ forceLeagues = false } = {}) {
     let base = [];
     try {
-        base = await ESPN.obtenerPartidosGlobal({ soloEnVivo: true });
+        base = (await ESPN.obtenerPartidosGlobal({ soloEnVivo: true }))
+            .map(canonicalizeEventLeague);
     } catch (_) { base = []; }
 
-    const byId = new Map(base.map(ev => [String(ev.id), ev]));
+    let fallback = [];
     if (forceLeagues || !base.length) {
         const leagues = [...P1, ...P2];
         const results = await Promise.allSettled(leagues.map(lg => fetchEspnLeagueLive(lg)));
         for (const r of results) {
             if (r.status !== 'fulfilled') continue;
-            for (const ev of r.value) {
-                if (!byId.has(String(ev.id))) byId.set(String(ev.id), ev);
-            }
+            fallback.push(...r.value);
         }
     }
-    return [...byId.values()];
+    return mergeLiveCandidates(base, fallback);
 }
 
 function probeM3() {
@@ -1270,6 +1361,11 @@ module.exports = {
     nextIntervalMs,
     getLiveCandidates,
     eventFromEspnScoreboard,
+    canonicalLeagueId,
+    canonicalizeEventLeague,
+    mergeLiveCandidates,
+    priorityOf,
+    isEligible,
     persist,
     selectEligible,
     selectWarmCandidates,
