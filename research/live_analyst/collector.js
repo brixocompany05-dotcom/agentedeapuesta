@@ -642,6 +642,9 @@ async function persist(dbConn, matchRow, snapshot, markets, {
                         const limit = await alerts.checkRateLimit(dbConn, {
                             matchId: snapshot.match_id,
                             marketKey: evaluation.market_key,
+                            line: evaluation.line,
+                            selection: evaluation.selection,
+                            verdict: evaluation.verdict,
                             now: Date.parse(createdAt)
                         });
                         if (limit.allowed) {

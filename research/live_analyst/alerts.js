@@ -37,10 +37,48 @@ function esc(s) {
 async function checkRateLimit(dbConn, {
     matchId,
     marketKey,
+    line = null,
+    selection = null,
+    verdict = null,
     now = Date.now(),
     cooldownMs = COOLDOWN_MS,
     maxPerMatch = MAX_ALERTS_PER_MATCH
 } = {}) {
+    // Camino nuevo (collector): dedupe por apuesta, con upgrade permitido.
+    if (verdict) {
+        const previous = await db.getLastAlertForMarket(dbConn, matchId, marketKey, { line, selection });
+        if (previous) {
+            if (previous.verdict === 'ENTRAR') {
+                return {
+                    allowed: false,
+                    reason: 'already_entrar',
+                    previous_verdict: previous.verdict,
+                    last_alert_at: previous.created_at
+                };
+            }
+            if (verdict === 'ENTRAR') {
+                return {
+                    allowed: true,
+                    reason: 'upgrade_no_entrar_a_entrar',
+                    previous_verdict: previous.verdict,
+                    last_alert_at: previous.created_at
+                };
+            }
+            return {
+                allowed: false,
+                reason: 'duplicate_no_entrar',
+                previous_verdict: previous.verdict,
+                last_alert_at: previous.created_at
+            };
+        }
+        const count = await db.countAlertsForMatch(dbConn, matchId);
+        if (count >= maxPerMatch) {
+            return { allowed: false, reason: 'max_alerts_per_match', count };
+        }
+        return { allowed: true, reason: 'new_market', count };
+    }
+
+    // Camino legacy (llamadas sin verdict): conserva cooldown y tope.
     const last = await db.getLastAlertAt(dbConn, matchId, marketKey);
     if (last) {
         const diff = now - Date.parse(last);

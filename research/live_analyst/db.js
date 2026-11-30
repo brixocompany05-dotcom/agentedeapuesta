@@ -237,6 +237,30 @@ async function getLastAlertAt(conn, matchId, marketKey) {
     return row?.created_at || null;
 }
 
+/**
+ * Última alerta de la misma apuesta (partido + mercado + selección + línea).
+ * Se usa para decidir upgrades NO ENTRAR -> ENTRAR sin bloquearlos por el
+ * cooldown genérico.
+ */
+async function getLastAlertForMarket(conn, matchId, marketKey, { line = null, selection = null } = {}) {
+    let sql = `
+        SELECT alert_id, match_id, market_key, selection, line, verdict, created_at
+        FROM alerts
+        WHERE match_id = ? AND market_key = ?
+    `;
+    const args = [String(matchId), String(marketKey)];
+    if (line !== null && line !== undefined) {
+        sql += ' AND line = ?';
+        args.push(Number(line));
+    }
+    if (selection !== null && selection !== undefined) {
+        sql += ' AND selection = ?';
+        args.push(String(selection));
+    }
+    sql += ' ORDER BY created_at DESC LIMIT 1';
+    return _get(conn, sql, args);
+}
+
 async function countAlertsForMatch(conn, matchId) {
     const row = await _get(conn, 'SELECT COUNT(*) AS n FROM alerts WHERE match_id = ?', [String(matchId)]);
     return Number(row?.n || 0);
@@ -473,6 +497,7 @@ module.exports = {
     insertAlertIfAbsent,
     getAlert,
     getLastAlertAt,
+    getLastAlertForMarket,
     countAlertsForMatch,
     markAlertSent,
     markAlertError,
