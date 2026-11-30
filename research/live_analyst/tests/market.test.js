@@ -98,3 +98,16 @@ test('findFixture prefiere el partido live', () => {
     const f = raw.findFixture(fixtures, 'Real Betis', 'Rayo Vallecano');
     assert.equal(f.id, 2);
 });
+
+test('findFixture resuelve abreviaturas brasileñas (Atlético-MG vs Atletico Mineiro)', () => {
+    const fixtures = [{
+        id: 12462087,
+        status: 'in_play',
+        league: { name: 'Brazil Serie A' },
+        teams: { home: { name: 'Atletico Mineiro' }, away: { name: 'Vasco da Gama' } }
+    }];
+    assert.equal(raw.canonicalTeamName('Atlético-MG'), 'atletico mineiro');
+    const f = raw.findFixture(fixtures, 'Atlético-MG', 'Vasco da Gama');
+    assert.ok(f);
+    assert.equal(f.id, 12462087);
+});

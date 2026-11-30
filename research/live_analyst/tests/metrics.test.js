@@ -79,6 +79,15 @@ test('nunca cruza 1H -> 2H', () => {
     assert.equal(d.delta_xgot_home_10, null);
 });
 
+test('stats NULL con ventana válida => stats_missing, nunca exact/scaled', () => {
+    const base = baseRow({ xgot_home: 0.2 });
+    const cur = currentRow({ xgot_home: null });
+    const d = computeDeltas(cur, base);
+    assert.equal(d.delta_window_min, 10);
+    assert.equal(d.delta_quality, 'stats_missing');
+    assert.equal(d.delta_xgot_home_10, null);
+});
+
 test('presión por z-scores y clip', () => {
     const d = {
         delta_xgot_home_10: 0.35,

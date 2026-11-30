@@ -203,6 +203,61 @@ test('las odds no son feature: cambia el precio y no cambia p_model', () => {
     assert.notEqual(a.market_odds, b.market_odds);
 });
 
+test('M2 con stats NULL persiste diagnóstico NO_ALERTA m2_stats_missing', () => {
+    const out = model.evaluateSnapshot(snapshot({
+        minute: 27,
+        delta_quality: 'stats_missing',
+        xgot_home: null,
+        xgot_away: null,
+        pressure_home: null,
+        pressure_away: null
+    }), m2Market(1.8));
+    const m2 = out.find(x => x.market_key === 'HT_UNDER_0_5');
+    assert.ok(m2);
+    assert.equal(m2.verdict, 'NO_ALERTA');
+    assert.equal(m2.passes_context, false);
+    assert.ok(Number.isFinite(m2.p_model));
+    assert.ok(Number.isFinite(m2.fair_odds));
+    assert.ok(m2.reason_codes.includes('m2_stats_missing'));
+    assert.ok(m2.reason_codes.includes('xgot_missing'));
+    assert.ok(m2.reason_codes.includes('stats_missing'));
+    assert.equal(m2.context.stats_missing, true);
+    assert.equal(m2.context.diagnostic_p_model, true);
+});
+
+test('M2 sin baseline tampoco falla en silencio', () => {
+    const out = model.evaluateSnapshot(snapshot({
+        minute: 27,
+        delta_quality: 'missing',
+        pressure_home: null,
+        pressure_away: null
+    }), m2Market(1.8));
+    const m2 = out.find(x => x.market_key === 'HT_UNDER_0_5');
+    assert.ok(m2);
+    assert.equal(m2.verdict, 'NO_ALERTA');
+    assert.ok(m2.reason_codes.includes('m2_stats_missing'));
+    assert.ok(m2.reason_codes.includes('delta_missing'));
+});
+
+test('M2 other_line no se reporta como m2_line_missing', () => {
+    const out = model.evaluateSnapshot(snapshot({
+        minute: 27,
+        delta_xgot_home_10: 0.05,
+        delta_xgot_away_10: 0.02,
+        delta_shots_in_box_home_10: 1,
+        delta_shots_in_box_away_10: 0,
+        delta_big_chances_home_10: 0,
+        delta_big_chances_away_10: 0,
+        pressure_home: -0.3,
+        pressure_away: -0.2
+    }), [], { m2LineMissing: false, m2Status: 'other_line' });
+    const m2 = out.find(x => x.market_key === 'HT_UNDER_0_5');
+    assert.ok(m2);
+    assert.ok(m2.reason_codes.includes('m2_other_line'));
+    assert.equal(m2.reason_codes.includes('m2_line_missing'), false);
+    assert.equal(m2.context.m2_status, 'other_line');
+});
+
 test('ensureModel registra baseline-v0 una sola vez', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'la-model-'));
     const conn = await db.openDb(path.join(dir, 'test.sqlite'));

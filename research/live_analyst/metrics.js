@@ -15,6 +15,16 @@ const DELTA_FIELDS = [
     'dangerous_attacks_home', 'dangerous_attacks_away'
 ];
 
+// Stats mínimos para que la presión (y por lo tanto M1/M2) sea calculable.
+// Si falta cualquiera en el snapshot actual o en el baseline, el delta NO es
+// exact/scaled: se marca stats_missing.
+const REQUIRED_STATS = [
+    'xgot_home', 'xgot_away',
+    'shots_in_box_home', 'shots_in_box_away',
+    'touches_box_home', 'touches_box_away',
+    'sot_home', 'sot_away'
+];
+
 const DEFAULT_SCALES = {
     xgot: { mu: 0, sd: 0.35 },
     touches_box: { mu: 0, sd: 5.0 },
@@ -34,6 +44,10 @@ function _num(v) {
 
 function _ts(row) {
     return row?.source_ts_utc || row?.captured_at_utc || null;
+}
+
+function hasRequiredStats(row) {
+    return REQUIRED_STATS.every(f => _num(row?.[f]) !== null);
 }
 
 /**
@@ -65,7 +79,7 @@ function computeDeltas(current, baseline) {
     const out = {
         delta_window_min: Number(windowMin.toFixed(3)),
         delta_baseline_snapshot_id: baseline.snapshot_id || null,
-        delta_quality: windowMin >= 9 && windowMin <= 11 ? 'exact' : 'scaled'
+        delta_quality: (windowMin >= 9 && windowMin <= 11) ? 'exact' : 'scaled'
     };
     for (const f of DELTA_FIELDS) {
         const a = _num(current[f]);
@@ -73,6 +87,9 @@ function computeDeltas(current, baseline) {
         out[`delta_${f}_10`] = (a !== null && b !== null)
             ? Number(((a - b) * 10 / windowMin).toFixed(6))
             : null;
+    }
+    if (!hasRequiredStats(current) || !hasRequiredStats(baseline)) {
+        out.delta_quality = 'stats_missing';
     }
     return out;
 }
@@ -111,8 +128,10 @@ function computePressure(deltas, scales = DEFAULT_SCALES) {
 
 module.exports = {
     DELTA_FIELDS,
+    REQUIRED_STATS,
     DEFAULT_SCALES,
     clip,
     computeDeltas,
-    computePressure
+    computePressure,
+    hasRequiredStats
 };

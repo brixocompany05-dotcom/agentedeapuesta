@@ -99,7 +99,7 @@ async function main(argv = process.argv.slice(2)) {
         const m2Preds = await count("SELECT COUNT(*) AS n FROM model_predictions WHERE market_key='HT_UNDER_0_5'");
         const m2Alerts = await count("SELECT COUNT(*) AS n FROM alerts WHERE market_key='HT_UNDER_0_5'");
         console.log('\nCobertura M2 (0-0, 20-32, 1H):');
-        console.log(`  snapshots_ventana=${m2Window} con_linea_0.5=${m2WithLine} linea_faltante=${Math.max(0, m2Window - m2WithLine)}`);
+        console.log(`  snapshots_ventana=${m2Window} con_linea_0.5=${m2WithLine} sin_linea_0.5=${Math.max(0, m2Window - m2WithLine)}`);
         console.log(`  predicciones_M2=${m2Preds} alerts_M2=${m2Alerts}`);
 
         console.log('\nModelos:');

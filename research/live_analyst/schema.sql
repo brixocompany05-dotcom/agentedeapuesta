@@ -7,6 +7,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS matches (
   match_id          TEXT PRIMARY KEY,
   source_fixture_id TEXT,
+  five_dollar_fixture_id TEXT,
   league_id         TEXT NOT NULL,
   league_name       TEXT,
   season            TEXT,
@@ -129,6 +130,7 @@ CREATE TABLE IF NOT EXISTS model_predictions (
   passes_price    INTEGER NOT NULL,
   verdict         TEXT NOT NULL,
   model_version   TEXT NOT NULL,
+  reason_codes    TEXT,
   context_json    TEXT NOT NULL,
   created_at      TEXT NOT NULL
 );

@@ -67,7 +67,28 @@ async function initSchema(conn) {
         }
     }
     await conn.exec(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+    // Migración aditiva idempotente para bases ya creadas (SQLite y Turso).
+    await ensureColumn(conn, 'matches', 'five_dollar_fixture_id', 'TEXT');
+    await ensureColumn(conn, 'model_predictions', 'reason_codes', 'TEXT');
     return conn;
+}
+
+/**
+ * ALTER TABLE aditivo idempotente. Si la columna ya existe, SQLite/Turso
+ * responden con un error de columna duplicada que se ignora a propósito.
+ */
+async function ensureColumn(conn, table, column, definition) {
+    const safeTable = String(table).replace(/[^a-zA-Z0-9_]/g, '');
+    const safeColumn = String(column).replace(/[^a-zA-Z0-9_]/g, '');
+    const safeDefinition = String(definition || 'TEXT').replace(/[^a-zA-Z0-9_ ()]/g, '');
+    try {
+        await conn.query(`ALTER TABLE ${safeTable} ADD COLUMN ${safeColumn} ${safeDefinition}`);
+        return true;
+    } catch (err) {
+        const msg = String(err?.message || '');
+        if (/duplicate column|already exists|columna duplicada/i.test(msg)) return false;
+        throw err;
+    }
 }
 
 async function openDb(options = {}) {
@@ -436,6 +457,7 @@ module.exports = {
     SCHEMA_PATH,
     openDb,
     initSchema,
+    ensureColumn,
     withTransaction,
     withSavepoint,
     query,

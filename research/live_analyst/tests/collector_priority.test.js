@@ -86,6 +86,40 @@ test('isNoXgot exige 3 snapshots consecutivos y minuto > 15', async () => {
     }
 });
 
+test('no_xgot se recalcula con el snapshot actual, no queda viejo', () => {
+    const stale = [
+        { minute: 35, xgot_home: 0.2, xgot_away: 0.1 },
+        { minute: 33, xgot_home: null, xgot_away: null },
+        { minute: 31, xgot_home: null, xgot_away: null }
+    ];
+    assert.equal(collector.noXgotFromRows(stale), false);
+    assert.equal(collector.noXgotFromRows(stale.map(r => ({ ...r, xgot_home: null, xgot_away: null }))), true);
+    assert.equal(collector.noXgotFromRows([
+        { minute: 35, xgot_home: null, xgot_away: null },
+        { minute: 33, xgot_home: 0.1, xgot_away: null },
+        { minute: 31, xgot_home: null, xgot_away: null }
+    ]), false);
+});
+
+test('selectWarmCandidates captura 10-19 0-0 sin invadir hot', () => {
+    const prev = process.env.LA_EXCLUDED_LEAGUES;
+    process.env.LA_EXCLUDED_LEAGUES = 'chi.1';
+    try {
+        const events = [
+            { id: 'w1', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: "12'", local: { goles: 0 }, visitante: { goles: 0 } },
+            { id: 'w2', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: "25'", local: { goles: 0 }, visitante: { goles: 0 } },
+            { id: 'w3', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: "14'", local: { goles: 1 }, visitante: { goles: 0 } },
+            { id: 'w4', ligaId: 'chi.1', ligaNombre: 'Chile', estado: "12'", local: { goles: 0 }, visitante: { goles: 0 } }
+        ];
+        const selected = collector.selectWarmCandidates(events, new Set());
+        assert.deepEqual(selected.map(e => e.id), ['w1']);
+        assert.equal(collector.selectWarmCandidates(events, new Set(['w1'])).length, 0);
+    } finally {
+        if (prev === undefined) delete process.env.LA_EXCLUDED_LEAGUES;
+        else process.env.LA_EXCLUDED_LEAGUES = prev;
+    }
+});
+
 test('selectEligible deja no_xgot al final y libera slot max_hot', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);

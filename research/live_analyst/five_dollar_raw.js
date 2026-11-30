@@ -21,11 +21,29 @@ const BASE_URL = 'https://api.5dollarfootballapi.com/v1';
 const MIN_GAP_MS = 1200;
 const FIXTURES_TTL_MS = 5 * 60 * 1000;
 const ODDS_TTL_MS = 90 * 1000;
+const LATE_WINDOW_LOOKBACK_MS = 6 * 60 * 60 * 1000;
 
 let lastCall = 0;
 let callCount = 0;
+// Dos ventanas: "today" (00:00–24:00 UTC) y "late" (18:00 ayer–18:00 hoy),
+// para no perder partidos que arrancaron antes de medianoche UTC y siguen live.
 let fixturesCache = { ts: 0, data: null };
+let lateFixturesCache = { ts: 0, data: null };
 const oddsCache = new Map();
+
+function utcDayStartMs(now = Date.now()) {
+    const d = new Date(now);
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
+
+function fixtureWindow(lateWindow = false, now = Date.now()) {
+    const today = utcDayStartMs(now);
+    const start = lateWindow ? today - LATE_WINDOW_LOOKBACK_MS : today;
+    return {
+        start_time: Math.floor(start / 1000),
+        end_time: Math.floor((start + 24 * 60 * 60 * 1000) / 1000)
+    };
+}
 
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
@@ -68,7 +86,9 @@ async function fetchJson(endpoint, { retries = 3, timeoutMs = 10000 } = {}) {
             continue;
         }
         if (!res.ok) {
-            throw new Error(`5Dollar HTTP ${res.status} en ${endpoint}`);
+            const err = new Error(`5Dollar HTTP ${res.status} en ${endpoint}`);
+            err.status = res.status;
+            throw err;
         }
         const json = await res.json();
         if (json?.success !== 1) throw new Error(`5Dollar success!=1 en ${endpoint}`);
@@ -77,18 +97,23 @@ async function fetchJson(endpoint, { retries = 3, timeoutMs = 10000 } = {}) {
     throw lastError || new Error(`5Dollar falló en ${endpoint}`);
 }
 
-async function getFixtures({ force = false } = {}) {
-    if (!force && fixturesCache.data && (Date.now() - fixturesCache.ts) < FIXTURES_TTL_MS) {
-        return fixturesCache.data;
+async function getFixtures({ force = false, lateWindow = false } = {}) {
+    const cache = lateWindow ? lateFixturesCache : fixturesCache;
+    if (!force && cache.data && (Date.now() - cache.ts) < FIXTURES_TTL_MS) {
+        return cache.data;
     }
+    const window = fixtureWindow(lateWindow);
     const all = [];
     for (let page = 1; page <= 3; page++) {
-        const json = await fetchJson(`/fixtures?per_page=100&page=${page}`);
+        const qs = `per_page=100&page=${page}&start_time=${window.start_time}&end_time=${window.end_time}`;
+        const json = await fetchJson(`/fixtures?${qs}`);
         const batch = Array.isArray(json.data) ? json.data : [];
         all.push(...batch);
         if (!json.pagination?.has_more) break;
     }
-    fixturesCache = { ts: Date.now(), data: all };
+    const next = { ts: Date.now(), data: all };
+    if (lateWindow) lateFixturesCache = next;
+    else fixturesCache = next;
     return all;
 }
 
@@ -96,7 +121,7 @@ function findFixture(fixtures, home, away, { preferLive = true } = {}) {
     const candidates = (Array.isArray(fixtures) ? fixtures : []).filter(f => {
         const h = f?.teams?.home?.name || '';
         const a = f?.teams?.away?.name || '';
-        return FIVE.coincideEquipo(h, home) && FIVE.coincideEquipo(a, away);
+        return teamsMatch(h, home) && teamsMatch(a, away);
     });
     if (!candidates.length) return null;
     if (preferLive) {
@@ -104,6 +129,33 @@ function findFixture(fixtures, home, away, { preferLive = true } = {}) {
         if (live) return live;
     }
     return candidates[0];
+}
+
+const TEAM_ALIASES = new Map([
+    ['atletico mg', 'atletico mineiro'],
+    ['atletico mineiro', 'atletico mineiro'],
+    ['athletico pr', 'athletico paranaense'],
+    ['athletico paranaense', 'athletico paranaense']
+]);
+
+function canonicalTeamName(name) {
+    const key = String(name || '')
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[\s._-]+/g, ' ');
+    return TEAM_ALIASES.get(key) || name;
+}
+
+/**
+ * 5Dollar suele abreviar clubes brasileños (Atletico Mineiro vs Atlético-MG).
+ * El normalizador compartido descarta tokens de 2 letras y "atletico", así que
+ * acá se resuelven esos alias antes de rendirse.
+ */
+function teamsMatch(a, b) {
+    if (FIVE.coincideEquipo(a, b)) return true;
+    return FIVE.coincideEquipo(canonicalTeamName(a), canonicalTeamName(b));
 }
 
 async function getOdds(fixtureId) {
@@ -290,11 +342,17 @@ function m3Keys(oddsData) {
 }
 
 function stats() {
-    return { calls: callCount, lastCall, fixturesCached: Boolean(fixturesCache.data) };
+    return {
+        calls: callCount,
+        lastCall,
+        fixturesCached: Boolean(fixturesCache.data),
+        lateFixturesCached: Boolean(lateFixturesCache.data)
+    };
 }
 
 function clearCache() {
     fixturesCache = { ts: 0, data: null };
+    lateFixturesCache = { ts: 0, data: null };
     oddsCache.clear();
     lastCall = 0;
     callCount = 0;
@@ -303,9 +361,12 @@ function clearCache() {
 module.exports = {
     BASE_URL,
     MIN_GAP_MS,
+    LATE_WINDOW_LOOKBACK_MS,
     fetchJson,
     getFixtures,
     findFixture,
+    canonicalTeamName,
+    teamsMatch,
     getOdds,
     bet365Odds,
     extractM1,
@@ -316,5 +377,6 @@ module.exports = {
     m3Keys,
     validPrice,
     stats,
-    clearCache
+    clearCache,
+    fixtureWindow
 };

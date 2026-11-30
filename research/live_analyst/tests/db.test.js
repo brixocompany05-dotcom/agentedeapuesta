@@ -238,6 +238,24 @@ test('lock persistente impide dos dueños y se libera por owner', async () => {
     }
 });
 
+test('migración aditiva de columnas es idempotente en SQLite', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        await conn.query('ALTER TABLE matches DROP COLUMN five_dollar_fixture_id');
+        await conn.query('ALTER TABLE model_predictions DROP COLUMN reason_codes');
+        await db.initSchema(conn);
+        await db.initSchema(conn);
+        const matchCols = (await db.query(conn, 'PRAGMA table_info(matches)')).rows.map(r => r.name);
+        const predCols = (await db.query(conn, 'PRAGMA table_info(model_predictions)')).rows.map(r => r.name);
+        assert.ok(matchCols.includes('five_dollar_fixture_id'));
+        assert.ok(predCols.includes('reason_codes'));
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('transacción hace rollback si falla una parte', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);

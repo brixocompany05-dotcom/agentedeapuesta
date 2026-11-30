@@ -146,6 +146,38 @@ test('openDb rechaza configuración Turso parcial', async () => {
     }
 });
 
+test('initSchema agrega columnas y tolera duplicados en Turso mock', async () => {
+    let phase = 0;
+    const alterStatements = [];
+    const fetchImpl = async (_url, init) => {
+        const body = JSON.parse(init.body);
+        const sqls = (body.requests || [])
+            .filter(r => r.type === 'execute')
+            .map(r => r.stmt.sql);
+        const alters = sqls.filter(s => /^ALTER TABLE/i.test(s));
+        if (alters.length) {
+            alterStatements.push(...alters);
+            if (phase > 0) {
+                return response({
+                    results: [{ type: 'error', error: { message: 'duplicate column name: x' } }]
+                });
+            }
+        }
+        return response({
+            baton: null,
+            results: (body.requests || []).map(r => r.type === 'execute'
+                ? executeResult()
+                : { type: 'ok', response: { type: 'close' } })
+        });
+    };
+    const conn = new TursoConnection({ url: 'https://demo.turso.io', token: 't', fetchImpl });
+    await db.initSchema(conn);
+    phase = 1;
+    await db.initSchema(conn);
+    assert.ok(alterStatements.some(s => /ADD COLUMN five_dollar_fixture_id/.test(s)));
+    assert.ok(alterStatements.some(s => /ADD COLUMN reason_codes/.test(s)));
+});
+
 test('maneja error SQL y HTTP', async () => {
     const sqlError = new TursoConnection({
         url: 'https://demo.turso.io',

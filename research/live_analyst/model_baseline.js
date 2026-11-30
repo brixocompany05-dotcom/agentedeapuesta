@@ -10,6 +10,7 @@
  */
 
 const db = require('./db');
+const metrics = require('./metrics');
 
 const MODEL_VERSION = 'baseline-v0';
 
@@ -187,11 +188,16 @@ function _contextJson(snapshot, extra) {
 function evaluateSnapshot(snapshot, markets, opts = {}) {
     const params = getParams(opts.params || {});
     const out = [];
-    if (!snapshot || snapshot.delta_quality === 'missing') return out;
+    if (!snapshot) return out;
 
     const scoreHome = num(snapshot.score_home) ?? 0;
     const scoreAway = num(snapshot.score_away) ?? 0;
     const minute = num(snapshot.minute) ?? 0;
+    const deltaMissing = snapshot.delta_quality === 'missing';
+    const statsMissing = snapshot.delta_quality === 'stats_missing'
+        || deltaMissing
+        || !metrics.hasRequiredStats(snapshot);
+    const xgotMissing = num(snapshot.xgot_home) === null || num(snapshot.xgot_away) === null;
     const mu = num(params.mu_league_total) ?? 2.60;
     const homeShare = num(params.home_share) ?? 0.54;
     const mu1H = num(params.mu_1H_share) ?? 0.45;
@@ -222,7 +228,8 @@ function evaluateSnapshot(snapshot, markets, opts = {}) {
         const market = _marketFor(markets, 'OVER_CURRENT_PLUS_0_5', 'over', line);
         const fairOdds = (p !== null && Number.isFinite(p) && p > 0) ? 1 / p : null;
         const minOdds = fairOdds !== null ? fairOdds * params.price_buffer : null;
-        const canPersist = minute >= params.m1_min_minute
+        const canPersist = !deltaMissing
+            && minute >= params.m1_min_minute
             && minute <= params.m1_max_minute
             && p !== null
             && Number.isFinite(p)
@@ -239,6 +246,8 @@ function evaluateSnapshot(snapshot, markets, opts = {}) {
                 ? 'NO_ALERTA'
                 : (price.market_odds === null ? 'NO_ALERTA' : (price.passes_price ? 'ENTRAR' : 'NO ENTRAR - mal precio'));
             const reasons = [];
+            if (statsMissing) reasons.push('stats_missing');
+            if (xgotMissing) reasons.push('xgot_missing');
             if (!contextOk) reasons.push('context');
             if (price.market_odds === null) reasons.push('no_price');
             else if (!price.price_in_range) reasons.push('price_out_of_range');
@@ -283,22 +292,70 @@ function evaluateSnapshot(snapshot, markets, opts = {}) {
             p = Math.exp(-lambdaHt);
         }
         const market = _marketFor(markets, 'HT_UNDER_0_5', 'under', 0.5);
+        const m2LineMissing = Boolean(opts.m2LineMissing);
+        const m2Status = opts.m2Status
+            || (m2LineMissing ? 'line_missing' : (market ? 'line_0.5' : null));
         const fairOdds = (p !== null && Number.isFinite(p) && p > 0) ? 1 / p : null;
         const minOdds = fairOdds !== null ? fairOdds * params.price_buffer : null;
         if (p === null || !Number.isFinite(p) || p <= 0
             || !Number.isFinite(fairOdds) || !Number.isFinite(minOdds)) {
+            // No hay presión calculable (stats NULL). Persistimos igual una fila
+            // diagnóstica NO_ALERTA para que el silencio sea auditable.
+            const diagP = 0.5;
+            const diagFair = 2.0;
+            const diagMin = diagFair * params.price_buffer;
+            const price = _priceResult(market, diagP, params);
+            const reasons = ['m2_stats_missing'];
+            if (deltaMissing) reasons.push('delta_missing');
+            if (statsMissing) reasons.push('stats_missing');
+            if (xgotMissing) reasons.push('xgot_missing');
+            if (m2LineMissing) reasons.push('m2_line_missing');
+            if (m2Status === 'other_line') reasons.push('m2_other_line');
+            out.push({
+                market_key: 'HT_UNDER_0_5',
+                selection: 'under',
+                line: 0.5,
+                minute,
+                p_model: diagP,
+                fair_odds: diagFair,
+                min_odds: diagMin,
+                market_odds: price.market_odds,
+                edge_pct: null,
+                passes_context: false,
+                passes_price: false,
+                verdict: 'NO_ALERTA',
+                confidence: 'BAJA',
+                reason_codes: reasons,
+                context: _contextJson(snapshot, {
+                    pressure_total: null,
+                    dominance: null,
+                    xgot_total_10: ctx.xgotTotal,
+                    shots_in_box_total_10: ctx.shotsBoxTotal,
+                    big_chances_total_10: ctx.bigTotal,
+                    stats_missing: true,
+                    delta_missing: deltaMissing,
+                    diagnostic_p_model: true,
+                    m2_line_missing: m2LineMissing,
+                    m2_status: m2Status,
+                    xgot_missing: xgotMissing,
+                    line: 0.5
+                }),
+                model_version: MODEL_VERSION
+            });
             return out;
         }
         const price = _priceResult(market, p, params);
         const contextOk = p >= params.m2_threshold
             && Object.values(ctx.checks).every(Boolean);
-        const m2LineMissing = Boolean(opts.m2LineMissing);
         const verdict = !contextOk
             ? 'NO_ALERTA'
             : (price.market_odds === null ? 'NO_ALERTA' : (price.passes_price ? 'ENTRAR' : 'NO ENTRAR - mal precio'));
         const reasons = [];
+        if (statsMissing) reasons.push('stats_missing');
+        if (xgotMissing) reasons.push('xgot_missing');
         if (!contextOk) reasons.push('context');
         if (m2LineMissing) reasons.push('m2_line_missing');
+        if (m2Status === 'other_line') reasons.push('m2_other_line');
         if (price.market_odds === null) reasons.push('no_price');
         else if (!price.price_in_range) reasons.push('price_out_of_range');
         else if (!price.passes_price) reasons.push('price_below_min');
@@ -323,7 +380,10 @@ function evaluateSnapshot(snapshot, markets, opts = {}) {
                 xgot_total_10: ctx.xgotTotal,
                 shots_in_box_total_10: ctx.shotsBoxTotal,
                 big_chances_total_10: ctx.bigTotal,
+                stats_missing: statsMissing,
                 m2_line_missing: m2LineMissing,
+                m2_status: m2Status,
+                xgot_missing: xgotMissing,
                 line: 0.5
             }),
             model_version: MODEL_VERSION
