@@ -112,7 +112,10 @@ function _m1Context(snapshot, params, recentOverride) {
     const shotsTotal = _sum(num(snapshot.delta_shots_home_10), num(snapshot.delta_shots_away_10));
     // Tier 4 (solo boxscore ESPN, sin commentary): no hay xG ni tiros al área,
     // así que los gates de xGOT/tiros al área se reemplazan por SOT y tiros.
-    const isEspnFallback = snapshot.pressure_source === 'espn_fallback';
+    // Compatibilidad: snapshots legacy sin fuentes por lado asumen Tier 4 puro.
+    const isEspnFallback = snapshot.pressure_source === 'espn_fallback'
+        && (snapshot.pressure_source_home ?? 'espn_fallback') === 'espn_fallback'
+        && (snapshot.pressure_source_away ?? 'espn_fallback') === 'espn_fallback';
     const pressureTotal = _sum(num(snapshot.pressure_home), num(snapshot.pressure_away));
     const recent = recentOverride !== undefined
         ? Boolean(recentOverride)
@@ -157,7 +160,10 @@ function _m2Context(snapshot, params) {
     const shotsTotal = _sum(num(snapshot.delta_shots_home_10), num(snapshot.delta_shots_away_10));
     // Tier 4 (solo boxscore ESPN, sin commentary): sin xG ni tiros al área ni
     // ocasiones claras, los gates se reemplazan por SOT y tiros totales.
-    const isEspnFallback = snapshot.pressure_source === 'espn_fallback';
+    // Compatibilidad: snapshots legacy sin fuentes por lado asumen Tier 4 puro.
+    const isEspnFallback = snapshot.pressure_source === 'espn_fallback'
+        && (snapshot.pressure_source_home ?? 'espn_fallback') === 'espn_fallback'
+        && (snapshot.pressure_source_away ?? 'espn_fallback') === 'espn_fallback';
     // Bloqueo duro: si cualquier fuente detectó una ocasión clara, palo o
     // penal errado en los últimos 10', M2 no es válido.
     const bigFotMob = _sumAvailable(snapshot.delta_big_chances_home_10, snapshot.delta_big_chances_away_10);

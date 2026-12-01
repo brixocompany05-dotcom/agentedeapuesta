@@ -74,6 +74,9 @@ async function initSchema(conn) {
     // Fallback ESPN + escalera de presión (aditivas e idempotentes).
     for (const [column, definition] of [
         ['pressure_source', 'TEXT'],
+        ['pressure_source_home', 'TEXT'],
+        ['pressure_source_away', 'TEXT'],
+        ['telemetria_disponible', 'INTEGER'],
         ['delta_xg_home_10', 'REAL'],
         ['delta_xg_away_10', 'REAL'],
         ['delta_shots_home_10', 'REAL'],
@@ -457,6 +460,18 @@ async function getLastSnapshots(conn, matchId, limit = 3) {
     `, [String(matchId), Number(limit)]);
 }
 
+async function getPendingAlerts(conn, limit = 10) {
+    return _rows(conn, `
+        SELECT * FROM alerts
+        WHERE status = 'open'
+          AND sent_at IS NULL
+          AND valid_until > ?
+          AND (send_error IS NULL OR send_error <> 'dry_run')
+        ORDER BY created_at ASC
+        LIMIT ?
+    `, [nowIso(), Number(limit)]);
+}
+
 async function getPendingMatches(conn, sinceIso, limit = 12) {
     return _rows(conn, `
         SELECT * FROM matches
@@ -632,6 +647,7 @@ module.exports = {
     getMatch,
     getRecentSnapshots,
     getLastSnapshots,
+    getPendingAlerts,
     getPendingMatches,
     updateMatchHT,
     updateMatchFT,

@@ -422,6 +422,9 @@ function snapshotRowFromInfo(info, match, fotmobLive) {
     const fm = fotmobLive || {};
     const cv = info.contextoVivo || {};
     const tieneComentario = Boolean(cv.tieneComentario);
+    // Sin telemetría, los contadores de boxscore de ESPN quedan en 0 por
+    // defecto; no deben interpretarse como datos reales.
+    const tel = info?.telemetriaDisponible !== false;
     const scoreHome = num(info?.local?.goles) ?? 0;
     const scoreAway = num(info?.visitante?.goles) ?? 0;
 
@@ -434,10 +437,10 @@ function snapshotRowFromInfo(info, match, fotmobLive) {
         const boxFromText = tieneComentario
             ? (pick('ocasionClaraL', 'ocasionClaraV') ?? 0) + (pick('tirosAreaL', 'tirosAreaV') ?? 0)
             : null;
+        // ESPN ya incrementa ocasionClara al detectar palo o penal errado;
+        // sumarlos otra vez duplicaría la señal.
         const bigFromText = tieneComentario
             ? (pick('ocasionClaraL', 'ocasionClaraV') ?? 0)
-                + (pick('palosL', 'palosV') ?? 0)
-                + (pick('penalErradoL', 'penalErradoV') ?? 0)
             : null;
         return {
             xgText: tieneComentario ? pick('xgShotL', 'xgShotV') : null,
@@ -472,10 +475,10 @@ function snapshotRowFromInfo(info, match, fotmobLive) {
         xg_away: num(fm.xgV),
         xgot_home: num(fm.xgotL),
         xgot_away: num(fm.xgotV),
-        shots_home: num(sl.totalShots),
-        shots_away: num(sv.totalShots),
-        sot_home: num(sl.shotsOnTarget),
-        sot_away: num(sv.shotsOnTarget),
+        shots_home: tel ? num(sl.totalShots) : null,
+        shots_away: tel ? num(sv.totalShots) : null,
+        sot_home: tel ? num(sl.shotsOnTarget) : null,
+        sot_away: tel ? num(sv.shotsOnTarget) : null,
         shots_in_box_home: num(fm.shotsInBoxL),
         shots_in_box_away: num(fm.shotsInBoxV),
         big_chances_home: num(fm.bigChancesL),
@@ -484,8 +487,8 @@ function snapshotRowFromInfo(info, match, fotmobLive) {
         big_chances_missed_away: num(fm.bigChancesMissedV),
         touches_box_home: num(fm.touchesBoxL),
         touches_box_away: num(fm.touchesBoxV),
-        corners_home: num(sl.wonCorners),
-        corners_away: num(sv.wonCorners),
+        corners_home: tel ? num(sl.wonCorners) : null,
+        corners_away: tel ? num(sv.wonCorners) : null,
         possession_home: num(sl.possessionPct),
         possession_away: num(sv.possessionPct),
         dangerous_attacks_home: num(sl.dangerousAttacks),
@@ -527,6 +530,9 @@ function snapshotRowFromInfo(info, match, fotmobLive) {
         pressure_home: null,
         pressure_away: null,
         pressure_source: null,
+        pressure_source_home: null,
+        pressure_source_away: null,
+        telemetria_disponible: tel ? 1 : 0,
         data_quality: 'missing',
         raw_json: null,
         created_at: capturedAt
@@ -553,6 +559,8 @@ async function enrichSnapshotWithDeltas(dbConn, snapshot) {
     snapshot.pressure_home = pressure.pressure_home;
     snapshot.pressure_away = pressure.pressure_away;
     snapshot.pressure_source = pressure.pressure_source;
+    snapshot.pressure_source_home = pressure.pressure_source_home;
+    snapshot.pressure_source_away = pressure.pressure_source_away;
     return { baseline, delta, pressure };
 }
 
@@ -593,7 +601,7 @@ async function persist(dbConn, matchRow, snapshot, {
         // No pisar HT/FT ya guardados con null en un update posterior.
         const existing = await db.getMatch(dbConn, matchRow.match_id);
         const merged = { ...matchRow };
-        for (const k of ['ht_home', 'ht_away', 'ft90_home', 'ft90_away', 'ft_home', 'ft_away', 'first_goal_minute']) {
+        for (const k of ['ht_home', 'ht_away', 'ft90_home', 'ft90_away', 'ft_home', 'ft_away', 'first_goal_minute', 'closed_at']) {
             if ((merged[k] === null || merged[k] === undefined) && existing && existing[k] !== null && existing[k] !== undefined) {
                 merged[k] = existing[k];
             }
@@ -708,6 +716,7 @@ async function processLiveMatch(dbConn, event, opts = {}) {
         espn: opts.deps?.espn || ESPN,
         fotmob: opts.deps?.fotmob || FOTMOB
     };
+    const errorSink = Array.isArray(opts.errorSink) ? opts.errorSink : null;
     const info = await deps.espn.obtenerResumenEnVivoESPN(event.id, {
         usarFiveDollar: false,
         usarFotMob: false,
@@ -783,7 +792,13 @@ async function processLiveMatch(dbConn, event, opts = {}) {
 
     const delivery = [];
     for (const alertRow of (persisted.alerts || [])) {
-        delivery.push(await alerts.deliverAlert(dbConn, alertRow));
+        try {
+            delivery.push(await alerts.deliverAlert(dbConn, alertRow));
+        } catch (err) {
+            const msg = `alert_${alertRow.alert_id}: ${err.message}`;
+            if (errorSink) errorSink.push(msg);
+            delivery.push({ status: 'error', error: msg });
+        }
     }
 
     // Recalcular no_xgot con el snapshot recién persistido (no con los 3 previos).
@@ -807,11 +822,12 @@ async function processLiveMatch(dbConn, event, opts = {}) {
     };
 }
 
-async function settlePendingMatches(dbConn, processedIds) {
+async function settlePendingMatches(dbConn, processedIds, deadline = Infinity) {
     const since = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
     const pending = await db.getPendingMatches(dbConn, since, MAX_PENDING);
     const results = [];
     for (const match of pending) {
+        if (Date.now() > deadline) break;
         if (processedIds.has(String(match.match_id))) continue;
         try {
             const info = await ESPN.obtenerResumenEnVivoESPN(match.match_id, {
@@ -856,9 +872,27 @@ async function settlePendingMatches(dbConn, processedIds) {
     return results;
 }
 
+async function sweepPendingAlerts(dbConn, deadline, errors) {
+    try {
+        const pendientes = await db.getPendingAlerts(dbConn, 10);
+        for (const alertRow of pendientes) {
+            if (Date.now() > deadline) break;
+            try {
+                await alerts.deliverAlert(dbConn, alertRow);
+            } catch (err) {
+                errors.push(`alert_sweep_${alertRow.alert_id}: ${err.message}`);
+            }
+        }
+    } catch (err) {
+        errors.push(`alert_sweep: ${err.message}`);
+    }
+}
+
 async function runCycle(dbConn, opts = {}) {
     const startedAt = nowIso();
     const runId = crypto.randomUUID();
+    // Presupuesto suave: si el tick se alarga, el resto queda para el próximo.
+    const deadline = Date.now() + 90_000;
     const errors = [];
     const notes = {};
     let snapshotsWritten = 0;
@@ -893,6 +927,9 @@ async function runCycle(dbConn, opts = {}) {
     } catch (err) {
         errors.push(`model_registry: ${err.message}`);
     }
+
+    // Reintento liviano de alertas que quedaron sin enviar en ticks previos.
+    await sweepPendingAlerts(dbConn, deadline, errors);
 
     try {
         live = await getLiveCandidates();
@@ -936,8 +973,12 @@ async function runCycle(dbConn, opts = {}) {
 
         // 1) Baseline temprano: stats/estado.
         for (const ev of warm) {
+            if (Date.now() > deadline) {
+                notes.budget_exhausted = 'warm';
+                break;
+            }
             try {
-                const res = await processLiveMatch(dbConn, ev, { ...opts, warmOnly: true });
+                const res = await processLiveMatch(dbConn, ev, { ...opts, warmOnly: true, errorSink: errors });
                 if (res.skipped) {
                     notes.warm_skipped = (notes.warm_skipped || 0) + 1;
                     continue;
@@ -961,8 +1002,12 @@ async function runCycle(dbConn, opts = {}) {
 
         // 2) Captura normal hot: solo ESPN/FotMob stats.
         for (const ev of hot) {
+            if (Date.now() > deadline) {
+                notes.budget_exhausted = 'hot';
+                break;
+            }
             try {
-                const res = await processLiveMatch(dbConn, ev, opts);
+                const res = await processLiveMatch(dbConn, ev, { ...opts, errorSink: errors });
                 if (res.skipped) {
                     notes.skipped = (notes.skipped || 0) + 1;
                     continue;
@@ -1007,7 +1052,7 @@ async function runCycle(dbConn, opts = {}) {
 
     // Cierre de partidos que ya no aparecen en el scoreboard live.
     try {
-        const pending = await settlePendingMatches(dbConn, processed);
+        const pending = await settlePendingMatches(dbConn, processed, deadline);
         notes.pending_settled = pending.length;
         snapshotsWritten += pending.length;
     } catch (err) {
@@ -1140,6 +1185,7 @@ module.exports = {
     eventMinuteValue,
     isExcluded,
     processLiveMatch,
+    sweepPendingAlerts,
     matchRowFromInfo,
     snapshotRowFromInfo,
     qualityFor

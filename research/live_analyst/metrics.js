@@ -28,6 +28,14 @@ const CORE_STATS = [
     'sot_home', 'sot_away'
 ];
 
+// Tier FotMob con xG pero sin xGOT: mismas señales de área, puente xG.
+const CORE_XG_STATS = [
+    'xg_home', 'xg_away',
+    'shots_in_box_home', 'shots_in_box_away',
+    'touches_box_home', 'touches_box_away',
+    'sot_home', 'sot_away'
+];
+
 // Fallback ESPN: stats de boxscore que llegan aunque FotMob no cubra el partido.
 const ESPN_FALLBACK_STATS = [
     'sot_home', 'sot_away',
@@ -74,7 +82,12 @@ function hasCoreStats(row) {
     return CORE_STATS.every(f => _num(row?.[f]) !== null);
 }
 
+function hasFotMobXgStats(row) {
+    return CORE_XG_STATS.every(f => _num(row?.[f]) !== null);
+}
+
 function hasEspnFallbackStats(row) {
+    if (row?.telemetria_disponible === 0 || row?.telemetria_disponible === false) return false;
     return ESPN_FALLBACK_STATS.every(f => _num(row?.[f]) !== null);
 }
 
@@ -83,7 +96,7 @@ function hasEspnFallbackStats(row) {
  * FotMob completo o el fallback ESPN de boxscore.
  */
 function hasRequiredStats(row) {
-    return hasCoreStats(row) || hasEspnFallbackStats(row);
+    return hasCoreStats(row) || hasFotMobXgStats(row) || hasEspnFallbackStats(row);
 }
 
 /**
@@ -229,7 +242,9 @@ function computePressureTiered(deltas, scales = DEFAULT_SCALES) {
         dominance: (pressureHome !== null && pressureAway !== null)
             ? Number((pressureHome - pressureAway).toFixed(6))
             : null,
-        pressure_source: pressureSource
+        pressure_source: pressureSource,
+        pressure_source_home: home.source,
+        pressure_source_away: away.source
     };
 }
 
@@ -251,6 +266,7 @@ module.exports = {
     DELTA_FIELDS,
     REQUIRED_STATS,
     CORE_STATS,
+    CORE_XG_STATS,
     ESPN_FALLBACK_STATS,
     DEFAULT_SCALES,
     ESPN_FALLBACK_SCALES,
@@ -259,6 +275,7 @@ module.exports = {
     computePressure,
     computePressureTiered,
     hasCoreStats,
+    hasFotMobXgStats,
     hasEspnFallbackStats,
     hasRequiredStats
 };

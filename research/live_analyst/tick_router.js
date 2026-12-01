@@ -15,7 +15,7 @@ require('./env').loadEnv();
 const db = require('./db');
 
 const LOCK_KEY = 'live_analyst_tick';
-const LOCK_TTL_MS = 5 * 60 * 1000;
+const LOCK_TTL_MS = 10 * 60 * 1000;
 
 let inFlight = false;
 

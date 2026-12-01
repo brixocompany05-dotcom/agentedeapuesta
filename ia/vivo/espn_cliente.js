@@ -28,6 +28,15 @@ const TTL_FORMA_MS = 10 * 60 * 1000;
 const cacheTablaLiga = new Map();
 const TTL_TABLA_MS = 6 * 3600 * 1000;
 
+// Barrido simple: evita crecimiento sin límite en procesos 24/7 (Render).
+function purgeExpiredCache(map, isExpired) {
+    if (map.size <= 200) return;
+    const now = Date.now();
+    for (const [key, value] of map) {
+        if (isExpired(value, now)) map.delete(key);
+    }
+}
+
 function norm(t) {
     return String(t || '')
         .toLowerCase()
@@ -498,6 +507,7 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
     if (!teamId) return { pj: 0, gfMedio: null, gcMedio: null, victorias: 0, empates: 0, derrotas: 0 };
     const cached = cacheForma.get(teamId);
     if (cached && Date.now() - cached.ts < TTL_FORMA_MS) return cached.data;
+    if (cached) cacheForma.delete(teamId);
 
     const eventos = await obtenerAgendaEquipoESPN(teamId);
     const ahora = Date.now();
@@ -509,6 +519,7 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
     if (!finalizados.length) {
         const vacio = { pj: 0, gfMedio: null, gcMedio: null, victorias: 0, empates: 0, derrotas: 0 };
         cacheForma.set(teamId, { ts: Date.now(), data: vacio });
+        purgeExpiredCache(cacheForma, (v, now) => (now - v.ts) >= TTL_FORMA_MS);
         return vacio;
     }
 
@@ -650,6 +661,7 @@ async function obtenerFormaEquipoESPN(teamId, limite = 10) {
     };
     res.fatigado = Boolean((res.diasDescanso !== null && res.diasDescanso <= 3.3) || res.partidos14d >= 4);
     cacheForma.set(teamId, { ts: Date.now(), data: res });
+    purgeExpiredCache(cacheForma, (v, now) => (now - v.ts) >= TTL_FORMA_MS);
     return res;
 }
 
@@ -676,24 +688,28 @@ async function obtenerTablaLigaESPN(ligaId, idLocal = null, nombreLocal = '', id
     const hit = cacheTablaLiga.get(slug);
     if (hit && (Date.now() - hit.ts) < TTL_TABLA_MS) {
         entries = hit.entries;
-    } else if (!process.env.NODE_TEST_CONTEXT || opts.fetchOverride) {
-        try {
-            const url = `https://site.web.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(slug)}/standings`;
-            let data = null;
-            if (opts.fetchOverride) {
-                data = await opts.fetchOverride(url);
-            } else {
-                const resp = await fetchConTimeout(url, {}, 4500, 1);
-                if (resp?.ok) data = await resp.json().catch(() => null);
-            }
-            const grp = Array.isArray(data?.children) && data.children[0]?.standings?.entries?.length
-                ? data.children[0].standings.entries
-                : (Array.isArray(data?.standings?.entries) ? data.standings.entries : []);
-            if (grp.length) {
-                entries = grp;
-                cacheTablaLiga.set(slug, { ts: Date.now(), entries });
-            }
-        } catch (_) {}
+    } else {
+        if (hit) cacheTablaLiga.delete(slug);
+        if (!process.env.NODE_TEST_CONTEXT || opts.fetchOverride) {
+            try {
+                const url = `https://site.web.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(slug)}/standings`;
+                let data = null;
+                if (opts.fetchOverride) {
+                    data = await opts.fetchOverride(url);
+                } else {
+                    const resp = await fetchConTimeout(url, {}, 4500, 1);
+                    if (resp?.ok) data = await resp.json().catch(() => null);
+                }
+                const grp = Array.isArray(data?.children) && data.children[0]?.standings?.entries?.length
+                    ? data.children[0].standings.entries
+                    : (Array.isArray(data?.standings?.entries) ? data.standings.entries : []);
+                if (grp.length) {
+                    entries = grp;
+                    cacheTablaLiga.set(slug, { ts: Date.now(), entries });
+                    purgeExpiredCache(cacheTablaLiga, (v, now) => (now - v.ts) >= TTL_TABLA_MS);
+                }
+            } catch (_) {}
+        }
     }
     if (!Array.isArray(entries) || !entries.length) return null;
 

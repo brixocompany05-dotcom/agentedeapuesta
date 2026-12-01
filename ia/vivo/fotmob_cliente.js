@@ -26,6 +26,15 @@ const TTL_MATCH_LIVE_MS = 90 * 1000;
 const cacheListaDia = new Map();
 const cacheDetalle = new Map();
 
+// Barrido simple: evita crecimiento sin límite en procesos 24/7 (Render).
+function purgeExpiredCache(map, isExpired) {
+    if (map.size <= 200) return;
+    const now = Date.now();
+    for (const [key, value] of map) {
+        if (isExpired(value, now)) map.delete(key);
+    }
+}
+
 function formatoFechaYYYYMMDD(fecha = null) {
     const d = (fecha instanceof Date && !Number.isNaN(fecha.getTime())) ? fecha : new Date();
     const y = d.getUTCFullYear();
@@ -53,6 +62,7 @@ async function obtenerPartidosDiaFotMob(fecha = null, opts = {}) {
     const key = formatoFechaYYYYMMDD(fecha);
     const cached = cacheListaDia.get(key);
     if (cached && (Date.now() - cached.ts) < TTL_LISTA_DIA_MS) return cached.data;
+    if (cached) cacheListaDia.delete(key);
 
     const json = await fetchJsonFotMob(`${BASE_FOTMOB}/matches?date=${key}`, 6000, opts.fetchOverride);
     const leagues = Array.isArray(json?.leagues) ? json.leagues : [];
@@ -70,7 +80,10 @@ async function obtenerPartidosDiaFotMob(fecha = null, opts = {}) {
             });
         }
     }
-    if (lista.length) cacheListaDia.set(key, { ts: Date.now(), data: lista });
+    if (lista.length) {
+        cacheListaDia.set(key, { ts: Date.now(), data: lista });
+        purgeExpiredCache(cacheListaDia, (v, now) => (now - v.ts) >= TTL_LISTA_DIA_MS);
+    }
     return lista;
 }
 
@@ -182,11 +195,13 @@ async function obtenerDatosPartidoFotMob(local, visita, { fecha = null, esEnVivo
     if (cached && cached.esEnVivo === Boolean(esEnVivo) && (Date.now() - cached.ts) < ttl) {
         return cached.data;
     }
+    if (cached) cacheDetalle.delete(id);
 
     const raw = await fetchJsonFotMob(`${BASE_FOTMOB}/matchDetails?matchId=${id}`, 5500, fetchOverride);
     if (!raw) return null;
     const parsed = parsearEstadisticasFotMob(raw);
     cacheDetalle.set(id, { ts: Date.now(), esEnVivo: Boolean(esEnVivo), data: parsed });
+    purgeExpiredCache(cacheDetalle, (v, now) => (now - v.ts) >= (v.esEnVivo ? TTL_MATCH_LIVE_MS : TTL_MATCH_PRE_MS));
     return parsed;
 }
 
