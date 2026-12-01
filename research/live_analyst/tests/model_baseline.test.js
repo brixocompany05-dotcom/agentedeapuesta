@@ -95,7 +95,7 @@ test('M1: gol/roja reciente bloquea', () => {
     assert.equal(m1.verdict, 'NO_ALERTA');
 });
 
-test('M2 emite ALERTA en 0-0 20-32 con presión baja', () => {
+test('M2 emite ALERTA en 0-0 25-35 con presión baja realista', () => {
     const out = model.evaluateSnapshot(snapshot({
         minute: 27,
         delta_xgot_home_10: 0.05,
@@ -104,8 +104,8 @@ test('M2 emite ALERTA en 0-0 20-32 con presión baja', () => {
         delta_shots_in_box_away_10: 0,
         delta_big_chances_home_10: 0,
         delta_big_chances_away_10: 0,
-        pressure_home: -0.3,
-        pressure_away: -0.2
+        pressure_home: 0.1,
+        pressure_away: 0.1
     }));
     const m2 = out.find(x => x.market_key === 'HT_UNDER_0_5');
     assert.ok(m2);
@@ -113,11 +113,71 @@ test('M2 emite ALERTA en 0-0 20-32 con presión baja', () => {
     assert.equal(m2.verdict, 'ALERTA');
 });
 
-test('M2 no se evalúa fuera de 20-32 o con marcador distinto de 0-0', () => {
-    const out = model.evaluateSnapshot(snapshot({ minute: 40 }));
-    assert.equal(out.filter(x => x.market_key === 'HT_UNDER_0_5').length, 0);
+test('M2 no se evalúa fuera de 25-35 o con marcador distinto de 0-0', () => {
+    for (const minute of [24, 36, 40]) {
+        const out = model.evaluateSnapshot(snapshot({ minute }));
+        assert.equal(out.filter(x => x.market_key === 'HT_UNDER_0_5').length, 0);
+    }
     const out2 = model.evaluateSnapshot(snapshot({ minute: 27, score_home: 1 }));
     assert.equal(out2.filter(x => x.market_key === 'HT_UNDER_0_5').length, 0);
+});
+
+test('M2 exige delta exact/scaled: stats_missing no pasa el gate', () => {
+    const out = model.evaluateSnapshot(snapshot({
+        minute: 27,
+        delta_quality: 'stats_missing',
+        pressure_home: 0.1,
+        pressure_away: 0.1
+    }));
+    const m2 = out.find(x => x.market_key === 'HT_UNDER_0_5');
+    assert.ok(m2);
+    assert.equal(m2.passes_context, false);
+    assert.equal(m2.verdict, 'NO_ALERTA');
+});
+
+test('M2 bloquea si hubo ocasión clara/palo/penal en los últimos 10\'', () => {
+    const out = model.evaluateSnapshot(snapshot({
+        minute: 27,
+        delta_xgot_home_10: 0.05,
+        delta_xgot_away_10: 0.02,
+        delta_shots_in_box_home_10: 1,
+        delta_shots_in_box_away_10: 0,
+        delta_big_chances_home_10: 0,
+        delta_big_chances_away_10: 0,
+        delta_espn_big_chances_home_10: 1,
+        pressure_home: 0.1,
+        pressure_away: 0.1
+    }));
+    const m2 = out.find(x => x.market_key === 'HT_UNDER_0_5');
+    assert.ok(m2);
+    assert.equal(m2.passes_context, false);
+    assert.equal(m2.verdict, 'NO_ALERTA');
+});
+
+test('M2 usa gates ESPN cuando falta FotMob y topa confianza en MEDIA', () => {
+    const out = model.evaluateSnapshot(snapshot({
+        minute: 27,
+        delta_xgot_home_10: null,
+        delta_xgot_away_10: null,
+        delta_shots_in_box_home_10: null,
+        delta_shots_in_box_away_10: null,
+        delta_big_chances_home_10: null,
+        delta_big_chances_away_10: null,
+        delta_espn_xg_text_home_10: 0.05,
+        delta_espn_xg_text_away_10: 0.02,
+        delta_espn_shots_in_box_home_10: 1,
+        delta_espn_shots_in_box_away_10: 0,
+        delta_espn_big_chances_home_10: 0,
+        delta_espn_big_chances_away_10: 0,
+        pressure_home: 0.1,
+        pressure_away: 0.1,
+        pressure_source: 'espn_fallback_text'
+    }));
+    const m2 = out.find(x => x.market_key === 'HT_UNDER_0_5');
+    assert.ok(m2);
+    assert.equal(m2.verdict, 'ALERTA');
+    assert.equal(m2.confidence, 'MEDIA');
+    assert.equal(m2.context.pressure_source, 'espn_fallback_text');
 });
 
 test('M2 con stats NULL persiste diagnóstico NO_ALERTA', () => {
@@ -169,4 +229,86 @@ test('ensureModel registra baseline-v0 una sola vez', async () => {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test('M2 (fotmob_xg) usa xG cuando falta xGOT y no hay commentary', () => {
+    const out = model.evaluateSnapshot(snapshot({
+        minute: 27,
+        delta_xgot_home_10: null,
+        delta_xgot_away_10: null,
+        delta_xg_home_10: 0.10,
+        delta_xg_away_10: 0.05,
+        delta_espn_xg_text_home_10: null,
+        delta_espn_xg_text_away_10: null,
+        delta_shots_in_box_home_10: 1,
+        delta_shots_in_box_away_10: 0,
+        delta_big_chances_home_10: 0,
+        delta_big_chances_away_10: 0,
+        pressure_home: 0.1,
+        pressure_away: 0.1,
+        pressure_source: 'fotmob_xg'
+    }));
+    const m2 = out.find(x => x.market_key === 'HT_UNDER_0_5');
+    assert.ok(m2);
+    assert.equal(m2.passes_context, true);
+    assert.equal(m2.verdict, 'ALERTA');
+    // El gate de xGOT resolvió con xG de FotMob (0.10 + 0.05).
+    assert.ok(Math.abs(m2.context.xgot_total_10 - 0.15) < 1e-9);
+});
+
+test('M1 y M2 en Tier 4 espn_fallback puro usan SOT/tiros', () => {
+    const fallbackBase = {
+        xgot_home: null, xgot_away: null,
+        shots_in_box_home: null, shots_in_box_away: null,
+        touches_box_home: null, touches_box_away: null,
+        delta_xgot_home_10: null, delta_xgot_away_10: null,
+        delta_xg_home_10: null, delta_xg_away_10: null,
+        delta_shots_in_box_home_10: null, delta_shots_in_box_away_10: null,
+        delta_espn_xg_text_home_10: null, delta_espn_xg_text_away_10: null,
+        delta_espn_shots_in_box_home_10: null, delta_espn_shots_in_box_away_10: null,
+        delta_big_chances_home_10: null, delta_big_chances_away_10: null,
+        delta_espn_big_chances_home_10: null, delta_espn_big_chances_away_10: null,
+        pressure_source: 'espn_fallback'
+    };
+
+    // M1: volumen ofensivo sin xG (SOT >= 2 y tiros >= 4).
+    const m1Out = model.evaluateSnapshot(snapshot({
+        ...fallbackBase,
+        minute: 30,
+        sot_home: 3, sot_away: 1,
+        shots_home: 6, shots_away: 2,
+        corners_home: 4, corners_away: 2,
+        delta_sot_home_10: 2, delta_sot_away_10: 1,
+        delta_shots_home_10: 4, delta_shots_away_10: 2,
+        delta_corners_home_10: 1, delta_corners_away_10: 0,
+        pressure_home: 1.2, pressure_away: 0.1
+    }));
+    const m1 = m1Out.find(x => x.market_key === 'OVER_CURRENT_PLUS_0_5');
+    assert.ok(m1);
+    assert.equal(m1.passes_context, true);
+    assert.equal(m1.verdict, 'ALERTA');
+    assert.equal(m1.confidence, 'MEDIA');
+    assert.equal(m1.context.sot_total_10, 3);
+    assert.equal(m1.context.shots_total_10, 6);
+
+    // M2: 0-0 sin SOT y con pocos tiros (SOT == 0, tiros <= 2).
+    const m2Out = model.evaluateSnapshot(snapshot({
+        ...fallbackBase,
+        minute: 27,
+        sot_home: 0, sot_away: 0,
+        shots_home: 1, shots_away: 1,
+        corners_home: 3, corners_away: 2,
+        delta_sot_home_10: 0, delta_sot_away_10: 0,
+        delta_shots_home_10: 1, delta_shots_away_10: 1,
+        delta_corners_home_10: 0, delta_corners_away_10: 1,
+        pressure_home: 0.1, pressure_away: 0.1
+    }));
+    const m2 = m2Out.find(x => x.market_key === 'HT_UNDER_0_5');
+    assert.ok(m2);
+    assert.equal(m2.passes_context, true);
+    assert.equal(m2.verdict, 'ALERTA');
+    assert.equal(m2.confidence, 'MEDIA');
+    assert.equal(m2.context.pressure_source, 'espn_fallback');
+    assert.equal(m2.context.sot_total_10, 0);
+    assert.equal(m2.context.shots_total_10, 2);
 });

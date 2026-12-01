@@ -150,3 +150,15 @@ test('selectEligible deja no_xgot al final y libera slot max_hot', async () => {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('selectEligible prioriza 0-0 en 1H 20-35 para M2', async () => {
+    const events = [
+        { id: 'later', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: "60'", minuto: 60, local: { goles: 0 }, visitante: { goles: 0 } },
+        { id: 'scored', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: "27'", minuto: 27, local: { goles: 1 }, visitante: { goles: 0 } },
+        { id: 'm2', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: "27'", minuto: 27, local: { goles: 0 }, visitante: { goles: 0 } }
+    ];
+    const selected = await collector.selectEligible(events, null, { limit: 2 });
+    assert.equal(selected[0].id, 'm2');
+    assert.equal(selected[0].m2_window, true);
+    assert.equal(selected[1].m2_window, false);
+});

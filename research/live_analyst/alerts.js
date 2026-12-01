@@ -115,6 +115,19 @@ function marketLabel(alert) {
     return alert.market_key;
 }
 
+function fmtPair(h, v) {
+    return `${h ?? 'n/d'}-${v ?? 'n/d'}`;
+}
+
+function sourceLabel(src) {
+    if (src === 'fotmob') return 'FotMob';
+    if (src === 'fotmob_xg') return 'FotMob xG';
+    if (src === 'espn_fallback_text') return 'ESPN fallback (texto)';
+    if (src === 'espn_fallback') return 'ESPN fallback';
+    if (src === 'mixed') return 'mixta';
+    return src || 'n/d';
+}
+
 function formatAlert(alert) {
     const ctx = typeof alert.context_json === 'string'
         ? (() => { try { return JSON.parse(alert.context_json); } catch (_) { return {}; } })()
@@ -132,16 +145,46 @@ function formatAlert(alert) {
     const sotV = num(ctx.sot_away);
     const corH = num(ctx.corners_home);
     const corV = num(ctx.corners_away);
+    const espnXgTextH = num(ctx.espn_xg_text_home);
+    const espnXgTextV = num(ctx.espn_xg_text_away);
+    const espnBoxH = num(ctx.espn_shots_in_box_home);
+    const espnBoxV = num(ctx.espn_shots_in_box_away);
+    const espnBigH = num(ctx.espn_big_chances_home);
+    const espnBigV = num(ctx.espn_big_chances_away);
+    const pressureSource = ctx.pressure_source || null;
+    const boxH = sibH !== null ? sibH : espnBoxH;
+    const boxV = sibV !== null ? sibV : espnBoxV;
     const expiry = `⏳ Válida hasta ${alert.valid_until} UTC (120 s).`;
+
+    const contextLines = [];
+    if (xgotH !== null || xgotV !== null) {
+        contextLines.push(`• xGOT ${dec(xgotH, 2)}-${dec(xgotV, 2)} | Tiros área ${fmtPair(boxH, boxV)} | Toques área ${fmtPair(tbH, tbV)}`);
+    } else {
+        contextLines.push(`• Tiros área ${fmtPair(boxH, boxV)} | Toques área ${fmtPair(tbH, tbV)}`);
+    }
+    const isEspnFallback = pressureSource === 'espn_fallback' || pressureSource === 'espn_fallback_text';
+    if (!isEspnFallback && (espnXgTextH !== null || espnXgTextV !== null)) {
+        contextLines.push(`• xG texto ${dec(espnXgTextH, 2)}-${dec(espnXgTextV, 2)}`);
+    }
+    contextLines.push(`• SOT ${fmtPair(sotH, sotV)} | Córners ${fmtPair(corH, corV)} | Presión ${pressureHome !== null ? pressureHome.toFixed(1) : 'n/d'}/${pressureAway !== null ? pressureAway.toFixed(1) : 'n/d'}`);
+    if (pressureSource && pressureSource !== 'fotmob') {
+        const extras = [];
+        if (espnXgTextH !== null || espnXgTextV !== null) extras.push(`xG texto ${dec(espnXgTextH, 2)}-${dec(espnXgTextV, 2)}`);
+        if (espnBigH !== null || espnBigV !== null) extras.push(`Ocasiones/palos ${fmtPair(espnBigH, espnBigV)}`);
+        extras.push(`Tiros área ${fmtPair(boxH, boxV)}`);
+        extras.push(`SOT ${fmtPair(sotH, sotV)}`);
+        extras.push(`Córners ${fmtPair(corH, corV)}`);
+        contextLines.push(`• Fuente: ${sourceLabel(pressureSource)} · ${extras.join(' · ')}`);
+    }
+    contextLines.push(`• Dominio ${dominance !== null ? (dominance >= 0 ? '+' : '') + dominance.toFixed(1) : 'n/d'} · Calidad ${esc(ctx.data_quality || alert.data_quality || 'n/d')} · Delta ${ctx.delta_window_min !== null && ctx.delta_window_min !== undefined ? Number(ctx.delta_window_min).toFixed(0) : 'n/d'} min`);
+
     return [
         '<b>[PAPER] 🚨 RADAR LIVE</b>',
         `<b>${esc(ctx.league_name || alert.league_id || 'Liga')}</b> · ${esc(ctx.home_team || 'Local')} ${alert.score_home}-${alert.score_away} ${esc(ctx.away_team || 'Visitante')} · ${alert.minute}' (${esc(alert.period)})`,
         '',
         `<b>MERCADO:</b> ${esc(marketLabel(alert))} · línea ${alert.line}`,
         "<b>CONTEXTO 10':</b>",
-        `• xGOT ${dec(xgotH, 2)}-${dec(xgotV, 2)} | Tiros área ${sibH ?? 'n/d'}-${sibV ?? 'n/d'} | Toques área ${tbH ?? 'n/d'}-${tbV ?? 'n/d'}`,
-        `• SOT ${sotH ?? 'n/d'}-${sotV ?? 'n/d'} | Córners ${corH ?? 'n/d'}-${corV ?? 'n/d'} | Presión ${pressureHome !== null ? pressureHome.toFixed(1) : 'n/d'}/${pressureAway !== null ? pressureAway.toFixed(1) : 'n/d'}`,
-        `• Dominio ${dominance !== null ? (dominance >= 0 ? '+' : '') + dominance.toFixed(1) : 'n/d'} · Calidad ${esc(ctx.data_quality || alert.data_quality || 'n/d')} · Delta ${ctx.delta_window_min !== null && ctx.delta_window_min !== undefined ? Number(ctx.delta_window_min).toFixed(0) : 'n/d'} min`,
+        ...contextLines,
         '',
         `<b>PROB MODELO:</b> ${pct(alert.p_model)} · <b>CONFIANZA:</b> ${esc(alert.confidence || 'n/d')}`,
         '',

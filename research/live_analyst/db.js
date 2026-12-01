@@ -71,6 +71,28 @@ async function initSchema(conn) {
     await ensureColumn(conn, 'model_predictions', 'reason_codes', 'TEXT');
     await ensureColumn(conn, 'collector_runs', 'alerts_total', 'INTEGER DEFAULT 0');
     await ensureColumn(conn, 'collector_runs', 'alerts_open', 'INTEGER DEFAULT 0');
+    // Fallback ESPN + escalera de presión (aditivas e idempotentes).
+    for (const [column, definition] of [
+        ['pressure_source', 'TEXT'],
+        ['delta_xg_home_10', 'REAL'],
+        ['delta_xg_away_10', 'REAL'],
+        ['delta_shots_home_10', 'REAL'],
+        ['delta_shots_away_10', 'REAL'],
+        ['espn_xg_text_home', 'REAL'],
+        ['espn_xg_text_away', 'REAL'],
+        ['espn_shots_in_box_home', 'INTEGER'],
+        ['espn_shots_in_box_away', 'INTEGER'],
+        ['espn_big_chances_home', 'INTEGER'],
+        ['espn_big_chances_away', 'INTEGER'],
+        ['delta_espn_xg_text_home_10', 'REAL'],
+        ['delta_espn_xg_text_away_10', 'REAL'],
+        ['delta_espn_shots_in_box_home_10', 'REAL'],
+        ['delta_espn_shots_in_box_away_10', 'REAL'],
+        ['delta_espn_big_chances_home_10', 'REAL'],
+        ['delta_espn_big_chances_away_10', 'REAL']
+    ]) {
+        await ensureColumn(conn, 'snapshots', column, definition);
+    }
     await ensureAlertsSchema(conn);
     await ensurePredictionsSchema(conn);
     return conn;

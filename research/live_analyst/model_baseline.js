@@ -25,11 +25,13 @@ const DEFAULTS = {
     m1_shots_box_total_min: 2,
     m1_pressure_total_min: 1.0,
     m2_threshold: 0.60,
-    m2_min_minute: 20,
-    m2_max_minute: 32,
+    m2_min_minute: 25,
+    m2_max_minute: 35,
     m2_xgot_total_max: 0.20,
     m2_shots_box_total_max: 2,
-    m2_pressure_total_max: -0.2,
+    // La presión con deltas monótonos es >= 0; el umbral debe ser una cota
+    // superior positiva. -0.2 era matemáticamente inalcanzable.
+    m2_pressure_total_max: 0.50,
     pressure_xgot_weight: 0.40,
     pressure_touches_weight: 0.25,
     pressure_shots_box_weight: 0.20,
@@ -73,16 +75,44 @@ async function ensureModel(dbConn, params = getParams()) {
     return db.getModelRegistry(dbConn, MODEL_VERSION);
 }
 
-function _confidence(p, deltaQuality, threshold) {
-    if (p >= Math.max(threshold, 0.70) && deltaQuality === 'exact') return 'ALTA';
+function _confidence(p, deltaQuality, threshold, pressureSource = null) {
+    const fallback = pressureSource === 'espn_fallback' || pressureSource === 'espn_fallback_text';
+    if (!fallback && p >= Math.max(threshold, 0.70) && deltaQuality === 'exact') return 'ALTA';
     if (p >= threshold && (deltaQuality === 'exact' || deltaQuality === 'scaled')) return 'MEDIA';
     return 'BAJA';
 }
 
+function _maxFinite(...values) {
+    const finite = values
+        .map(v => num(v))
+        .filter(v => v !== null && Number.isFinite(v));
+    return finite.length ? Math.max(...finite) : null;
+}
+
+/** Suma de dos lados tolerando un lado nulo (solo falla si faltan ambos). */
+function _sumAvailable(a, b) {
+    const x = num(a);
+    const y = num(b);
+    if (x === null && y === null) return null;
+    return (x ?? 0) + (y ?? 0);
+}
+
 function _m1Context(snapshot, params, recentOverride) {
     const minute = num(snapshot.minute) ?? 0;
-    const xgotTotal = _sum(num(snapshot.delta_xgot_home_10), num(snapshot.delta_xgot_away_10));
-    const shotsBoxTotal = _sum(num(snapshot.delta_shots_in_box_home_10), num(snapshot.delta_shots_in_box_away_10));
+    const xgotFotMob = _sum(num(snapshot.delta_xgot_home_10), num(snapshot.delta_xgot_away_10));
+    // Puente xG: si falta xGOT de FotMob, usar xG de FotMob (Tier fotmob_xg)
+    // antes de caer al xG por texto de ESPN.
+    const xgFotMob = _sum(num(snapshot.delta_xg_home_10), num(snapshot.delta_xg_away_10));
+    const xgotEspnText = _sum(num(snapshot.delta_espn_xg_text_home_10), num(snapshot.delta_espn_xg_text_away_10));
+    const xgotTotal = xgotFotMob ?? xgFotMob ?? xgotEspnText;
+    const shotsBoxFotMob = _sum(num(snapshot.delta_shots_in_box_home_10), num(snapshot.delta_shots_in_box_away_10));
+    const shotsBoxEspn = _sum(num(snapshot.delta_espn_shots_in_box_home_10), num(snapshot.delta_espn_shots_in_box_away_10));
+    const shotsBoxTotal = shotsBoxFotMob ?? shotsBoxEspn;
+    const sotTotal = _sum(num(snapshot.delta_sot_home_10), num(snapshot.delta_sot_away_10));
+    const shotsTotal = _sum(num(snapshot.delta_shots_home_10), num(snapshot.delta_shots_away_10));
+    // Tier 4 (solo boxscore ESPN, sin commentary): no hay xG ni tiros al área,
+    // así que los gates de xGOT/tiros al área se reemplazan por SOT y tiros.
+    const isEspnFallback = snapshot.pressure_source === 'espn_fallback';
     const pressureTotal = _sum(num(snapshot.pressure_home), num(snapshot.pressure_away));
     const recent = recentOverride !== undefined
         ? Boolean(recentOverride)
@@ -91,13 +121,19 @@ function _m1Context(snapshot, params, recentOverride) {
         minute,
         xgotTotal,
         shotsBoxTotal,
+        sotTotal,
+        shotsTotal,
         pressureTotal,
         recent,
         checks: {
             minute: minute >= params.m1_min_minute && minute <= params.m1_max_minute,
             delta: snapshot.delta_quality !== 'missing',
-            xgot: Number.isFinite(xgotTotal) && xgotTotal >= params.m1_xgot_total_min,
-            shotsBox: Number.isFinite(shotsBoxTotal) && shotsBoxTotal >= params.m1_shots_box_total_min,
+            xgot: isEspnFallback
+                ? (Number.isFinite(sotTotal) && sotTotal >= 2)
+                : (Number.isFinite(xgotTotal) && xgotTotal >= params.m1_xgot_total_min),
+            shotsBox: isEspnFallback
+                ? (Number.isFinite(shotsTotal) && shotsTotal >= 4)
+                : (Number.isFinite(shotsBoxTotal) && shotsBoxTotal >= params.m1_shots_box_total_min),
             pressure: Number.isFinite(pressureTotal) && pressureTotal >= params.m1_pressure_total_min,
             noRecentEvent: !recent
         }
@@ -108,9 +144,25 @@ function _m2Context(snapshot, params) {
     const minute = num(snapshot.minute) ?? 0;
     const scoreHome = num(snapshot.score_home) ?? 0;
     const scoreAway = num(snapshot.score_away) ?? 0;
-    const xgotTotal = _sum(num(snapshot.delta_xgot_home_10), num(snapshot.delta_xgot_away_10));
-    const shotsBoxTotal = _sum(num(snapshot.delta_shots_in_box_home_10), num(snapshot.delta_shots_in_box_away_10));
-    const bigTotal = _sum(num(snapshot.delta_big_chances_home_10), num(snapshot.delta_big_chances_away_10));
+    const xgotFotMob = _sum(num(snapshot.delta_xgot_home_10), num(snapshot.delta_xgot_away_10));
+    // Puente xG: si falta xGOT de FotMob, usar xG de FotMob (Tier fotmob_xg)
+    // antes de caer al xG por texto de ESPN.
+    const xgFotMob = _sum(num(snapshot.delta_xg_home_10), num(snapshot.delta_xg_away_10));
+    const xgotEspnText = _sum(num(snapshot.delta_espn_xg_text_home_10), num(snapshot.delta_espn_xg_text_away_10));
+    const xgotTotal = xgotFotMob ?? xgFotMob ?? xgotEspnText;
+    const shotsBoxFotMob = _sum(num(snapshot.delta_shots_in_box_home_10), num(snapshot.delta_shots_in_box_away_10));
+    const shotsBoxEspn = _sum(num(snapshot.delta_espn_shots_in_box_home_10), num(snapshot.delta_espn_shots_in_box_away_10));
+    const shotsBoxTotal = shotsBoxFotMob ?? shotsBoxEspn;
+    const sotTotal = _sum(num(snapshot.delta_sot_home_10), num(snapshot.delta_sot_away_10));
+    const shotsTotal = _sum(num(snapshot.delta_shots_home_10), num(snapshot.delta_shots_away_10));
+    // Tier 4 (solo boxscore ESPN, sin commentary): sin xG ni tiros al área ni
+    // ocasiones claras, los gates se reemplazan por SOT y tiros totales.
+    const isEspnFallback = snapshot.pressure_source === 'espn_fallback';
+    // Bloqueo duro: si cualquier fuente detectó una ocasión clara, palo o
+    // penal errado en los últimos 10', M2 no es válido.
+    const bigFotMob = _sumAvailable(snapshot.delta_big_chances_home_10, snapshot.delta_big_chances_away_10);
+    const bigEspn = _sumAvailable(snapshot.delta_espn_big_chances_home_10, snapshot.delta_espn_big_chances_away_10);
+    const bigTotal = _maxFinite(bigFotMob, bigEspn);
     const pressureTotal = _sum(num(snapshot.pressure_home), num(snapshot.pressure_away));
     return {
         minute,
@@ -118,16 +170,24 @@ function _m2Context(snapshot, params) {
         scoreAway,
         xgotTotal,
         shotsBoxTotal,
+        sotTotal,
+        shotsTotal,
         bigTotal,
         pressureTotal,
         checks: {
             score00: scoreHome === 0 && scoreAway === 0,
             minute: minute >= params.m2_min_minute && minute <= params.m2_max_minute,
             period: snapshot.period === '1H',
-            delta: snapshot.delta_quality !== 'missing',
-            xgot: Number.isFinite(xgotTotal) && xgotTotal <= params.m2_xgot_total_max,
-            shotsBox: Number.isFinite(shotsBoxTotal) && shotsBoxTotal <= params.m2_shots_box_total_max,
-            bigChances: Number.isFinite(bigTotal) && bigTotal === 0,
+            delta: ['exact', 'scaled'].includes(snapshot.delta_quality),
+            xgot: isEspnFallback
+                ? (Number.isFinite(sotTotal) && sotTotal === 0)
+                : (Number.isFinite(xgotTotal) && xgotTotal <= params.m2_xgot_total_max),
+            shotsBox: isEspnFallback
+                ? (Number.isFinite(shotsTotal) && shotsTotal <= 2)
+                : (Number.isFinite(shotsBoxTotal) && shotsBoxTotal <= params.m2_shots_box_total_max),
+            bigChances: isEspnFallback
+                ? true
+                : (Number.isFinite(bigTotal) && bigTotal === 0),
             pressure: Number.isFinite(pressureTotal) && pressureTotal <= params.m2_pressure_total_max,
             reds: (num(snapshot.red_home) ?? 0) === 0 && (num(snapshot.red_away) ?? 0) === 0
         }
@@ -148,6 +208,13 @@ function _contextJson(snapshot, extra) {
         corners_away: num(snapshot.corners_away),
         pressure_home: num(snapshot.pressure_home),
         pressure_away: num(snapshot.pressure_away),
+        pressure_source: snapshot.pressure_source || null,
+        espn_xg_text_home: num(snapshot.espn_xg_text_home),
+        espn_xg_text_away: num(snapshot.espn_xg_text_away),
+        espn_shots_in_box_home: num(snapshot.espn_shots_in_box_home),
+        espn_shots_in_box_away: num(snapshot.espn_shots_in_box_away),
+        espn_big_chances_home: num(snapshot.espn_big_chances_home),
+        espn_big_chances_away: num(snapshot.espn_big_chances_away),
         delta_quality: snapshot.delta_quality,
         delta_window_min: num(snapshot.delta_window_min),
         data_quality: snapshot.data_quality,
@@ -163,7 +230,7 @@ function _baseReasons(snapshot, statsMissing, xgotMissing) {
 }
 
 /**
- * Evalúa M1 (siempre que delta exista) y M2 (solo 0-0, 20-32, 1H).
+ * Evalúa M1 (siempre que delta exista) y M2 (solo 0-0, 25-35, 1H).
  * Devuelve un array de evaluaciones; M3 no se evalúa en F1.
  */
 function evaluateSnapshot(snapshot, opts = {}) {
@@ -224,13 +291,15 @@ function evaluateSnapshot(snapshot, opts = {}) {
                 p_model: p,
                 passes_context: contextOk,
                 verdict: contextOk ? 'ALERTA' : 'NO_ALERTA',
-                confidence: _confidence(p, snapshot.delta_quality, params.m1_threshold),
+                confidence: _confidence(p, snapshot.delta_quality, params.m1_threshold, snapshot.pressure_source),
                 reason_codes: reasons,
                 context: _contextJson(snapshot, {
                     pressure_total: ctx.pressureTotal,
                     dominance: (pressureHome !== null && pressureAway !== null) ? pressureHome - pressureAway : null,
                     xgot_total_10: ctx.xgotTotal,
                     shots_in_box_total_10: ctx.shotsBoxTotal,
+                    sot_total_10: ctx.sotTotal,
+                    shots_total_10: ctx.shotsTotal,
                     recent_goal_or_red: ctx.recent,
                     line
                 }),
@@ -239,7 +308,7 @@ function evaluateSnapshot(snapshot, opts = {}) {
         }
     }
 
-    // M2: solo en la ventana 0-0 / 20-32 / 1H.
+    // M2: solo en la ventana 0-0 / 25-35 / 1H.
     if (scoreHome === 0 && scoreAway === 0 && minute >= params.m2_min_minute && minute <= params.m2_max_minute) {
         const ctx = _m2Context(snapshot, params);
         const remainingHt = Math.max(0, 45 - minute);
@@ -265,12 +334,15 @@ function evaluateSnapshot(snapshot, opts = {}) {
                 passes_context: false,
                 verdict: 'NO_ALERTA',
                 confidence: 'BAJA',
+                is_diagnostic: true,
                 reason_codes: reasons,
                 context: _contextJson(snapshot, {
                     pressure_total: null,
                     dominance: null,
                     xgot_total_10: ctx.xgotTotal,
                     shots_in_box_total_10: ctx.shotsBoxTotal,
+                    sot_total_10: ctx.sotTotal,
+                    shots_total_10: ctx.shotsTotal,
                     big_chances_total_10: ctx.bigTotal,
                     stats_missing: true,
                     delta_missing: deltaMissing,
@@ -294,13 +366,15 @@ function evaluateSnapshot(snapshot, opts = {}) {
             p_model: p,
             passes_context: contextOk,
             verdict: contextOk ? 'ALERTA' : 'NO_ALERTA',
-            confidence: _confidence(p, snapshot.delta_quality, params.m2_threshold),
+            confidence: _confidence(p, snapshot.delta_quality, params.m2_threshold, snapshot.pressure_source),
             reason_codes: reasons,
             context: _contextJson(snapshot, {
                 pressure_total: ctx.pressureTotal,
                 dominance: (pressureHome !== null && pressureAway !== null) ? pressureHome - pressureAway : null,
                 xgot_total_10: ctx.xgotTotal,
                 shots_in_box_total_10: ctx.shotsBoxTotal,
+                sot_total_10: ctx.sotTotal,
+                shots_total_10: ctx.shotsTotal,
                 big_chances_total_10: ctx.bigTotal,
                 stats_missing: statsMissing,
                 xgot_missing: xgotMissing,

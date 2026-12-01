@@ -281,6 +281,19 @@ function recentGoalOrRed(info, minute) {
     return false;
 }
 
+/**
+ * Partido 0-0 en 1H dentro de la ventana útil de M2 (20'–35').
+ * Se prioriza en hot para que MAX_HOT no deje afuera justo los candidatos
+ * de HT_UNDER_0_5.
+ */
+function isM2Window(ev) {
+    const minute = eventMinuteValue(ev);
+    if (!Number.isFinite(minute) || minute < 20 || minute > 35) return false;
+    const gh = Number(ev?.local?.goles) || 0;
+    const ga = Number(ev?.visitante?.goles) || 0;
+    return gh === 0 && ga === 0;
+}
+
 async function selectEligible(list, dbConn, { limit = MAX_HOT } = {}) {
     const candidates = await Promise.all((Array.isArray(list) ? list : [])
         .map(async (ev, idx) => {
@@ -289,17 +302,19 @@ async function selectEligible(list, dbConn, { limit = MAX_HOT } = {}) {
                 ev: canonical,
                 idx,
                 prio: priorityOf(canonical.ligaId),
+                m2_window: isM2Window(canonical),
                 no_xgot: dbConn ? await isNoXgot(dbConn, canonical.id) : false,
                 infoLite: { ligaId: canonical.ligaId, ligaNombre: canonical.ligaNombre }
             };
         }));
     return candidates
         .filter(x => isEligible(x.infoLite))
-        .sort((a, b) => (Number(a.no_xgot) - Number(b.no_xgot))
+        .sort((a, b) => (Number(b.m2_window) - Number(a.m2_window))
+            || (Number(a.no_xgot) - Number(b.no_xgot))
             || (a.prio - b.prio)
             || (a.idx - b.idx))
         .slice(0, Math.max(0, Number(limit) || 0))
-        .map(x => ({ ...x.ev, no_xgot: x.no_xgot }));
+        .map(x => ({ ...x.ev, no_xgot: x.no_xgot, m2_window: x.m2_window }));
 }
 function eventFromEspnScoreboard(ev, ligaId, ligaNombre) {
     const comp = ev?.competitions?.[0];
@@ -405,8 +420,33 @@ function snapshotRowFromInfo(info, match, fotmobLive) {
     const sl = info.statsL || {};
     const sv = info.statsV || {};
     const fm = fotmobLive || {};
+    const cv = info.contextoVivo || {};
+    const tieneComentario = Boolean(cv.tieneComentario);
     const scoreHome = num(info?.local?.goles) ?? 0;
     const scoreAway = num(info?.visitante?.goles) ?? 0;
+
+    // Señales ESPN que antes se descartaban. Solo se consideran válidas si
+    // hubo commentary: sin él, los contadores quedan en 0 pero no informan.
+    const espnSide = (side) => {
+        const stats = side === 'home' ? sl : sv;
+        const pick = (homeKey, awayKey) => num(side === 'home' ? cv[homeKey] : cv[awayKey]);
+        const boxDirect = num(stats.shotsInsideBox);
+        const boxFromText = tieneComentario
+            ? (pick('ocasionClaraL', 'ocasionClaraV') ?? 0) + (pick('tirosAreaL', 'tirosAreaV') ?? 0)
+            : null;
+        const bigFromText = tieneComentario
+            ? (pick('ocasionClaraL', 'ocasionClaraV') ?? 0)
+                + (pick('palosL', 'palosV') ?? 0)
+                + (pick('penalErradoL', 'penalErradoV') ?? 0)
+            : null;
+        return {
+            xgText: tieneComentario ? pick('xgShotL', 'xgShotV') : null,
+            shotsInBox: boxDirect !== null ? boxDirect : boxFromText,
+            bigChances: bigFromText
+        };
+    };
+    const espnHome = espnSide('home');
+    const espnAway = espnSide('away');
 
     return {
         snapshot_id: db.snapshotId(match.match_id, period, minute),
@@ -450,12 +490,22 @@ function snapshotRowFromInfo(info, match, fotmobLive) {
         possession_away: num(sv.possessionPct),
         dangerous_attacks_home: num(sl.dangerousAttacks),
         dangerous_attacks_away: num(sv.dangerousAttacks),
+        espn_xg_text_home: espnHome.xgText,
+        espn_xg_text_away: espnAway.xgText,
+        espn_shots_in_box_home: espnHome.shotsInBox,
+        espn_shots_in_box_away: espnAway.shotsInBox,
+        espn_big_chances_home: espnHome.bigChances,
+        espn_big_chances_away: espnAway.bigChances,
 
         delta_window_min: null,
         delta_baseline_snapshot_id: null,
         delta_quality: 'missing',
+        delta_xg_home_10: null,
+        delta_xg_away_10: null,
         delta_xgot_home_10: null,
         delta_xgot_away_10: null,
+        delta_shots_home_10: null,
+        delta_shots_away_10: null,
         delta_shots_in_box_home_10: null,
         delta_shots_in_box_away_10: null,
         delta_touches_box_home_10: null,
@@ -466,10 +516,17 @@ function snapshotRowFromInfo(info, match, fotmobLive) {
         delta_big_chances_away_10: null,
         delta_corners_home_10: null,
         delta_corners_away_10: null,
+        delta_espn_xg_text_home_10: null,
+        delta_espn_xg_text_away_10: null,
+        delta_espn_shots_in_box_home_10: null,
+        delta_espn_shots_in_box_away_10: null,
+        delta_espn_big_chances_home_10: null,
+        delta_espn_big_chances_away_10: null,
         delta_dangerous_attacks_home_10: null,
         delta_dangerous_attacks_away_10: null,
         pressure_home: null,
         pressure_away: null,
+        pressure_source: null,
         data_quality: 'missing',
         raw_json: null,
         created_at: capturedAt
@@ -492,13 +549,18 @@ async function enrichSnapshotWithDeltas(dbConn, snapshot) {
     const baseline = pickBaseline(rows, snapshot.captured_at_utc);
     const delta = metrics.computeDeltas(snapshot, baseline);
     Object.assign(snapshot, delta);
-    const pressure = metrics.computePressure(delta);
+    const pressure = metrics.computePressureTiered(delta);
     snapshot.pressure_home = pressure.pressure_home;
     snapshot.pressure_away = pressure.pressure_away;
+    snapshot.pressure_source = pressure.pressure_source;
     return { baseline, delta, pressure };
 }
 
 function qualityFor(snapshot) {
+    if (snapshot.pressure_source === 'espn_fallback'
+        || snapshot.pressure_source === 'espn_fallback_text') {
+        return 'espn_fallback';
+    }
     const core = [
         snapshot.xgot_home, snapshot.xgot_away,
         snapshot.touches_box_home, snapshot.touches_box_away,
@@ -513,6 +575,9 @@ function qualityFor(snapshot) {
 
 function validEvaluation(evaluation) {
     if (!evaluation) return false;
+    // Los diagnósticos con p_model=0.5 no son predicciones: no deben poblar
+    // model_predictions en cada tick.
+    if (evaluation.is_diagnostic) return false;
     const p = Number(evaluation.p_model);
     return Number.isFinite(p) && p > 0
         && ['ALERTA', 'NO_ALERTA'].includes(evaluation.verdict);
@@ -542,6 +607,9 @@ async function persist(dbConn, matchRow, snapshot, {
         const evalList = Array.isArray(evaluations) ? evaluations : [];
         for (let i = 0; i < evalList.length; i++) {
             const evaluation = evalList[i];
+            // Diagnóstico de presión no calculable: no es predicción y no debe
+            // ensuciar model_predictions ni los errores del run.
+            if (evaluation?.is_diagnostic) continue;
             if (!validEvaluation(evaluation)) {
                 predictionErrors.push(`invalid_prediction_${evaluation?.market_key || i}`);
                 continue;
@@ -643,7 +711,8 @@ async function processLiveMatch(dbConn, event, opts = {}) {
     const info = await deps.espn.obtenerResumenEnVivoESPN(event.id, {
         usarFiveDollar: false,
         usarFotMob: false,
-        omitirExtrasLentos: true
+        omitirExtrasLentos: true,
+        omitirAlineaciones: true
     });
     if (!info) return { skipped: true, reason: 'no_summary' };
     if (!info.esEnVivo && !info.esFinal && !isHT(info)) {
@@ -689,6 +758,7 @@ async function processLiveMatch(dbConn, event, opts = {}) {
         warm_baseline: warm,
         data_quality: snapshot.data_quality,
         delta_quality: snapshot.delta_quality,
+        pressure_source: snapshot.pressure_source,
         xgot_missing: xgotMissing
     });
 
@@ -747,7 +817,8 @@ async function settlePendingMatches(dbConn, processedIds) {
             const info = await ESPN.obtenerResumenEnVivoESPN(match.match_id, {
                 usarFiveDollar: false,
                 usarFotMob: false,
-                omitirExtrasLentos: true
+                omitirExtrasLentos: true,
+                omitirAlineaciones: true
             });
             if (!info) continue;
             if (!info.esFinal && !isHT(info)) continue;

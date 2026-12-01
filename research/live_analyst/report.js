@@ -78,11 +78,11 @@ async function main(argv = process.argv.slice(2)) {
 
         const m2Window = await count(`
             SELECT COUNT(*) AS n FROM snapshots
-            WHERE score_home=0 AND score_away=0 AND minute BETWEEN 20 AND 32 AND period='1H'
+            WHERE score_home=0 AND score_away=0 AND minute BETWEEN 25 AND 35 AND period='1H'
         `);
         const m2Preds = await count("SELECT COUNT(*) AS n FROM model_predictions WHERE market_key='HT_UNDER_0_5'");
         const m2Alerts = await count("SELECT COUNT(*) AS n FROM alerts WHERE market_key='HT_UNDER_0_5'");
-        console.log('\nCobertura M2 (0-0, 20-32, 1H):');
+        console.log('\nCobertura M2 (0-0, 25-35, 1H):');
         console.log(`  snapshots_ventana=${m2Window}`);
         console.log(`  predicciones_M2=${m2Preds} alerts_M2=${m2Alerts}`);
 

@@ -603,12 +603,12 @@ Contexto obligatorio:
 
 ```text
 score_home == 0 and score_away == 0
-minute between 20 and 32
-delta_quality != missing
-delta_xgot_total_10 <= 0.20
-delta_shots_in_box_total_10 <= 2
-delta_big_chances_total_10 == 0
-pressure_home + pressure_away <= -0.2
+minute between 25 and 35
+delta_quality in (exact, scaled)
+delta_xgot_total_10 <= 0.20            # o xG por texto ESPN si falta xGOT
+delta_shots_in_box_total_10 <= 2       # o tiros al área ESPN
+delta_big_chances_total_10 == 0        # FotMob o ocasión clara/palo/penal ESPN
+pressure_home + pressure_away <= 0.50  # presión con deltas monótonos es >= 0
 red_home == 0 and red_away == 0
 p_m2 >= 0.60
 ```

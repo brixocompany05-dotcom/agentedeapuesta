@@ -1419,7 +1419,7 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
             const LE = require('../../lineups_engine');
             const cL = titL.length >= 9 ? LE.calcularCambios(nombreLocal, titL) : { cambios: 0 };
             const cV = titV.length >= 9 ? LE.calcularCambios(nombreVisita, titV) : { cambios: 0 };
-            if (!process.env.NODE_TEST_CONTEXT) {
+            if (!process.env.NODE_TEST_CONTEXT && !opts?.omitirAlineaciones) {
                 if (titL.length >= 9) LE.guardarAlineacion(nombreLocal, titL);
                 if (titV.length >= 9) LE.guardarAlineacion(nombreVisita, titV);
             }

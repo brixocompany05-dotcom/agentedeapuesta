@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { computeDeltas, computePressure, DELTA_FIELDS } = require('../metrics');
+const { computeDeltas, computePressure, computePressureTiered, DELTA_FIELDS } = require('../metrics');
 
 function baseRow(overrides = {}) {
     const row = {
@@ -79,13 +79,27 @@ test('nunca cruza 1H -> 2H', () => {
     assert.equal(d.delta_xgot_home_10, null);
 });
 
-test('stats NULL con ventana válida => stats_missing, nunca exact/scaled', () => {
-    const base = baseRow({ xgot_home: 0.2 });
-    const cur = currentRow({ xgot_home: null });
+test('stats NULL sin core ni fallback => stats_missing, nunca exact/scaled', () => {
+    const sinStats = {
+        xgot_home: null, xgot_away: null,
+        sot_home: null, sot_away: null,
+        shots_home: null, shots_away: null,
+        corners_home: null, corners_away: null
+    };
+    const base = baseRow(sinStats);
+    const cur = currentRow(sinStats);
     const d = computeDeltas(cur, base);
     assert.equal(d.delta_window_min, 10);
     assert.equal(d.delta_quality, 'stats_missing');
     assert.equal(d.delta_xgot_home_10, null);
+});
+
+test('core FotMob ausente pero fallback ESPN presente => delta válido', () => {
+    const base = baseRow({ xgot_home: null, xgot_away: null, sot_home: 0, sot_away: 0 });
+    const cur = currentRow({ xgot_home: null, xgot_away: null, sot_home: 1, sot_away: 0 });
+    const d = computeDeltas(cur, base);
+    assert.equal(d.delta_quality, 'exact');
+    assert.equal(d.delta_sot_home_10, 1);
 });
 
 test('presión por z-scores y clip', () => {
@@ -104,6 +118,73 @@ test('presión por z-scores y clip', () => {
     assert.equal(p.pressure_away, 0);
     assert.equal(p.pressure_total, 1);
     assert.equal(p.dominance, 1);
+    assert.equal(p.pressure_source, undefined);
+    assert.equal(computePressureTiered(d).pressure_source, 'fotmob');
+});
+
+test('presión nunca es negativa con deltas monótonos', () => {
+    const d = {
+        delta_xgot_home_10: 0, delta_touches_box_home_10: 0,
+        delta_shots_in_box_home_10: 0, delta_sot_home_10: 0,
+        delta_xgot_away_10: 0, delta_touches_box_away_10: 0,
+        delta_shots_in_box_away_10: 0, delta_sot_away_10: 0
+    };
+    const p = computePressureTiered(d);
+    assert.equal(p.pressure_total, 0);
+    assert.ok(p.pressure_total >= 0);
+});
+
+test('tier fotmob_xg usa xG cuando falta xGOT', () => {
+    const d = {
+        delta_xg_home_10: 0.45,
+        delta_touches_box_home_10: 5,
+        delta_shots_in_box_home_10: 2,
+        delta_sot_home_10: 1.5,
+        delta_xg_away_10: 0,
+        delta_touches_box_away_10: 0,
+        delta_shots_in_box_away_10: 0,
+        delta_sot_away_10: 0
+    };
+    const p = computePressureTiered(d);
+    assert.equal(p.pressure_source, 'fotmob_xg');
+    assert.equal(p.pressure_home, 1);
+});
+
+test('tier espn_fallback_text usa xG por texto y tiros al área', () => {
+    const d = {
+        delta_espn_xg_text_home_10: 0.30,
+        delta_sot_home_10: 1.0,
+        delta_espn_shots_in_box_home_10: 1.0,
+        delta_corners_home_10: 1.0,
+        delta_espn_xg_text_away_10: 0,
+        delta_sot_away_10: 0,
+        delta_espn_shots_in_box_away_10: 0,
+        delta_corners_away_10: 0
+    };
+    const p = computePressureTiered(d);
+    assert.equal(p.pressure_source, 'espn_fallback_text');
+    assert.equal(p.pressure_home, 1);
+});
+
+test('tier espn_fallback usa solo boxscore', () => {
+    const d = {
+        delta_sot_home_10: 1.0,
+        delta_shots_home_10: 1.5,
+        delta_corners_home_10: 1.0,
+        delta_sot_away_10: 0,
+        delta_shots_away_10: 0,
+        delta_corners_away_10: 0
+    };
+    const p = computePressureTiered(d);
+    assert.equal(p.pressure_source, 'espn_fallback');
+    assert.equal(p.pressure_home, 1);
+});
+
+test('sin datos suficientes el tier es none', () => {
+    const p = computePressureTiered({});
+    assert.equal(p.pressure_home, null);
+    assert.equal(p.pressure_away, null);
+    assert.equal(p.pressure_source, 'none');
 });
 
 test('presión null si falta un componente', () => {
