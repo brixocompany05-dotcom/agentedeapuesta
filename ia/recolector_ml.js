@@ -164,7 +164,7 @@ function guardarObservacionTelemetria(info, estado, delta = null, base = null, d
     }
 }
 
-async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = null } = {}) {
+async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = null, fiveDollarSoloCache = true } = {}) {
     if (process.env.NODE_TEST_CONTEXT) return { ok: true, omitidoTest: true };
     let capturados = 0;
     let eventosGuardados = 0;
@@ -180,9 +180,16 @@ async function ejecutarCicloRecoleccion({ maxEnVivo = 12, cerrarPendientesFn = n
             const lote = filtrados.slice(i, i + 4);
             await Promise.all(lote.map(async (p) => {
                 try {
-                    // Necesitamos cuota live real para calibrar. Antes se pedía
-                    // solo caché y por eso casi no se guardaban precios live.
-                    const info = await ESPN.obtenerResumenEnVivoESPN(p.id, { usarFiveDollar: true, soloFiveDollarCache: false });
+                    // /collect corre en el mismo proceso que el radar en vivo y
+                    // ambos comparten la ventana de 9 req/min de 5Dollar. Para no
+                    // dejar al tick sin cuotas, /collect solo aprovecha la caché
+                    // que el radar ya calentó (odds 90 s / stats 60 s) y nunca
+                    // consume la ventana. Un caller explícito puede pedir live
+                    // pasando fiveDollarSoloCache: false.
+                    const info = await ESPN.obtenerResumenEnVivoESPN(p.id, {
+                        usarFiveDollar: true,
+                        soloFiveDollarCache: fiveDollarSoloCache
+                    });
                     if (!info?.esEnVivo || !info?.telemetriaDisponible) return;
                     const baseCruda = estimarFuerzaBase({
                         ligaId: info.ligaId,
