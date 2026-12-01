@@ -20,7 +20,6 @@ test('persist guarda prediction + alert en la misma transacción', async () => {
     try {
         const match = {
             match_id: 'm-int',
-            source_fixture_id: 'fx-int',
             league_id: 'esp.1',
             league_name: 'LaLiga',
             season: '2026/27',
@@ -60,30 +59,13 @@ test('persist guarda prediction + alert en la misma transacción', async () => {
             data_quality: 'complete',
             created_at: '2026-01-01T00:27:00.000Z'
         };
-        const markets = [{
-            snapshot_id: 'snap-int',
-            match_id: 'm-int',
-            market_key: 'HT_UNDER_0_5',
-            selection: 'under',
-            line: 0.5,
-            price: 1.78,
-            bookmaker: 'Bet365',
-            suspended: 0,
-            implied_prob: 0.561798,
-            source_ts_utc: '2026-01-01T00:27:00.000Z'
-        }];
         const evaluation = {
             market_key: 'HT_UNDER_0_5',
             selection: 'under',
             line: 0.5,
             p_model: 0.64,
-            fair_odds: 1.5625,
-            min_odds: 1.640625,
-            market_odds: 1.78,
-            edge_pct: 0.1392,
             passes_context: true,
-            passes_price: true,
-            verdict: 'ENTRAR',
+            verdict: 'ALERTA',
             confidence: 'MEDIA',
             reason_codes: [],
             model_version: 'baseline-v0',
@@ -97,22 +79,24 @@ test('persist guarda prediction + alert en la misma transacción', async () => {
             }
         };
 
-        const res = await collector.persist(conn, match, snapshot, markets, {
+        const res = await collector.persist(conn, match, snapshot, {
             evaluations: [evaluation]
         });
         assert.equal(res.predictions, 1);
         assert.equal(res.alerts.length, 1);
-        assert.equal(res.alerts[0].verdict, 'ENTRAR');
+        assert.equal(res.alerts[0].verdict, 'ALERTA');
 
         const counts = await db.summary(conn);
         assert.equal(counts.matches, 1);
         assert.equal(counts.snapshots, 1);
-        assert.equal(counts.markets, 1);
         assert.equal(counts.predictions, 1);
         assert.equal(counts.alerts, 1);
         const alert = (await db.query(conn, 'SELECT * FROM alerts')).rows[0];
-        assert.equal(alert.verdict, 'ENTRAR');
+        assert.equal(alert.verdict, 'ALERTA');
         assert.equal(alert.sent_at, null);
+        assert.equal(alert.fair_odds, null);
+        assert.equal(alert.min_odds, null);
+        assert.equal(alert.profit_1u, null);
         assert.ok(JSON.parse(alert.context_json).home_team === 'Getafe');
     } finally {
         await conn.close();
@@ -152,24 +136,19 @@ test('minuto 92 con evaluación inválida persiste snapshot y cierre FT90', asyn
             data_quality: 'complete',
             created_at: '2026-01-01T00:92:00.000Z'
         };
-        // Simula exactamente el valor que SQLite rechazaba antes.
         const badEvaluation = {
             market_key: 'OVER_CURRENT_PLUS_0_5',
             selection: 'over',
             line: 4.5,
             p_model: 0,
-            fair_odds: null,
-            min_odds: null,
-            market_odds: 1.5,
             passes_context: false,
-            passes_price: false,
             verdict: 'NO_ALERTA',
             confidence: 'BAJA',
             reason_codes: [],
             model_version: 'baseline-v0',
             context: {}
         };
-        const res = await collector.persist(conn, match, snapshot, [], {
+        const res = await collector.persist(conn, match, snapshot, {
             evaluations: [badEvaluation],
             settleFT: { ftHome: 2, ftAway: 2, ft90Home: 2, ft90Away: 2 }
         });
@@ -234,12 +213,7 @@ test('si el HT no se capturó, M2 abierta se anula al cerrar FT90', async () => 
             score_home: 0,
             score_away: 0,
             p_model: 0.64,
-            fair_odds: 1.5625,
-            min_odds: 1.640625,
-            market_odds: 1.78,
-            bookmaker: 'Bet365',
-            edge_pct: 0.139,
-            verdict: 'ENTRAR',
+            verdict: 'ALERTA',
             confidence: 'MEDIA',
             context_json: '{}',
             reason_codes: '',
@@ -256,12 +230,12 @@ test('si el HT no se capturó, M2 abierta se anula al cerrar FT90', async () => 
             send_error: null
         };
         await db.insertAlertIfAbsent(conn, alert);
-        await collector.persist(conn, match, snapshot, [], {
+        await collector.persist(conn, match, snapshot, {
             settleFT: { ftHome: 2, ftAway: 2, ft90Home: 2, ft90Away: 2 }
         });
         const settled = await db.getAlert(conn, 'a-ht-missing');
         assert.equal(settled.status, 'void');
-        assert.equal(settled.profit_1u, 0);
+        assert.equal(settled.profit_1u, null);
         assert.equal(settled.settlement_basis, 'ht_missing_at_ft90');
         assert.equal((await db.getMatch(conn, 'm-ht-missing')).status, 'ft');
     } finally {
@@ -309,18 +283,14 @@ test('un error de serialización de predicción no revierte snapshot ni cierre',
             selection: 'over',
             line: 4.5,
             p_model: 0.5,
-            fair_odds: 2.0,
-            min_odds: 2.1,
-            market_odds: 1.5,
             passes_context: false,
-            passes_price: false,
             verdict: 'NO_ALERTA',
             confidence: 'BAJA',
             reason_codes: [],
             model_version: 'baseline-v0',
             context: circular
         };
-        const res = await collector.persist(conn, match, snapshot, [], {
+        const res = await collector.persist(conn, match, snapshot, {
             evaluations: [validButUnserializable],
             settleFT: { ftHome: 2, ftAway: 2, ft90Home: 2, ft90Away: 2 }
         });

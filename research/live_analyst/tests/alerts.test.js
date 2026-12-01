@@ -45,13 +45,8 @@ function evaluation(overrides = {}) {
         selection: 'under',
         line: 0.5,
         p_model: 0.64,
-        fair_odds: 1.5625,
-        min_odds: 1.640625,
-        market_odds: 1.78,
-        edge_pct: 0.139,
         passes_context: true,
-        passes_price: true,
-        verdict: 'ENTRAR',
+        verdict: 'ALERTA',
         confidence: 'MEDIA',
         reason_codes: [],
         model_version: 'baseline-v0',
@@ -82,7 +77,7 @@ function evaluation(overrides = {}) {
 function buildAlertRow({
     marketKey = 'HT_UNDER_0_5',
     createdAt = new Date().toISOString(),
-    verdict = 'ENTRAR',
+    verdict = 'ALERTA',
     line = 0.5,
     selection = 'under'
 } = {}) {
@@ -101,30 +96,20 @@ async function insertAlertRow(conn, opts = {}) {
     return row;
 }
 
-test('formatAlert contiene [PAPER], contexto, precio y veredicto', () => {
+test('formatAlert contiene [PAPER], contexto y veredicto sin cuotas', () => {
     const row = buildAlertRow({});
     const text = alerts.formatAlert(row);
     assert.ok(text.includes('[PAPER]'));
     assert.ok(text.includes('Getafe'));
     assert.ok(text.includes('Osasuna'));
     assert.ok(text.includes('Under 0.5 goles 1T'));
-    assert.ok(text.includes('CUOTA JUSTA'));
-    assert.ok(text.includes('MÍNIMA'));
-    assert.ok(text.includes('ACTUAL'));
+    assert.ok(text.includes('PROB MODELO'));
     assert.ok(text.includes('VEREDICTO:'));
-    assert.ok(text.includes('ENTRAR'));
-    assert.ok(text.includes('Stake paper: 1u'));
+    assert.ok(text.includes('ALERTA'));
+    assert.ok(!/cuota|stake|edge|bookmaker|entrar/i.test(text));
 });
 
-test('formatAlert de NO ENTRAR no recomienda stake', () => {
-    const row = buildAlertRow({ verdict: 'NO ENTRAR - mal precio' });
-    const text = alerts.formatAlert(row);
-    assert.ok(text.includes('NO ENTRAR - mal precio'));
-    assert.ok(text.includes('No se apuesta'));
-    assert.ok(!text.includes('Stake paper: 1u'));
-});
-
-test('checkRateLimit bloquea cooldown de 5 min', async () => {
+test('dedupe: máximo 1 alerta por partido+mercado+selección+línea', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);
     try {
@@ -133,16 +118,19 @@ test('checkRateLimit bloquea cooldown de 5 min', async () => {
         const blocked = await alerts.checkRateLimit(conn, {
             matchId: 'match-1',
             marketKey: 'HT_UNDER_0_5',
-            now: now + 60 * 1000
+            line: 0.5,
+            selection: 'under'
         });
         assert.equal(blocked.allowed, false);
-        assert.equal(blocked.reason, 'cooldown');
-        const allowed = await alerts.checkRateLimit(conn, {
+        assert.equal(blocked.reason, 'duplicate_market');
+
+        const otherLine = await alerts.checkRateLimit(conn, {
             matchId: 'match-1',
             marketKey: 'HT_UNDER_0_5',
-            now: now + 5 * 60 * 1000 + 1
+            line: 1.5,
+            selection: 'under'
         });
-        assert.equal(allowed.allowed, true);
+        assert.equal(otherLine.allowed, true);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
@@ -156,144 +144,15 @@ test('checkRateLimit bloquea al llegar a 3 alerts por partido', async () => {
         const now = Date.now();
         await insertAlertRow(conn, { marketKey: 'HT_UNDER_0_5', createdAt: new Date(now - 20 * 60 * 1000).toISOString() });
         await insertAlertRow(conn, { marketKey: 'OVER_CURRENT_PLUS_0_5', createdAt: new Date(now - 10 * 60 * 1000).toISOString() });
-        await insertAlertRow(conn, { marketKey: 'OVER_CURRENT_PLUS_0_5', createdAt: new Date(now - 6 * 60 * 1000).toISOString() });
+        await insertAlertRow(conn, { marketKey: 'OVER_CURRENT_PLUS_0_5', line: 2.5, selection: 'over', createdAt: new Date(now - 6 * 60 * 1000).toISOString() });
         const blocked = await alerts.checkRateLimit(conn, {
             matchId: 'match-1',
             marketKey: 'HT_UNDER_0_5',
-            now
+            line: 1.5,
+            selection: 'under'
         });
         assert.equal(blocked.allowed, false);
         assert.equal(blocked.reason, 'max_alerts_per_match');
-    } finally {
-        await conn.close();
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('dedupe: NO ENTRAR -> NO ENTRAR queda bloqueado', async () => {
-    const { dir, file } = tempDb();
-    const conn = await db.openDb(file);
-    try {
-        const now = Date.now();
-        await insertAlertRow(conn, {
-            verdict: 'NO ENTRAR - mal precio',
-            createdAt: new Date(now).toISOString()
-        });
-        const res = await alerts.checkRateLimit(conn, {
-            matchId: 'match-1',
-            marketKey: 'HT_UNDER_0_5',
-            line: 0.5,
-            selection: 'under',
-            verdict: 'NO ENTRAR - mal precio',
-            now: now + 60 * 1000
-        });
-        assert.equal(res.allowed, false);
-        assert.equal(res.reason, 'duplicate_no_entrar');
-    } finally {
-        await conn.close();
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('dedupe: NO ENTRAR -> ENTRAR permite el upgrade', async () => {
-    const { dir, file } = tempDb();
-    const conn = await db.openDb(file);
-    try {
-        const now = Date.now();
-        await insertAlertRow(conn, {
-            verdict: 'NO ENTRAR - mal precio',
-            createdAt: new Date(now).toISOString()
-        });
-        const res = await alerts.checkRateLimit(conn, {
-            matchId: 'match-1',
-            marketKey: 'HT_UNDER_0_5',
-            line: 0.5,
-            selection: 'under',
-            verdict: 'ENTRAR',
-            now: now + 60 * 1000
-        });
-        assert.equal(res.allowed, true);
-        assert.equal(res.reason, 'upgrade_no_entrar_a_entrar');
-    } finally {
-        await conn.close();
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('dedupe: ENTRAR -> ENTRAR queda bloqueado', async () => {
-    const { dir, file } = tempDb();
-    const conn = await db.openDb(file);
-    try {
-        const now = Date.now();
-        await insertAlertRow(conn, { verdict: 'ENTRAR', createdAt: new Date(now).toISOString() });
-        const res = await alerts.checkRateLimit(conn, {
-            matchId: 'match-1',
-            marketKey: 'HT_UNDER_0_5',
-            line: 0.5,
-            selection: 'under',
-            verdict: 'ENTRAR',
-            now: now + 60 * 1000
-        });
-        assert.equal(res.allowed, false);
-        assert.equal(res.reason, 'already_entrar');
-    } finally {
-        await conn.close();
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('dedupe: ENTRAR -> NO ENTRAR queda bloqueado', async () => {
-    const { dir, file } = tempDb();
-    const conn = await db.openDb(file);
-    try {
-        const now = Date.now();
-        await insertAlertRow(conn, { verdict: 'ENTRAR', createdAt: new Date(now).toISOString() });
-        const res = await alerts.checkRateLimit(conn, {
-            matchId: 'match-1',
-            marketKey: 'HT_UNDER_0_5',
-            line: 0.5,
-            selection: 'under',
-            verdict: 'NO ENTRAR - mal precio',
-            now: now + 60 * 1000
-        });
-        assert.equal(res.allowed, false);
-        assert.equal(res.reason, 'already_entrar');
-    } finally {
-        await conn.close();
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('dedupe: upgrade NO ENTRAR -> ENTRAR no lo frena el tope de 3', async () => {
-    const { dir, file } = tempDb();
-    const conn = await db.openDb(file);
-    try {
-        const now = Date.now();
-        await insertAlertRow(conn, {
-            marketKey: 'OVER_CURRENT_PLUS_0_5',
-            verdict: 'ENTRAR',
-            createdAt: new Date(now - 20 * 60 * 1000).toISOString()
-        });
-        await insertAlertRow(conn, {
-            marketKey: 'OVER_CURRENT_PLUS_0_5',
-            verdict: 'ENTRAR',
-            createdAt: new Date(now - 10 * 60 * 1000).toISOString()
-        });
-        await insertAlertRow(conn, {
-            marketKey: 'HT_UNDER_0_5',
-            verdict: 'NO ENTRAR - mal precio',
-            createdAt: new Date(now - 5 * 60 * 1000).toISOString()
-        });
-        const res = await alerts.checkRateLimit(conn, {
-            matchId: 'match-1',
-            marketKey: 'HT_UNDER_0_5',
-            line: 0.5,
-            selection: 'under',
-            verdict: 'ENTRAR',
-            now
-        });
-        assert.equal(res.allowed, true);
-        assert.equal(res.reason, 'upgrade_no_entrar_a_entrar');
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
@@ -403,32 +262,6 @@ test('alerta vencida no se envía', async () => {
         assert.equal(res.status, 'expired');
         assert.equal(calls, 0);
     } finally {
-        await conn.close();
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('LA_SEND_NO_ENTRAR=0 suprime el envío pero conserva la fila', async () => {
-    const { dir, file } = tempDb();
-    const conn = await db.openDb(file);
-    const prev = process.env.LA_SEND_NO_ENTRAR;
-    try {
-        process.env.LA_SEND_NO_ENTRAR = '0';
-        const row = await insertAlertRow(conn, { verdict: 'NO ENTRAR - mal precio' });
-        let calls = 0;
-        const res = await alerts.deliverAlert(conn, row, {
-            dryRun: false,
-            token: 'x',
-            chatId: 'y',
-            fetchImpl: async () => { calls++; return { ok: true }; }
-        });
-        assert.equal(res.status, 'suppressed');
-        assert.equal(calls, 0);
-        const dbRow = await db.getAlert(conn, row.alert_id);
-        assert.equal(dbRow.send_error, 'suppressed_no_entrar');
-    } finally {
-        if (prev === undefined) delete process.env.LA_SEND_NO_ENTRAR;
-        else process.env.LA_SEND_NO_ENTRAR = prev;
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }

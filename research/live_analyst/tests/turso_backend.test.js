@@ -174,8 +174,9 @@ test('initSchema agrega columnas y tolera duplicados en Turso mock', async () =>
     await db.initSchema(conn);
     phase = 1;
     await db.initSchema(conn);
-    assert.ok(alterStatements.some(s => /ADD COLUMN five_dollar_fixture_id/.test(s)));
     assert.ok(alterStatements.some(s => /ADD COLUMN reason_codes/.test(s)));
+    assert.ok(alterStatements.some(s => /ADD COLUMN alerts_total/.test(s)));
+    assert.ok(alterStatements.some(s => /ADD COLUMN alerts_open/.test(s)));
 });
 
 test('maneja error SQL y HTTP', async () => {

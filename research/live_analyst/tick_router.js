@@ -76,8 +76,9 @@ async function handle(req, res, opts = {}) {
             run_id: run.run_id,
             active_matches: run.active_matches,
             snapshots_written: run.snapshots_written,
-            alerts_entrar: run.alerts_entrar,
-            alerts_no_entrar: run.alerts_no_entrar,
+            predictions: run.predictions,
+            alerts_total: run.alerts_total,
+            alerts_open: run.alerts_open,
             errors: run.errors,
             duration_ms: run.duration_ms
         });

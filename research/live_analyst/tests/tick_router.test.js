@@ -46,8 +46,9 @@ function mockRun(overrides = {}) {
         run_id: 'run-test',
         active_matches: 2,
         snapshots_written: 2,
-        alerts_entrar: 1,
-        alerts_no_entrar: 2,
+        predictions: 3,
+        alerts_total: 1,
+        alerts_open: 2,
         errors: 0,
         duration_ms: 123,
         ...overrides
@@ -90,6 +91,8 @@ test('tick ejecuta un ciclo y devuelve el resumen', async () => {
         assert.equal(res.body.ok, true);
         assert.equal(res.body.run_id, 'run-test');
         assert.equal(res.body.snapshots_written, 2);
+        assert.equal(res.body.predictions, 3);
+        assert.equal(res.body.alerts_total, 1);
         assert.equal(released, 1);
         assert.equal(closed, 1);
     } finally {

@@ -10,7 +10,6 @@
 
 const db = require('./db');
 
-const COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_ALERTS_PER_MATCH = 3;
 const VALID_MS = 120 * 1000;
 
@@ -34,68 +33,36 @@ function esc(s) {
         .replace(/>/g, '&gt;');
 }
 
+/**
+ * Dedupe simple: máximo 1 alerta por (match_id, market_key, selection, line)
+ * y máximo MAX_ALERTS_PER_MATCH por partido.
+ */
 async function checkRateLimit(dbConn, {
     matchId,
     marketKey,
     line = null,
     selection = null,
-    verdict = null,
-    now = Date.now(),
-    cooldownMs = COOLDOWN_MS,
     maxPerMatch = MAX_ALERTS_PER_MATCH
 } = {}) {
-    // Camino nuevo (collector): dedupe por apuesta, con upgrade permitido.
-    if (verdict) {
-        const previous = await db.getLastAlertForMarket(dbConn, matchId, marketKey, { line, selection });
-        if (previous) {
-            if (previous.verdict === 'ENTRAR') {
-                return {
-                    allowed: false,
-                    reason: 'already_entrar',
-                    previous_verdict: previous.verdict,
-                    last_alert_at: previous.created_at
-                };
-            }
-            if (verdict === 'ENTRAR') {
-                return {
-                    allowed: true,
-                    reason: 'upgrade_no_entrar_a_entrar',
-                    previous_verdict: previous.verdict,
-                    last_alert_at: previous.created_at
-                };
-            }
-            return {
-                allowed: false,
-                reason: 'duplicate_no_entrar',
-                previous_verdict: previous.verdict,
-                last_alert_at: previous.created_at
-            };
-        }
-        const count = await db.countAlertsForMatch(dbConn, matchId);
-        if (count >= maxPerMatch) {
-            return { allowed: false, reason: 'max_alerts_per_match', count };
-        }
-        return { allowed: true, reason: 'new_market', count };
-    }
-
-    // Camino legacy (llamadas sin verdict): conserva cooldown y tope.
-    const last = await db.getLastAlertAt(dbConn, matchId, marketKey);
-    if (last) {
-        const diff = now - Date.parse(last);
-        if (Number.isFinite(diff) && diff < cooldownMs) {
-            return { allowed: false, reason: 'cooldown', last_alert_at: last };
-        }
+    const previous = await db.getLastAlertForMarket(dbConn, matchId, marketKey, { line, selection });
+    if (previous) {
+        return {
+            allowed: false,
+            reason: 'duplicate_market',
+            previous_alert_id: previous.alert_id,
+            last_alert_at: previous.created_at
+        };
     }
     const count = await db.countAlertsForMatch(dbConn, matchId);
     if (count >= maxPerMatch) {
         return { allowed: false, reason: 'max_alerts_per_match', count };
     }
-    return { allowed: true, count };
+    return { allowed: true, reason: 'new_market', count };
 }
 
 function buildAlertRow({ snapshot, match, evaluation, predictionId, createdAt = nowIso() }) {
     const validUntil = new Date(Date.parse(createdAt) + VALID_MS).toISOString();
-    const alertId = db.alertId(['alert', predictionId, evaluation.market_key, evaluation.selection]);
+    const alertId = db.alertId(['alert', predictionId, evaluation.market_key, evaluation.selection, evaluation.line]);
     const context = {
         ...(evaluation.context || {}),
         league_name: match?.league_name || snapshot.league_name || snapshot.league_id,
@@ -116,11 +83,6 @@ function buildAlertRow({ snapshot, match, evaluation, predictionId, createdAt = 
         score_home: snapshot.score_home,
         score_away: snapshot.score_away,
         p_model: evaluation.p_model,
-        fair_odds: evaluation.fair_odds,
-        min_odds: evaluation.min_odds,
-        market_odds: evaluation.market_odds,
-        bookmaker: 'Bet365',
-        edge_pct: evaluation.edge_pct,
         verdict: evaluation.verdict,
         confidence: evaluation.confidence,
         context_json: JSON.stringify(context),
@@ -157,7 +119,6 @@ function formatAlert(alert) {
     const ctx = typeof alert.context_json === 'string'
         ? (() => { try { return JSON.parse(alert.context_json); } catch (_) { return {}; } })()
         : (alert.context_json || {});
-    const isEnter = alert.verdict === 'ENTRAR';
     const pressureHome = num(ctx.pressure_home);
     const pressureAway = num(ctx.pressure_away);
     const dominance = num(ctx.dominance);
@@ -171,12 +132,9 @@ function formatAlert(alert) {
     const sotV = num(ctx.sot_away);
     const corH = num(ctx.corners_home);
     const corV = num(ctx.corners_away);
-    const stake = isEnter
-        ? `💰 Stake paper: 1u · No perseguir: si la cuota baja de ${dec(alert.min_odds, 2)}, NO ENTRAR.`
-        : '⛔ No se apuesta. Predicción registrada para track record.';
     const expiry = `⏳ Válida hasta ${alert.valid_until} UTC (120 s).`;
     return [
-        '<b>[PAPER] 🚨 ALERTA LIVE</b>',
+        '<b>[PAPER] 🚨 RADAR LIVE</b>',
         `<b>${esc(ctx.league_name || alert.league_id || 'Liga')}</b> · ${esc(ctx.home_team || 'Local')} ${alert.score_home}-${alert.score_away} ${esc(ctx.away_team || 'Visitante')} · ${alert.minute}' (${esc(alert.period)})`,
         '',
         `<b>MERCADO:</b> ${esc(marketLabel(alert))} · línea ${alert.line}`,
@@ -185,20 +143,13 @@ function formatAlert(alert) {
         `• SOT ${sotH ?? 'n/d'}-${sotV ?? 'n/d'} | Córners ${corH ?? 'n/d'}-${corV ?? 'n/d'} | Presión ${pressureHome !== null ? pressureHome.toFixed(1) : 'n/d'}/${pressureAway !== null ? pressureAway.toFixed(1) : 'n/d'}`,
         `• Dominio ${dominance !== null ? (dominance >= 0 ? '+' : '') + dominance.toFixed(1) : 'n/d'} · Calidad ${esc(ctx.data_quality || alert.data_quality || 'n/d')} · Delta ${ctx.delta_window_min !== null && ctx.delta_window_min !== undefined ? Number(ctx.delta_window_min).toFixed(0) : 'n/d'} min`,
         '',
-        `<b>PROB MODELO:</b> ${pct(alert.p_model)} (IC bootstrap n/d)`,
-        `<b>CUOTA JUSTA:</b> ${dec(alert.fair_odds, 2)} · <b>MÍNIMA:</b> ${dec(alert.min_odds, 2)} · <b>ACTUAL:</b> ${dec(alert.market_odds, 2)} (${esc(alert.bookmaker || 'Bet365')})`,
-        `<b>EDGE:</b> ${alert.edge_pct !== null && alert.edge_pct !== undefined ? `${(alert.edge_pct * 100).toFixed(1)}%` : 'n/d'}`,
+        `<b>PROB MODELO:</b> ${pct(alert.p_model)} · <b>CONFIANZA:</b> ${esc(alert.confidence || 'n/d')}`,
         '',
         `<b>VEREDICTO:</b> ${esc(alert.verdict)}`,
-        stake,
         expiry,
         '',
-        `<i>Alert ${esc(alert.alert_id)} · Snapshot ${esc(alert.snapshot_id)} · Modelo ${esc(alert.model_version)} · Latencia n/d ms</i>`
+        `<i>Alert ${esc(alert.alert_id)} · Snapshot ${esc(alert.snapshot_id)} · Modelo ${esc(alert.model_version)}</i>`
     ].join('\n');
-}
-
-function sendNoEntrarEnabled() {
-    return String(process.env.LA_SEND_NO_ENTRAR || '1') !== '0';
 }
 
 function dryRunEnabled() {
@@ -251,10 +202,6 @@ async function deliverAlert(dbConn, alert, opts = {}) {
         await db.markAlertError(dbConn, current.alert_id, 'expired', 0);
         return { status: 'expired' };
     }
-    if (current.verdict === 'NO ENTRAR - mal precio' && !sendNoEntrarEnabled()) {
-        await db.markAlertError(dbConn, current.alert_id, 'suppressed_no_entrar', 0);
-        return { status: 'suppressed' };
-    }
 
     const dryRun = opts.dryRun !== undefined ? Boolean(opts.dryRun) : dryRunEnabled();
     const consoleImpl = opts.consoleImpl || console;
@@ -289,7 +236,6 @@ async function deliverAlert(dbConn, alert, opts = {}) {
 }
 
 module.exports = {
-    COOLDOWN_MS,
     MAX_ALERTS_PER_MATCH,
     VALID_MS,
     checkRateLimit,
@@ -297,7 +243,6 @@ module.exports = {
     formatAlert,
     sendTelegram,
     deliverAlert,
-    sendNoEntrarEnabled,
     dryRunEnabled,
     marketLabel
 };

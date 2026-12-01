@@ -67,9 +67,12 @@ async function initSchema(conn) {
         }
     }
     await conn.exec(fs.readFileSync(SCHEMA_PATH, 'utf8'));
-    // Migración aditiva idempotente para bases ya creadas (SQLite y Turso).
-    await ensureColumn(conn, 'matches', 'five_dollar_fixture_id', 'TEXT');
+    // Migraciones aditivas/idempotentes para bases ya creadas (SQLite y Turso).
     await ensureColumn(conn, 'model_predictions', 'reason_codes', 'TEXT');
+    await ensureColumn(conn, 'collector_runs', 'alerts_total', 'INTEGER DEFAULT 0');
+    await ensureColumn(conn, 'collector_runs', 'alerts_open', 'INTEGER DEFAULT 0');
+    await ensureAlertsSchema(conn);
+    await ensurePredictionsSchema(conn);
     return conn;
 }
 
@@ -89,6 +92,138 @@ async function ensureColumn(conn, table, column, definition) {
         if (/duplicate column|already exists|columna duplicada/i.test(msg)) return false;
         throw err;
     }
+}
+
+async function tableSql(conn, table) {
+    const row = await _get(conn, `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, [String(table)]);
+    return row?.sql || '';
+}
+
+async function tableColumns(conn, table) {
+    const rows = await _rows(conn, `PRAGMA table_info(${String(table).replace(/[^a-zA-Z0-9_]/g, '')})`);
+    return rows.map(r => r.name);
+}
+
+const ALERTS_COLUMNS = [
+    'alert_id', 'prediction_id', 'snapshot_id', 'match_id', 'league_id',
+    'market_key', 'selection', 'line', 'minute', 'period', 'score_home',
+    'score_away', 'p_model', 'fair_odds', 'min_odds', 'market_odds',
+    'bookmaker', 'edge_pct', 'verdict', 'confidence', 'context_json',
+    'reason_codes', 'model_version', 'data_quality', 'created_at',
+    'valid_until', 'status', 'settled_at', 'settlement_basis', 'profit_1u',
+    'sent_at', 'send_attempts', 'send_error'
+];
+
+const PREDICTIONS_COLUMNS = [
+    'prediction_id', 'snapshot_id', 'match_id', 'market_key', 'selection',
+    'line', 'minute', 'score_home', 'score_away', 'p_model', 'fair_odds',
+    'min_odds', 'market_odds', 'edge_pct', 'passes_context', 'passes_price',
+    'verdict', 'model_version', 'reason_codes', 'context_json', 'created_at'
+];
+
+function alertsCreateSql(table = 'alerts') {
+    return `CREATE TABLE ${table} (
+  alert_id          TEXT PRIMARY KEY,
+  prediction_id     TEXT NOT NULL,
+  snapshot_id       TEXT NOT NULL,
+  match_id          TEXT NOT NULL,
+  league_id         TEXT NOT NULL,
+  market_key        TEXT NOT NULL,
+  selection         TEXT NOT NULL,
+  line              REAL NOT NULL,
+  minute            INTEGER NOT NULL,
+  period            TEXT NOT NULL,
+  score_home        INTEGER NOT NULL,
+  score_away        INTEGER NOT NULL,
+  p_model           REAL NOT NULL,
+  fair_odds         REAL,
+  min_odds          REAL,
+  market_odds       REAL,
+  bookmaker         TEXT,
+  edge_pct          REAL,
+  verdict           TEXT NOT NULL,
+  confidence        TEXT NOT NULL,
+  context_json      TEXT NOT NULL,
+  reason_codes      TEXT,
+  model_version     TEXT NOT NULL,
+  data_quality      TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  valid_until       TEXT NOT NULL,
+  status            TEXT NOT NULL DEFAULT 'open',
+  settled_at        TEXT,
+  settlement_basis  TEXT,
+  profit_1u         REAL,
+  sent_at           TEXT,
+  send_attempts     INTEGER NOT NULL DEFAULT 0,
+  send_error        TEXT
+)`;
+}
+
+function predictionsCreateSql(table = 'model_predictions') {
+    return `CREATE TABLE ${table} (
+  prediction_id   TEXT PRIMARY KEY,
+  snapshot_id     TEXT NOT NULL REFERENCES snapshots(snapshot_id) ON DELETE CASCADE,
+  match_id        TEXT NOT NULL,
+  market_key      TEXT NOT NULL,
+  selection       TEXT NOT NULL,
+  line            REAL NOT NULL,
+  minute          INTEGER NOT NULL,
+  score_home      INTEGER NOT NULL,
+  score_away      INTEGER NOT NULL,
+  p_model         REAL NOT NULL,
+  fair_odds       REAL,
+  min_odds        REAL,
+  market_odds     REAL,
+  edge_pct        REAL,
+  passes_context  INTEGER,
+  passes_price    INTEGER,
+  verdict         TEXT NOT NULL,
+  model_version   TEXT NOT NULL,
+  reason_codes    TEXT,
+  context_json    TEXT NOT NULL,
+  created_at      TEXT NOT NULL
+)`;
+}
+
+async function rebuildTable(conn, table, desiredColumns, createSql, indexes = []) {
+    const existing = await tableColumns(conn, table);
+    if (!existing.length) return false;
+    const cols = desiredColumns.filter(c => existing.includes(c));
+    if (!cols.length) return false;
+    const tmp = `${table}__new`;
+    await conn.exec(`DROP TABLE IF EXISTS ${tmp};`);
+    await conn.exec(createSql(tmp));
+    const colList = cols.join(', ');
+    await conn.query(`INSERT INTO ${tmp} (${colList}) SELECT ${colList} FROM ${table};`);
+    await conn.exec(`DROP TABLE ${table};`);
+    await conn.exec(`ALTER TABLE ${tmp} RENAME TO ${table};`);
+    for (const idx of indexes) await conn.exec(idx);
+    return true;
+}
+
+async function ensureAlertsSchema(conn) {
+    const sql = await tableSql(conn, 'alerts');
+    if (!sql) return;
+    const needsRebuild = /CHECK\s*\(/i.test(sql)
+        || /fair_odds\s+REAL\s+NOT\s+NULL/i.test(sql)
+        || /min_odds\s+REAL\s+NOT\s+NULL/i.test(sql);
+    if (!needsRebuild) return;
+    await rebuildTable(conn, 'alerts', ALERTS_COLUMNS, alertsCreateSql, [
+        'CREATE INDEX IF NOT EXISTS idx_alert_status ON alerts(status, created_at);',
+        'CREATE INDEX IF NOT EXISTS idx_alert_match ON alerts(match_id, market_key, created_at);'
+    ]);
+}
+
+async function ensurePredictionsSchema(conn) {
+    const sql = await tableSql(conn, 'model_predictions');
+    if (!sql) return;
+    const needsRebuild = /fair_odds\s+REAL\s+NOT\s+NULL/i.test(sql)
+        || /min_odds\s+REAL\s+NOT\s+NULL/i.test(sql)
+        || /passes_price\s+INTEGER\s+NOT\s+NULL/i.test(sql);
+    if (!needsRebuild) return;
+    await rebuildTable(conn, 'model_predictions', PREDICTIONS_COLUMNS, predictionsCreateSql, [
+        'CREATE INDEX IF NOT EXISTS idx_pred_market ON model_predictions(market_key, created_at);'
+    ]);
 }
 
 async function openDb(options = {}) {
@@ -191,14 +326,6 @@ async function upsertSnapshot(conn, row) {
     return upsert(conn, 'snapshots', row, ['match_id', 'period', 'minute']);
 }
 
-async function upsertSnapshotMarket(conn, row) {
-    return upsert(conn, 'snapshot_markets', row, ['snapshot_id', 'market_key', 'selection', 'bookmaker']);
-}
-
-async function deleteSnapshotMarkets(conn, snapshotIdValue) {
-    return query(conn, 'DELETE FROM snapshot_markets WHERE snapshot_id = ?', [String(snapshotIdValue)]);
-}
-
 async function upsertPrediction(conn, row) {
     return upsert(conn, 'model_predictions', row, ['prediction_id']);
 }
@@ -238,9 +365,8 @@ async function getLastAlertAt(conn, matchId, marketKey) {
 }
 
 /**
- * Última alerta de la misma apuesta (partido + mercado + selección + línea).
- * Se usa para decidir upgrades NO ENTRAR -> ENTRAR sin bloquearlos por el
- * cooldown genérico.
+ * Última alerta de la misma señal (partido + mercado + selección + línea).
+ * Se usa para deduplicar alertas sin depender del cooldown legacy.
  */
 async function getLastAlertForMarket(conn, matchId, marketKey, { line = null, selection = null } = {}) {
     let sql = `
@@ -355,17 +481,13 @@ async function settleHTAlerts(conn, matchId, htHome, htAway) {
     return query(conn, `
         UPDATE alerts
         SET status = CASE WHEN ? = 0 AND ? = 0 THEN 'won' ELSE 'lost' END,
-            profit_1u = CASE
-                WHEN verdict <> 'ENTRAR' THEN 0.0
-                WHEN ? = 0 AND ? = 0 THEN (COALESCE(market_odds, min_odds) - 1.0)
-                ELSE -1.0
-            END,
+            profit_1u = NULL,
             settled_at = ?,
             settlement_basis = 'HT_0_0'
         WHERE match_id = ?
           AND market_key = 'HT_UNDER_0_5'
           AND status = 'open'
-    `, [Number(htHome), Number(htAway), Number(htHome), Number(htAway), nowIso(), String(matchId)]);
+    `, [Number(htHome), Number(htAway), nowIso(), String(matchId)]);
 }
 
 async function settleFTAlerts(conn, matchId, ft90Home, ft90Away) {
@@ -388,21 +510,7 @@ async function settleFTAlerts(conn, matchId, ft90Home, ft90Away) {
                 WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' THEN 'lost'
                 ELSE 'void'
             END,
-            profit_1u = CASE
-                WHEN verdict <> 'ENTRAR' THEN 0.0
-                WHEN market_key = 'OVER_CURRENT_PLUS_0_5' AND (? + ?) > line
-                    THEN (COALESCE(market_odds, min_odds) - 1.0)
-                WHEN market_key = 'OVER_CURRENT_PLUS_0_5' AND (? + ?) <= line
-                    THEN -1.0
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5'
-                     AND selection = 'home' AND ? > line
-                    THEN (COALESCE(market_odds, min_odds) - 1.0)
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5'
-                     AND selection = 'away' AND ? > line
-                    THEN (COALESCE(market_odds, min_odds) - 1.0)
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' THEN -1.0
-                ELSE 0.0
-            END,
+            profit_1u = NULL,
             settled_at = ?,
             settlement_basis = CASE
                 WHEN market_key = 'OVER_CURRENT_PLUS_0_5' THEN 'FT90_TOTAL_GT_LINE'
@@ -413,7 +521,7 @@ async function settleFTAlerts(conn, matchId, ft90Home, ft90Away) {
           AND market_key IN ('OVER_CURRENT_PLUS_0_5','TEAM_OVER_CURRENT_PLUS_0_5')
           AND status = 'open'
     `, [
-        h, a, h, a, h, a, h, a, h, a, h, a,
+        h, a, h, a, h, a,
         nowIso(), String(matchId)
     ]);
 }
@@ -422,7 +530,7 @@ async function voidOpenAlerts(conn, matchId, reason) {
     return query(conn, `
         UPDATE alerts
         SET status = 'void',
-            profit_1u = 0.0,
+            profit_1u = NULL,
             settled_at = ?,
             settlement_basis = COALESCE(settlement_basis, ?)
         WHERE match_id = ? AND status = 'open'
@@ -433,7 +541,7 @@ async function voidOpenAlertsForMarket(conn, matchId, marketKey, reason) {
     return query(conn, `
         UPDATE alerts
         SET status = 'void',
-            profit_1u = 0.0,
+            profit_1u = NULL,
             settled_at = ?,
             settlement_basis = COALESCE(settlement_basis, ?)
         WHERE match_id = ? AND market_key = ? AND status = 'open'
@@ -448,7 +556,6 @@ async function summary(conn) {
     return {
         matches: await count('matches'),
         snapshots: await count('snapshots'),
-        markets: await count('snapshot_markets'),
         predictions: await count('model_predictions'),
         alerts: await count('alerts'),
         runs: await count('collector_runs')
@@ -489,8 +596,6 @@ module.exports = {
     alertId,
     upsertMatch,
     upsertSnapshot,
-    upsertSnapshotMarket,
-    deleteSnapshotMarkets,
     upsertPrediction,
     ensureModelRegistry,
     getModelRegistry,

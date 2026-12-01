@@ -16,7 +16,6 @@ function tempDb() {
 function matchRow(id) {
     return {
         match_id: id,
-        source_fixture_id: 'fx-1',
         league_id: 'esp.1',
         league_name: 'LaLiga',
         season: '2026/27',
@@ -38,7 +37,7 @@ function matchRow(id) {
     };
 }
 
-function alertRow({ id, matchId = id, snapshotId, marketKey, selection, line, odds }) {
+function alertRow({ id, matchId = id, snapshotId, marketKey, selection, line }) {
     return {
         alert_id: `alert-${id}`,
         prediction_id: `pred-${id}`,
@@ -53,12 +52,7 @@ function alertRow({ id, matchId = id, snapshotId, marketKey, selection, line, od
         score_home: 0,
         score_away: 0,
         p_model: 0.65,
-        fair_odds: 1.54,
-        min_odds: 1.62,
-        market_odds: odds,
-        bookmaker: 'Bet365',
-        edge_pct: 0.05,
-        verdict: 'ENTRAR',
+        verdict: 'ALERTA',
         confidence: 'MEDIA',
         context_json: '{}',
         reason_codes: 'test',
@@ -103,7 +97,7 @@ function snapshotRow(id, snapshotId, minute) {
     };
 }
 
-test('idempotencia: mismo snapshot no duplica filas ni mercados', async () => {
+test('idempotencia: mismo snapshot no duplica filas', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);
     try {
@@ -112,48 +106,21 @@ test('idempotencia: mismo snapshot no duplica filas ni mercados', async () => {
         await db.withTransaction(conn, async () => {
             await db.upsertMatch(conn, matchRow(id));
             await db.upsertSnapshot(conn, snapshotRow(id, sid, 10));
-            await db.upsertSnapshotMarket(conn, {
-                snapshot_id: sid,
-                match_id: id,
-                market_key: 'OVER_CURRENT_PLUS_0_5',
-                selection: 'over',
-                line: 0.5,
-                price: 1.8,
-                bookmaker: 'Bet365',
-                suspended: 0,
-                implied_prob: 0.555556,
-                source_ts_utc: '2026-01-01T00:10:00.000Z'
-            });
         });
         await db.withTransaction(conn, async () => {
             await db.upsertMatch(conn, matchRow(id));
             await db.upsertSnapshot(conn, snapshotRow(id, sid, 10));
-            await db.upsertSnapshotMarket(conn, {
-                snapshot_id: sid,
-                match_id: id,
-                market_key: 'OVER_CURRENT_PLUS_0_5',
-                selection: 'over',
-                line: 0.5,
-                price: 1.9,
-                bookmaker: 'Bet365',
-                suspended: 0,
-                implied_prob: 0.526316,
-                source_ts_utc: '2026-01-01T00:10:00.000Z'
-            });
         });
         const counts = await db.summary(conn);
         assert.equal(counts.matches, 1);
         assert.equal(counts.snapshots, 1);
-        assert.equal(counts.markets, 1);
-        const price = (await db.query(conn, 'SELECT price FROM snapshot_markets')).rows[0].price;
-        assert.equal(price, 1.9);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
-test('liquidación SQL M1/M3/M2 y void', async () => {
+test('liquidación SQL M1/M3/M2 y void sin profit', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);
     try {
@@ -163,19 +130,19 @@ test('liquidación SQL M1/M3/M2 y void', async () => {
             await db.upsertSnapshot(conn, snapshotRow('m3', sid, 30));
             await insertAlert(conn, alertRow({
                 id: 'm3', snapshotId: sid, marketKey: 'OVER_CURRENT_PLUS_0_5',
-                selection: 'over', line: 1.5, odds: 1.9
+                selection: 'over', line: 1.5
             }));
             await insertAlert(conn, alertRow({
                 id: 'm3b', matchId: 'm3', snapshotId: sid, marketKey: 'TEAM_OVER_CURRENT_PLUS_0_5',
-                selection: 'home', line: 1.5, odds: 2.0
+                selection: 'home', line: 1.5
             }));
             await insertAlert(conn, alertRow({
                 id: 'm3c', matchId: 'm3', snapshotId: sid, marketKey: 'HT_UNDER_0_5',
-                selection: 'under', line: 0.5, odds: 1.8
+                selection: 'under', line: 0.5
             }));
             await insertAlert(conn, alertRow({
                 id: 'm3d', matchId: 'm3', snapshotId: sid, marketKey: 'TEAM_OVER_CURRENT_PLUS_0_5',
-                selection: 'away', line: 1.5, odds: 2.2
+                selection: 'away', line: 1.5
             }));
         });
         await db.withTransaction(conn, async () => {
@@ -186,13 +153,13 @@ test('liquidación SQL M1/M3/M2 y void', async () => {
         const rows = (await db.query(conn, 'SELECT alert_id, market_key, selection, status, profit_1u, settlement_basis FROM alerts ORDER BY alert_id')).rows;
         const byId = Object.fromEntries(rows.map(r => [r.alert_id, r]));
         assert.equal(byId['alert-m3'].status, 'won');
-        assert.ok(Math.abs(byId['alert-m3'].profit_1u - 0.9) < 1e-9);
+        assert.equal(byId['alert-m3'].profit_1u, null);
         assert.equal(byId['alert-m3b'].status, 'won');
-        assert.ok(Math.abs(byId['alert-m3b'].profit_1u - 1.0) < 1e-9);
+        assert.equal(byId['alert-m3b'].profit_1u, null);
         assert.equal(byId['alert-m3c'].status, 'won');
-        assert.ok(Math.abs(byId['alert-m3c'].profit_1u - 0.8) < 1e-9);
+        assert.equal(byId['alert-m3c'].profit_1u, null);
         assert.equal(byId['alert-m3d'].status, 'lost');
-        assert.equal(byId['alert-m3d'].profit_1u, -1);
+        assert.equal(byId['alert-m3d'].profit_1u, null);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
@@ -209,13 +176,13 @@ test('liquidación FT con ft90 null deja void', async () => {
             await db.upsertSnapshot(conn, snapshotRow('m4', sid, 30));
             await insertAlert(conn, alertRow({
                 id: 'm4', snapshotId: sid, marketKey: 'OVER_CURRENT_PLUS_0_5',
-                selection: 'over', line: 1.5, odds: 1.9
+                selection: 'over', line: 1.5
             }));
         });
         await db.withTransaction(conn, async () => db.settleFTAlerts(conn, 'm4', null, null));
         const row = (await db.query(conn, 'SELECT status, profit_1u FROM alerts WHERE alert_id = ?', ['alert-m4'])).rows[0];
         assert.equal(row.status, 'void');
-        assert.equal(row.profit_1u, 0);
+        assert.equal(row.profit_1u, null);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
@@ -242,14 +209,16 @@ test('migración aditiva de columnas es idempotente en SQLite', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);
     try {
-        await conn.query('ALTER TABLE matches DROP COLUMN five_dollar_fixture_id');
         await conn.query('ALTER TABLE model_predictions DROP COLUMN reason_codes');
+        await conn.query('ALTER TABLE collector_runs DROP COLUMN alerts_total');
+        await conn.query('ALTER TABLE collector_runs DROP COLUMN alerts_open');
         await db.initSchema(conn);
         await db.initSchema(conn);
-        const matchCols = (await db.query(conn, 'PRAGMA table_info(matches)')).rows.map(r => r.name);
         const predCols = (await db.query(conn, 'PRAGMA table_info(model_predictions)')).rows.map(r => r.name);
-        assert.ok(matchCols.includes('five_dollar_fixture_id'));
+        const runCols = (await db.query(conn, 'PRAGMA table_info(collector_runs)')).rows.map(r => r.name);
         assert.ok(predCols.includes('reason_codes'));
+        assert.ok(runCols.includes('alerts_total'));
+        assert.ok(runCols.includes('alerts_open'));
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

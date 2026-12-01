@@ -4,8 +4,9 @@
 require('./env').loadEnv();
 
 /**
- * report.js — reporte rápido F1 sobre SQLite local o Turso LA_*.
- * Solo lectura. No toca DB de producción ni Telegram.
+ * report.js — reporte rápido del radar PAPER sobre SQLite local o Turso LA_*.
+ * Solo lectura. Métricas de volumen y tasa de acierto (won/lost/void).
+ * No toca DB de producción ni Telegram.
  */
 
 const fs = require('fs');
@@ -36,7 +37,7 @@ async function main(argv = process.argv.slice(2)) {
         };
         const all = async (sql, ...params) => (await db.query(conn, sql, params)).rows;
 
-        console.log('=== LIVE ANALYST F1 — REPORT ===');
+        console.log('=== LIVE ANALYST — REPORT ===');
         console.log(`DB: ${conn.kind === 'turso' ? 'Turso (LA_*)' : path.resolve(dbPath)}`);
 
         const snapshots = Number((await q('SELECT COUNT(*) AS n FROM snapshots'))?.n || 0);
@@ -56,57 +57,40 @@ async function main(argv = process.argv.slice(2)) {
         if (!predRows.length) console.log('  (sin model_predictions)');
         for (const r of predRows) console.log(`  ${r.market_key} ${r.verdict}: ${r.n}`);
 
-        console.log('\nAlerts:');
+        console.log('\nAlerts por veredicto/estado:');
         const alertRows = await all(`
-            SELECT verdict, status, COUNT(*) AS n, COALESCE(SUM(profit_1u), 0) AS profit
+            SELECT verdict, status, COUNT(*) AS n
             FROM alerts GROUP BY verdict, status ORDER BY verdict, status
         `);
         if (!alertRows.length) console.log('  (sin alerts)');
-        for (const r of alertRows) {
-            console.log(`  ${r.verdict} ${r.status}: n=${r.n} profit=${Number(r.profit).toFixed(2)}u`);
-        }
+        for (const r of alertRows) console.log(`  ${r.verdict} ${r.status}: n=${r.n}`);
 
         const count = async (sql, ...params) => Number((await q(sql, ...params))?.n || 0);
-        const won = await count("SELECT COUNT(*) AS n FROM alerts WHERE verdict='ENTRAR' AND status='won'");
-        const lost = await count("SELECT COUNT(*) AS n FROM alerts WHERE verdict='ENTRAR' AND status='lost'");
-        const voided = await count("SELECT COUNT(*) AS n FROM alerts WHERE verdict='ENTRAR' AND status='void'");
-        const open = await count("SELECT COUNT(*) AS n FROM alerts WHERE verdict='ENTRAR' AND status='open'");
-        const profit = Number((await q("SELECT COALESCE(SUM(profit_1u),0) AS p FROM alerts WHERE verdict='ENTRAR' AND status IN ('won','lost')"))?.p || 0);
+        const won = await count("SELECT COUNT(*) AS n FROM alerts WHERE status='won'");
+        const lost = await count("SELECT COUNT(*) AS n FROM alerts WHERE status='lost'");
+        const voided = await count("SELECT COUNT(*) AS n FROM alerts WHERE status='void'");
+        const open = await count("SELECT COUNT(*) AS n FROM alerts WHERE status='open'");
         const settled = won + lost;
         const hit = settled ? won / settled : null;
-        const roi = settled ? profit / settled : null;
-        console.log('\nLiquidación ENTRAR:');
+        console.log('\nLiquidación de alertas:');
         console.log(`  won=${won} lost=${lost} void=${voided} open=${open}`);
-        console.log(`  acierto=${pct(hit)} ROI flat 1u=${pct(roi)} profit=${profit.toFixed(2)}u`);
-
-        const noEntrar = await count("SELECT COUNT(*) AS n FROM alerts WHERE verdict='NO ENTRAR - mal precio'");
-        const noEntrarWon = await count("SELECT COUNT(*) AS n FROM alerts WHERE verdict='NO ENTRAR - mal precio' AND status='won'");
-        const noEntrarLost = await count("SELECT COUNT(*) AS n FROM alerts WHERE verdict='NO ENTRAR - mal precio' AND status='lost'");
-        console.log('\nNO ENTRAR - mal precio:');
-        console.log(`  total=${noEntrar} habría_ganado=${noEntrarWon} habría_perdido=${noEntrarLost}`);
+        console.log(`  hit_rate=${pct(hit)} (sobre won+lost=${settled})`);
 
         const m2Window = await count(`
             SELECT COUNT(*) AS n FROM snapshots
             WHERE score_home=0 AND score_away=0 AND minute BETWEEN 20 AND 32 AND period='1H'
         `);
-        const m2WithLine = await count(`
-            SELECT COUNT(DISTINCT s.snapshot_id) AS n
-            FROM snapshots s
-            JOIN snapshot_markets m ON m.snapshot_id = s.snapshot_id
-            WHERE s.score_home=0 AND s.score_away=0 AND s.minute BETWEEN 20 AND 32
-              AND s.period='1H' AND m.market_key='HT_UNDER_0_5'
-        `);
         const m2Preds = await count("SELECT COUNT(*) AS n FROM model_predictions WHERE market_key='HT_UNDER_0_5'");
         const m2Alerts = await count("SELECT COUNT(*) AS n FROM alerts WHERE market_key='HT_UNDER_0_5'");
         console.log('\nCobertura M2 (0-0, 20-32, 1H):');
-        console.log(`  snapshots_ventana=${m2Window} con_linea_0.5=${m2WithLine} sin_linea_0.5=${Math.max(0, m2Window - m2WithLine)}`);
+        console.log(`  snapshots_ventana=${m2Window}`);
         console.log(`  predicciones_M2=${m2Preds} alerts_M2=${m2Alerts}`);
 
         console.log('\nModelos:');
         for (const r of await all('SELECT model_version, train_n, active, created_at FROM model_registry ORDER BY model_version')) {
             console.log(`  ${r.model_version} active=${r.active} train_n=${r.train_n} created=${r.created_at}`);
         }
-        console.log('\nNota: ROI de alerts ENTRAR; NO ENTRAR se audita aparte y nunca cuenta como apuesta.');
+        console.log('\nNota: solo tasa de acierto won/lost; no hay P/L ni cuotas.');
     } finally {
         await conn.close();
     }
