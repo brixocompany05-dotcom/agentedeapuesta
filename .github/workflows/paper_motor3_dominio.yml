@@ -1,10 +1,9 @@
 name: Paper Motor 3 · Dominio en vivo
 
 on:
-  schedule:
-    # Minutos 10 y 40: nunca coincide con recolector_ml (7,37) para no compartir
-    # la cuota de 9 req/min de 5DollarFootballAPI entre ambos procesos.
-    - cron: '10,40 * * * *'
+  # Schedule desactivado: este workflow consume FIVE_DOLLAR_API_KEY directamente
+  # (scripts/correr_motor3_paper.js) y competía por el tope real de 10 req/min
+  # con el tick del live_analyst. Queda solo para disparo manual.
   workflow_dispatch:
 
 permissions:
