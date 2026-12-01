@@ -2,7 +2,9 @@
 'use strict';
 
 // Carga local; las variables del entorno del sistema tienen prioridad.
-require('./env').loadEnv();
+// En tests nunca se carga .env: si existiera LA_TURSO_* local, la suite
+// escribiría en la base real en lugar de los SQLite temporales.
+if (!process.env.NODE_TEST_CONTEXT) require('./env').loadEnv();
 
 /**
  * collector.js — radar PAPER de contexto/presión en vivo.
@@ -10,7 +12,7 @@ require('./env').loadEnv();
  * Aislamiento:
  *  - solo escribe en research/live_analyst/data/live_analyst.sqlite
  *  - NO importa recolector_ml, base_datos_quant ni nada que escriba producción
- *  - reutiliza ESPN/FotMob en modo lectura para stats
+ *  - reutiliza ESPN + 5DollarFootballAPI en modo lectura para stats/cuotas
  *  - no envía Telegram salvo LA_DRY_RUN=0 con credenciales LA_*
  *
  * Uso:
@@ -26,7 +28,6 @@ const metrics = require('./metrics');
 const modelBaseline = require('./model_baseline');
 const alerts = require('./alerts');
 const ESPN = require('../../ia/vivo/espn_cliente');
-const FOTMOB = require('../../ia/vivo/fotmob_cliente');
 
 const P1 = new Set([
     'eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1',
@@ -206,34 +207,6 @@ function isExcluded(info) {
     return /(u1[5-9]|u2[0-3]|youth|juvenil|reserve|reservas|premier league 2|friendly|amistoso|universit)/i.test(s);
 }
 
-/**
- * no_xgot: el partido ya pasó el minuto 15 y sus últimos 3 snapshots
- * (incluido el actual, si ya se persistió) tienen xgot nulos.
- * Se recalcula en cada ciclo; nunca se usa como skip duro.
- */
-function noXgotFromRows(rows) {
-    const list = Array.isArray(rows) ? rows.slice(0, 3) : [];
-    if (list.length < 3) return false;
-    const latestMinute = Number(list[0]?.minute);
-    if (!Number.isFinite(latestMinute) || latestMinute <= 15) return false;
-    return list.every(r => r.xgot_home === null && r.xgot_away === null);
-}
-
-async function isNoXgot(dbConn, matchId) {
-    try {
-        const rows = await db.getLastSnapshots(dbConn, matchId, 3);
-        return noXgotFromRows(rows);
-    } catch (_) {
-        return false;
-    }
-}
-
-function xgotMissingFor(snapshot) {
-    return Number(snapshot?.minute) > 15
-        && (snapshot?.xgot_home === null || snapshot?.xgot_home === undefined
-            || snapshot?.xgot_away === null || snapshot?.xgot_away === undefined);
-}
-
 function eventMinuteValue(ev) {
     const direct = Number(ev?.minuto);
     if (Number.isFinite(direct) && direct > 0) return direct;
@@ -295,26 +268,23 @@ function isM2Window(ev) {
 }
 
 async function selectEligible(list, dbConn, { limit = MAX_HOT } = {}) {
-    const candidates = await Promise.all((Array.isArray(list) ? list : [])
-        .map(async (ev, idx) => {
-            const canonical = canonicalizeEventLeague(ev);
-            return {
-                ev: canonical,
-                idx,
-                prio: priorityOf(canonical.ligaId),
-                m2_window: isM2Window(canonical),
-                no_xgot: dbConn ? await isNoXgot(dbConn, canonical.id) : false,
-                infoLite: { ligaId: canonical.ligaId, ligaNombre: canonical.ligaNombre }
-            };
-        }));
+    const candidates = (Array.isArray(list) ? list : []).map((ev, idx) => {
+        const canonical = canonicalizeEventLeague(ev);
+        return {
+            ev: canonical,
+            idx,
+            prio: priorityOf(canonical.ligaId),
+            m2_window: isM2Window(canonical),
+            infoLite: { ligaId: canonical.ligaId, ligaNombre: canonical.ligaNombre }
+        };
+    });
     return candidates
         .filter(x => isEligible(x.infoLite))
         .sort((a, b) => (Number(b.m2_window) - Number(a.m2_window))
-            || (Number(a.no_xgot) - Number(b.no_xgot))
             || (a.prio - b.prio)
             || (a.idx - b.idx))
         .slice(0, Math.max(0, Number(limit) || 0))
-        .map(x => ({ ...x.ev, no_xgot: x.no_xgot, m2_window: x.m2_window }));
+        .map(x => ({ ...x.ev, m2_window: x.m2_window }));
 }
 function eventFromEspnScoreboard(ev, ligaId, ligaNombre) {
     const comp = ev?.competitions?.[0];
@@ -383,10 +353,65 @@ async function getLiveCandidates({ forceLeagues = false } = {}) {
     return mergeLiveCandidates(base, fallback);
 }
 
+/** Primer minuto de gol real (0 = sin goles todavía). */
+function firstGoalMinuteFromInfo(info) {
+    let best = null;
+    for (const ev of (info?.eventosClave || [])) {
+        if (!ev?.gol) continue;
+        const m = num(ev.minuto) ?? eventMinute(ev);
+        if (m === null || m <= 0) continue;
+        if (best === null || m < best) best = m;
+    }
+    return best;
+}
+
+/** Último timestamp UTC de un evento que cumpla el predicado. */
+function lastEventTsFromInfo(info, predicate) {
+    let best = null;
+    const currentMinute = num(info?.minuto);
+    for (const ev of (info?.eventosClave || [])) {
+        if (!predicate(ev)) continue;
+        const m = num(ev.minuto) ?? eventMinute(ev);
+        if (currentMinute !== null && m !== null && m > currentMinute) continue;
+        const ts = Date.parse(String(ev.ts_utc || ''));
+        if (!Number.isFinite(ts)) continue;
+        if (best === null || ts > best) best = ts;
+    }
+    return best !== null ? new Date(best).toISOString() : null;
+}
+
+function openOddsFromInfo(info) {
+    const a = info?.cuotas?.apertura || null;
+    if (!a) {
+        return {
+            open_home: null, open_draw: null, open_away: null,
+            open_over: null, open_under: null, open_line: null,
+            open_bookmaker: null, open_captured_at: null
+        };
+    }
+    return {
+        open_home: num(a.H),
+        open_draw: num(a.D),
+        open_away: num(a.A),
+        open_over: num(a.Over),
+        open_under: num(a.Under),
+        open_line: num(info?.cuotas?.lineaTotales),
+        open_bookmaker: info?.cuotas?.proveedor || null,
+        open_captured_at: info?.cuotas?.capturadoEn || nowIso()
+    };
+}
+
 function matchRowFromInfo(info, event) {
     const kickoff = event?.fecha ? cleanIso(event.fecha) : nowIso();
     const status = statusFor(info);
-    const ht = isHT(info) ? { home: num(info?.local?.goles) ?? 0, away: num(info?.visitante?.goles) ?? 0 } : { home: null, away: null };
+    // Backfill de HT desde ESPN linescores[0] (real). Vale desde el 2T y al FT.
+    const lsHome = num(info?.htLocal);
+    const lsAway = num(info?.htVisitante);
+    const tieneLineScore = lsHome !== null && lsAway !== null
+        && (info?.esFinal || isHT(info) || (num(info?.minuto) ?? 0) > 45);
+    const ht = tieneLineScore
+        ? { home: lsHome, away: lsAway }
+        : (isHT(info) ? { home: num(info?.local?.goles) ?? 0, away: num(info?.visitante?.goles) ?? 0 } : { home: null, away: null });
     const ft = info?.esFinal ? { home: num(info?.local?.goles) ?? 0, away: num(info?.visitante?.goles) ?? 0 } : { home: null, away: null };
     const ft90 = info?.esFinal && !isET(info) ? ft : { home: null, away: null };
     return {
@@ -404,7 +429,8 @@ function matchRowFromInfo(info, event) {
         ft90_away: ft90.away,
         ft_home: ft.home,
         ft_away: ft.away,
-        first_goal_minute: null,
+        first_goal_minute: firstGoalMinuteFromInfo(info),
+        ...openOddsFromInfo(info),
         last_snapshot_at: nowIso(),
         closed_at: info?.esFinal || status === 'abandoned' ? nowIso() : null,
         coverage_json: null,
@@ -412,14 +438,13 @@ function matchRowFromInfo(info, event) {
     };
 }
 
-function snapshotRowFromInfo(info, match, fotmobLive) {
+function snapshotRowFromInfo(info, match) {
     const capturedAt = nowIso();
     const period = periodFor(info);
     const minute = minuteFor(info);
     const status = statusFor(info);
     const sl = info.statsL || {};
     const sv = info.statsV || {};
-    const fm = fotmobLive || {};
     const cv = info.contextoVivo || {};
     const tieneComentario = Boolean(cv.tieneComentario);
     // Sin telemetría, los contadores de boxscore de ESPN quedan en 0 por
@@ -468,31 +493,34 @@ function snapshotRowFromInfo(info, match, fotmobLive) {
         score_away: scoreAway,
         red_home: num(info?.local?.rojas) ?? num(sl.redCards) ?? 0,
         red_away: num(info?.visitante?.rojas) ?? num(sv.redCards) ?? 0,
-        last_goal_ts_utc: null,
-        last_red_ts_utc: null,
+        last_goal_ts_utc: lastEventTsFromInfo(info, ev => Boolean(ev?.gol)),
+        last_red_ts_utc: lastEventTsFromInfo(info, ev => /red/i.test(String(ev?.tipo || ''))),
 
-        xg_home: num(fm.xgL),
-        xg_away: num(fm.xgV),
-        xgot_home: num(fm.xgotL),
-        xgot_away: num(fm.xgotV),
+        // Sin FotMob no hay xG/xGOT ni toques de área: se guarda NULL, no 0.
+        xg_home: null,
+        xg_away: null,
+        xgot_home: null,
+        xgot_away: null,
         shots_home: tel ? num(sl.totalShots) : null,
         shots_away: tel ? num(sv.totalShots) : null,
         sot_home: tel ? num(sl.shotsOnTarget) : null,
         sot_away: tel ? num(sv.shotsOnTarget) : null,
-        shots_in_box_home: num(fm.shotsInBoxL),
-        shots_in_box_away: num(fm.shotsInBoxV),
-        big_chances_home: num(fm.bigChancesL),
-        big_chances_away: num(fm.bigChancesV),
-        big_chances_missed_home: num(fm.bigChancesMissedL),
-        big_chances_missed_away: num(fm.bigChancesMissedV),
-        touches_box_home: num(fm.touchesBoxL),
-        touches_box_away: num(fm.touchesBoxV),
+        shots_in_box_home: tel ? (num(sl.shotsInsideBox) ?? espnHome.shotsInBox) : null,
+        shots_in_box_away: tel ? (num(sv.shotsInsideBox) ?? espnAway.shotsInBox) : null,
+        big_chances_home: tel ? (num(sl.bigChances) ?? espnHome.bigChances) : null,
+        big_chances_away: tel ? (num(sv.bigChances) ?? espnAway.bigChances) : null,
+        big_chances_missed_home: null,
+        big_chances_missed_away: null,
+        touches_box_home: null,
+        touches_box_away: null,
         corners_home: tel ? num(sl.wonCorners) : null,
         corners_away: tel ? num(sv.wonCorners) : null,
+        // Honesto: si ESPN/5Dollar no publican posesión, queda NULL.
         possession_home: num(sl.possessionPct),
         possession_away: num(sv.possessionPct),
-        dangerous_attacks_home: num(sl.dangerousAttacks),
-        dangerous_attacks_away: num(sv.dangerousAttacks),
+        // 5Dollar sí publica dangerous_attacks; ESPN las deja en 0.
+        dangerous_attacks_home: tel ? num(sl.dangerousAttacks) : null,
+        dangerous_attacks_away: tel ? num(sv.dangerousAttacks) : null,
         espn_xg_text_home: espnHome.xgText,
         espn_xg_text_away: espnAway.xgText,
         espn_shots_in_box_home: espnHome.shotsInBox,
@@ -564,21 +592,24 @@ async function enrichSnapshotWithDeltas(dbConn, snapshot) {
     return { baseline, delta, pressure };
 }
 
+/**
+ * Calidad dentro del esquema histórico complete|partial|missing.
+ * El tier fino vive en pressure_source:
+ *  - espn_fallback_text (xG por commentary + área) => complete
+ *  - espn_fallback (solo boxscore)               => partial
+ *  - none                                         => missing
+ */
 function qualityFor(snapshot) {
-    if (snapshot.pressure_source === 'espn_fallback'
-        || snapshot.pressure_source === 'espn_fallback_text') {
-        return 'espn_fallback';
-    }
-    const core = [
-        snapshot.xgot_home, snapshot.xgot_away,
-        snapshot.touches_box_home, snapshot.touches_box_away,
+    const src = snapshot.pressure_source;
+    if (src === 'espn_fallback_text') return 'complete';
+    if (src === 'espn_fallback') return 'partial';
+    const hasStats = [
+        snapshot.shots_home, snapshot.shots_away,
+        snapshot.sot_home, snapshot.sot_away,
+        snapshot.corners_home, snapshot.corners_away,
         snapshot.shots_in_box_home, snapshot.shots_in_box_away
-    ].every(v => Number.isFinite(v));
-    const hasStats = [snapshot.shots_home, snapshot.shots_away, snapshot.sot_home, snapshot.sot_away]
-        .some(v => Number.isFinite(v));
-    if (core && hasStats) return 'complete';
-    if (hasStats || core) return 'partial';
-    return 'missing';
+    ].some(v => Number.isFinite(v));
+    return hasStats ? 'partial' : 'missing';
 }
 
 function validEvaluation(evaluation) {
@@ -591,11 +622,69 @@ function validEvaluation(evaluation) {
         && ['ALERTA', 'NO_ALERTA'].includes(evaluation.verdict);
 }
 
+function marketPriceKey(marketKey, selection, line) {
+    return `${marketKey}|${selection}|${Number(line)}`;
+}
+
+function edgePct(price, pModel) {
+    const priceNum = num(price);
+    const p = num(pModel);
+    if (priceNum === null || p === null) return null;
+    return Number(((priceNum * p - 1) * 100).toFixed(2));
+}
+
+/**
+ * Extrae SOLO las líneas exactas que pide el modelo desde 5Dollar puro:
+ *  - M1: total actual + 0.5
+ *  - M2: 0.5 estricto en goal_line_half
+ * Cada fila lleva el bookmaker real de la casa que publicó esa línea.
+ * Si falta la línea exacta o el bookmaker, no se escribe nada (nunca interpolación).
+ */
+function buildMarketRows(snapshot, info) {
+    const live = info?.cuotas?.live;
+    if (!live) return [];
+    const rows = [];
+    const capturedAt = snapshot.captured_at_utc || nowIso();
+    const pushLine = (marketKey, keyLine, entry) => {
+        if (!entry || typeof entry !== 'object') return;
+        const bookmaker = String(entry.bookmaker || '').trim();
+        if (!bookmaker) return;
+        const lineNum = Number(keyLine);
+        for (const selection of ['over', 'under']) {
+            const price = num(entry[selection === 'over' ? 'Over' : 'Under']);
+            if (price === null) continue;
+            rows.push({
+                snapshot_id: snapshot.snapshot_id,
+                match_id: snapshot.match_id,
+                market_key: marketKey,
+                selection,
+                line: lineNum,
+                price,
+                bookmaker,
+                suspended: 0,
+                implied_prob: price > 1 ? Number((1 / price).toFixed(6)) : null,
+                source_ts_utc: info?.cuotas?.capturadoEn || capturedAt
+            });
+        }
+    };
+
+    const totalActual = (num(snapshot.score_home) ?? 0) + (num(snapshot.score_away) ?? 0);
+    const m1Line = totalActual + 0.5;
+    const mapaM1 = live.fiveDollarTotalesPorLinea || null;
+    if (mapaM1) pushLine('OVER_CURRENT_PLUS_0_5', m1Line, mapaM1[String(m1Line)]);
+
+    const mapaM2 = live.fiveDollarHtTotalesPorLinea || null;
+    if (mapaM2 && mapaM2['0.5']) pushLine('HT_UNDER_0_5', 0.5, mapaM2['0.5']);
+
+    return rows;
+}
+
 async function persist(dbConn, matchRow, snapshot, {
     settleHT = null,
     settleFT = null,
     abandoned = false,
-    evaluations = []
+    evaluations = [],
+    markets = []
 } = {}) {
     return db.withTransaction(dbConn, async () => {
         // No pisar HT/FT ya guardados con null en un update posterior.
@@ -608,6 +697,13 @@ async function persist(dbConn, matchRow, snapshot, {
         }
         await db.upsertMatch(dbConn, merged);
         await db.upsertSnapshot(dbConn, snapshot);
+
+        const marketRows = Array.isArray(markets) ? markets : [];
+        for (const marketRow of marketRows) {
+            await db.upsertMarket(dbConn, marketRow);
+        }
+        const marketIndex = new Map(marketRows.map(m =>
+            [marketPriceKey(m.market_key, m.selection, m.line), m]));
 
         const createdAlerts = [];
         let predictionsWritten = 0;
@@ -632,6 +728,9 @@ async function persist(dbConn, matchRow, snapshot, {
                         home_team: matchRow.home_team,
                         away_team: matchRow.away_team
                     };
+                    // Cuota real exacta (mismo market/selection/line) si 5Dollar la publicó.
+                    const market = marketIndex.get(marketPriceKey(
+                        evaluation.market_key, evaluation.selection, evaluation.line)) || null;
                     const predictionRow = {
                         prediction_id: predictionId,
                         snapshot_id: snapshot.snapshot_id,
@@ -643,11 +742,16 @@ async function persist(dbConn, matchRow, snapshot, {
                         score_home: snapshot.score_home,
                         score_away: snapshot.score_away,
                         p_model: evaluation.p_model,
+                        market_odds: market?.price ?? null,
+                        bookmaker: market?.bookmaker ?? null,
+                        edge_pct: edgePct(market?.price, evaluation.p_model),
                         passes_context: evaluation.passes_context ? 1 : 0,
                         verdict: evaluation.verdict,
                         model_version: evaluation.model_version,
                         reason_codes: JSON.stringify(evaluation.reason_codes || []),
-                        context_json: JSON.stringify(predictionContext),
+                        context_json: JSON.stringify(market
+                            ? { ...predictionContext, market_odds: market.price, bookmaker: market.bookmaker }
+                            : predictionContext),
                         created_at: createdAt
                     };
                     await db.upsertPrediction(dbConn, predictionRow);
@@ -667,7 +771,8 @@ async function persist(dbConn, matchRow, snapshot, {
                                 match: matchRow,
                                 evaluation,
                                 predictionId,
-                                createdAt
+                                createdAt,
+                                market
                             });
                             const inserted = await db.insertAlertIfAbsent(dbConn, alertRow);
                             if (!inserted.changes) alertRow = null;
@@ -694,6 +799,8 @@ async function persist(dbConn, matchRow, snapshot, {
                 ftAway: settleFT.ftAway,
                 ft90Home: settleFT.ft90Home,
                 ft90Away: settleFT.ft90Away,
+                htHome: merged.ht_home,
+                htAway: merged.ht_away,
                 snapshotAt: snapshot.captured_at_utc,
                 closedAt: nowIso()
             });
@@ -707,30 +814,42 @@ async function persist(dbConn, matchRow, snapshot, {
             }
             await db.settleFTAlerts(dbConn, matchRow.match_id, settleFT.ft90Home, settleFT.ft90Away);
         }
-        return { alerts: createdAlerts, predictions: predictionsWritten, prediction_errors: predictionErrors };
+        return {
+            alerts: createdAlerts,
+            predictions: predictionsWritten,
+            markets: marketRows.length,
+            prediction_errors: predictionErrors
+        };
     });
 }
 
-async function processLiveMatch(dbConn, event, opts = {}) {
+/**
+ * Fase 1 (red): baja el summary de ESPN. 5Dollar SOLO se habilita en hot
+ * (warmOnly:false); en warm se mantiene apagado para cuidar el rate limit.
+ * El timeout/reintento de 5Dollar se recorta en hot (5 s, 1 intento).
+ */
+async function fetchLiveMatchData(event, opts = {}) {
     const deps = {
-        espn: opts.deps?.espn || ESPN,
-        fotmob: opts.deps?.fotmob || FOTMOB
+        espn: opts.deps?.espn || ESPN
     };
-    const errorSink = Array.isArray(opts.errorSink) ? opts.errorSink : null;
+    const warm = Boolean(opts.warmOnly);
     const info = await deps.espn.obtenerResumenEnVivoESPN(event.id, {
-        usarFiveDollar: false,
+        usarFiveDollar: !warm,
         usarFotMob: false,
         omitirExtrasLentos: true,
-        omitirAlineaciones: true
+        omitirAlineaciones: true,
+        ...(warm ? {} : {
+            fiveDollarTimeoutMs: 5000,
+            fiveDollarMaxIntentos: 1
+        })
     });
     if (!info) return { skipped: true, reason: 'no_summary' };
     if (!info.esEnVivo && !info.esFinal && !isHT(info)) {
         return { skipped: true, reason: 'not_live' };
     }
 
-    const warm = Boolean(opts.warmOnly);
-    const minuteNow = minuteFor(info);
     if (warm) {
+        const minuteNow = minuteFor(info);
         const score00 = (num(info?.local?.goles) ?? 0) === 0
             && (num(info?.visitante?.goles) ?? 0) === 0;
         if (periodFor(info) !== '1H' || !score00 || minuteNow < 8 || minuteNow > 20) {
@@ -738,18 +857,21 @@ async function processLiveMatch(dbConn, event, opts = {}) {
         }
     }
 
-    let fotmobLive = null;
-    try {
-        const fm = await deps.fotmob.obtenerDatosPartidoFotMob(info.local.nombre, info.visitante.nombre, { esEnVivo: true });
-        fotmobLive = fm?.liveStats || null;
-    } catch (_) { fotmobLive = null; }
+    return { skipped: false, info, warm };
+}
 
+/**
+ * Fase 2 (DB): deltas, evaluación, snapshot, cuotas y alertas. Se ejecuta
+ * secuencialmente para no abrir transacciones concurrentes en SQLite/Turso.
+ */
+async function persistLiveMatchData(dbConn, event, data, opts = {}) {
+    const { info, warm } = data;
+    const errorSink = Array.isArray(opts.errorSink) ? opts.errorSink : null;
     const matchRow = matchRowFromInfo(info, event);
-    const snapshot = snapshotRowFromInfo(info, matchRow, fotmobLive);
+    const snapshot = snapshotRowFromInfo(info, matchRow);
     await enrichSnapshotWithDeltas(dbConn, snapshot);
     snapshot.data_quality = qualityFor(snapshot);
     const recent = recentGoalOrRed(info, snapshot.minute);
-    const xgotMissing = xgotMissingFor(snapshot);
 
     let evaluations = [];
     let evaluationError = null;
@@ -763,12 +885,14 @@ async function processLiveMatch(dbConn, event, opts = {}) {
             evaluations = [];
         }
     }
+    // Solo hot escribe cuotas live; warm es baseline de stats.
+    const markets = warm ? [] : buildMarketRows(snapshot, info);
     matchRow.coverage_json = JSON.stringify({
         warm_baseline: warm,
         data_quality: snapshot.data_quality,
         delta_quality: snapshot.delta_quality,
         pressure_source: snapshot.pressure_source,
-        xgot_missing: xgotMissing
+        markets: markets.length
     });
 
     const status = statusFor(info);
@@ -787,7 +911,8 @@ async function processLiveMatch(dbConn, event, opts = {}) {
         settleHT,
         settleFT,
         abandoned: status === 'abandoned',
-        evaluations
+        evaluations,
+        markets
     });
 
     const delivery = [];
@@ -795,14 +920,11 @@ async function processLiveMatch(dbConn, event, opts = {}) {
         try {
             delivery.push(await alerts.deliverAlert(dbConn, alertRow));
         } catch (err) {
-            const msg = `alert_${alertRow.alert_id}: ${err.message}`;
+            const msg = 'alert_' + alertRow.alert_id + ': ' + err.message;
             if (errorSink) errorSink.push(msg);
             delivery.push({ status: 'error', error: msg });
         }
     }
-
-    // Recalcular no_xgot con el snapshot recién persistido (no con los 3 previos).
-    const noXgot = await isNoXgot(dbConn, matchRow.match_id);
 
     return {
         skipped: false,
@@ -812,14 +934,19 @@ async function processLiveMatch(dbConn, event, opts = {}) {
         minute: snapshot.minute,
         quality: snapshot.data_quality,
         delta_quality: snapshot.delta_quality,
+        markets: persisted.markets || 0,
         predictions: persisted.predictions || 0,
         alerts: (persisted.alerts || []).length,
         prediction_errors: persisted.prediction_errors || [],
         evaluation_error: evaluationError,
-        deliveries: delivery,
-        no_xgot: noXgot,
-        xgot_missing: xgotMissing
+        deliveries: delivery
     };
+}
+
+async function processLiveMatch(dbConn, event, opts = {}) {
+    const data = await fetchLiveMatchData(event, opts);
+    if (data.skipped) return data;
+    return persistLiveMatchData(dbConn, event, data, opts);
 }
 
 async function settlePendingMatches(dbConn, processedIds, deadline = Infinity) {
@@ -847,8 +974,8 @@ async function settlePendingMatches(dbConn, processedIds, deadline = Infinity) {
                 visitante: { nombre: match.away_team }
             };
             const matchRow = matchRowFromInfo(info, event);
-            const snapshot = snapshotRowFromInfo(info, matchRow, null);
-            snapshot.data_quality = 'partial';
+            const snapshot = snapshotRowFromInfo(info, matchRow);
+            snapshot.data_quality = qualityFor(snapshot);
             const settleHT = isHT(info) ? {
                 home: num(info.local.goles) ?? 0,
                 away: num(info.visitante.goles) ?? 0
@@ -896,6 +1023,7 @@ async function runCycle(dbConn, opts = {}) {
     const errors = [];
     const notes = {};
     let snapshotsWritten = 0;
+    let marketsWritten = 0;
     let predictionsWritten = 0;
     let alertsTotal = 0;
     let activeMatches = 0;
@@ -992,7 +1120,6 @@ async function runCycle(dbConn, opts = {}) {
                     minute: res.minute,
                     quality: res.quality,
                     delta_quality: res.delta_quality,
-                    xgot_missing: Boolean(res.xgot_missing),
                     predictions: 0
                 };
             } catch (err) {
@@ -1000,36 +1127,50 @@ async function runCycle(dbConn, opts = {}) {
             }
         }
 
-        // 2) Captura normal hot: solo ESPN/FotMob stats.
-        for (const ev of hot) {
+        // 2) Captura normal hot: 5Dollar habilitado. Fase de red en paralelo
+        // (máx 4 partidos) y persistencia secuencial para no abrir tx cruzadas.
+        const hotData = await Promise.allSettled(hot.map(ev =>
+            fetchLiveMatchData(ev, { ...opts, errorSink: errors })));
+        for (let i = 0; i < hot.length; i++) {
             if (Date.now() > deadline) {
                 notes.budget_exhausted = 'hot';
                 break;
             }
+            const ev = hot[i];
+            const fetched = hotData[i];
+            if (fetched.status === 'rejected') {
+                errors.push('match_' + ev.id + ': ' + fetched.reason?.message);
+                continue;
+            }
+            const data = fetched.value;
+            if (data.skipped) {
+                notes.skipped = (notes.skipped || 0) + 1;
+                continue;
+            }
             try {
-                const res = await processLiveMatch(dbConn, ev, { ...opts, errorSink: errors });
+                const res = await persistLiveMatchData(dbConn, ev, data, { ...opts, errorSink: errors });
                 if (res.skipped) {
                     notes.skipped = (notes.skipped || 0) + 1;
                     continue;
                 }
                 processed.add(res.match_id);
                 snapshotsWritten++;
+                marketsWritten += res.markets || 0;
                 predictionsWritten += res.predictions || 0;
                 alertsTotal += res.alerts || 0;
-                notes[`match_${res.match_id}`] = {
+                notes['match_' + res.match_id] = {
                     period: res.period,
                     minute: res.minute,
                     quality: res.quality,
                     delta_quality: res.delta_quality,
+                    markets: res.markets || 0,
                     predictions: res.predictions || 0,
                     alerts: res.alerts || 0,
                     prediction_errors: res.prediction_errors || [],
-                    evaluation_error: res.evaluation_error || null,
-                    no_xgot: Boolean(res.no_xgot),
-                    xgot_missing: Boolean(res.xgot_missing)
+                    evaluation_error: res.evaluation_error || null
                 };
             } catch (err) {
-                errors.push(`match_${ev.id}: ${err.message}`);
+                errors.push('match_' + ev.id + ': ' + err.message);
             }
         }
 
@@ -1077,6 +1218,7 @@ async function runCycle(dbConn, opts = {}) {
         mode,
         active_matches: activeMatches,
         snapshots_written: snapshotsWritten,
+        markets_written: marketsWritten,
         predictions: predictionsWritten,
         alerts_total: alertsTotal,
         alerts_open: alertsOpen,
@@ -1097,6 +1239,7 @@ async function runCycle(dbConn, opts = {}) {
         dry_run: String(process.env.LA_DRY_RUN || '1') !== '0',
         active_matches: activeMatches,
         snapshots_written: snapshotsWritten,
+        markets_written: marketsWritten,
         predictions: predictionsWritten,
         alerts_total: alertsTotal,
         alerts_open: alertsOpen,
@@ -1179,12 +1322,13 @@ module.exports = {
     persist,
     selectEligible,
     selectWarmCandidates,
-    isNoXgot,
-    noXgotFromRows,
-    xgotMissingFor,
     eventMinuteValue,
     isExcluded,
+    fetchLiveMatchData,
+    persistLiveMatchData,
     processLiveMatch,
+    buildMarketRows,
+    edgePct,
     sweepPendingAlerts,
     matchRowFromInfo,
     snapshotRowFromInfo,

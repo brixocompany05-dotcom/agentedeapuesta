@@ -21,6 +21,7 @@ const TTL_ODDS_LIVE_MS = 90 * 1000;
 const TTL_ODDS_PRE_MS = 15 * 60 * 1000;
 const TTL_STATS_LIVE_MS = 60 * 1000;
 const MAX_REQ_POR_MIN = 9; // margen de seguridad bajo el tope real de 10/min
+const KICKOFF_TOLERANCE_MS = 4 * 60 * 60 * 1000; // ±4 h: evita cruzar partidos de otro día/hora
 
 const PREFERENCIA_BOOKMAKERS = ['pinnacle', 'bet365', 'betfair', 'betano', '1xbet', 'betsson', 'williamhill'];
 const PREFIJOS_EQUIPO = new Set([
@@ -142,14 +143,22 @@ function registrarLlamada() {
     timestampsReq.push(Date.now());
 }
 
-async function fetchFiveDollar(endpoint, { apiKeyOverride = null, fetchOverride = null, rawResponse = false } = {}) {
+async function fetchFiveDollar(endpoint, {
+    apiKeyOverride = null,
+    fetchOverride = null,
+    rawResponse = false,
+    maxIntentos = 2,
+    timeoutMs = 8000
+} = {}) {
     const key = apiKeyOverride || obtenerFiveDollarApiKey();
     if (!key) return null;
     if (process.env.NODE_TEST_CONTEXT && !fetchOverride && !apiKeyOverride) return null;
     if (!puedeConsumirCuota()) return null;
 
+    const intentos = Math.max(1, Math.min(3, Number(maxIntentos) || 2));
+    const timeout = Math.max(1000, Math.min(15000, Number(timeoutMs) || 8000));
     const doFetch = fetchOverride || fetch;
-    for (let intento = 0; intento < 2; intento++) {
+    for (let intento = 0; intento < intentos; intento++) {
         if (intento > 0 && !puedeConsumirCuota()) return null;
         registrarLlamada();
         try {
@@ -158,7 +167,7 @@ async function fetchFiveDollar(endpoint, { apiKeyOverride = null, fetchOverride 
                     Authorization: `Bearer ${key}`,
                     Accept: 'application/json'
                 },
-                signal: AbortSignal.timeout(8000)
+                signal: AbortSignal.timeout(timeout)
             });
             if (res && res.ok) {
                 const json = await res.json().catch(() => null);
@@ -204,21 +213,58 @@ async function obtenerFixturesHoy({ soloCache = false, soloEnVivo = false, opts 
     return soloEnVivo ? todos.filter(f => f.status === 'in_play') : todos;
 }
 
-async function buscarFixtureMatch(local, visita, { esEnVivo = false, soloCache = false, opts = {} } = {}) {
+/**
+ * Timestamp UTC del fixture. La API expone `kickoff_ts` (segundos) y
+ * `kickoff_utc` (ISO); se aceptan alias por si cambia el contrato.
+ */
+function fixtureKickoffMs(f) {
+    if (!f || typeof f !== 'object') return null;
+    if (Number.isFinite(Number(f.kickoff_ts)) && Number(f.kickoff_ts) > 0) {
+        return Number(f.kickoff_ts) * 1000;
+    }
+    for (const key of ['kickoff_utc', 'kickoff', 'date', 'start_time', 'starting_at', 'utc_date']) {
+        const value = f[key];
+        if (!value) continue;
+        const ms = Date.parse(String(value));
+        if (Number.isFinite(ms)) return ms;
+    }
+    return null;
+}
+
+/**
+ * Ventana de kickoff obligatoria cuando el caller conoce la fecha.
+ * Para llamadas live sin fecha explícita se exige que el fixture esté
+ * dentro de ±4 h de ahora: así un homónimo de otra jornada no cruza.
+ */
+function enVentanaKickoff(f, { fecha = null, esEnVivo = false } = {}) {
+    const refRaw = fecha ? Date.parse(String(fecha)) : (esEnVivo ? Date.now() : NaN);
+    if (!Number.isFinite(refRaw)) return true;
+    const kick = fixtureKickoffMs(f);
+    if (!Number.isFinite(kick)) return false;
+    return Math.abs(kick - refRaw) <= KICKOFF_TOLERANCE_MS;
+}
+
+async function buscarFixtureMatch(local, visita, { esEnVivo = false, soloCache = false, fecha = null, opts = {} } = {}) {
     const lista = await obtenerFixturesHoy({ soloCache, soloEnVivo: false, opts });
     if (!lista.length) return null;
 
     const candidatos = lista.filter(f => {
         const h = f?.teams?.home?.name || '';
         const a = f?.teams?.away?.name || '';
-        return coincideEquipo(h, local) && coincideEquipo(a, visita);
+        return coincideEquipo(h, local)
+            && coincideEquipo(a, visita)
+            && enVentanaKickoff(f, { fecha, esEnVivo });
     });
     if (!candidatos.length) return null;
     if (esEnVivo) {
         const enVivo = candidatos.find(f => f.status === 'in_play');
         if (enVivo) return enVivo;
+        // Un fixture no in_play no sirve para cuotas live.
+        return null;
     }
-    return candidatos[0];
+    // Pre-partido: preferir programado sobre finalizado.
+    const programado = candidatos.find(f => f.status === 'scheduled' || f.status === 'not_started');
+    return programado || candidatos[0];
 }
 
 function numValido(v) {
@@ -288,6 +334,7 @@ function normalizarCuotasFiveDollar(oddsData) {
     });
 
     const extraerDeBm = (bm) => {
+        const bookmaker = String(bm?.slug || bm?.name || '').trim().toLowerCase() || null;
         const o = bm?.odds || {};
         const ox = o['1x2'] || {};
         const open1x2 = ox.opening || {};
@@ -309,7 +356,7 @@ function normalizarCuotasFiveDollar(oddsData) {
                 const ov = numValido(bloque?.over);
                 const un = numValido(bloque?.under);
                 if (ov || un) {
-                    mapa[String(lin)] = { Over: ov, Under: un };
+                    mapa[String(lin)] = { Over: ov, Under: un, bookmaker };
                 }
             }
             return Object.keys(mapa).length ? mapa : null;
@@ -324,7 +371,9 @@ function normalizarCuotasFiveDollar(oddsData) {
             const ov = numValido(glHalf.over);
             const un = numValido(glHalf.under);
             if (ov || un) {
-                htTotalesPorLinea = { [String(Number(glHalf.line))]: { Over: ov, Under: un } };
+                htTotalesPorLinea = {
+                    [String(Number(glHalf.line))]: { Over: ov, Under: un, bookmaker }
+                };
             }
         }
 
@@ -339,7 +388,7 @@ function normalizarCuotasFiveDollar(oddsData) {
         let Over = numValido(glClose.over);
         let Under = numValido(glClose.under);
         if (lineaTotales !== null && (Over || Under) && !mapaPre[String(lineaTotales)]) {
-            mapaPre[String(lineaTotales)] = { Over, Under };
+            mapaPre[String(lineaTotales)] = { Over, Under, bookmaker };
         }
         const par25 = mapaPre['2.5'] || null;
         const par15 = mapaPre['1.5'] || null;
@@ -360,7 +409,7 @@ function normalizarCuotasFiveDollar(oddsData) {
         const liveOver = numValido(glLive.over);
         const liveUnder = numValido(glLive.under);
         if (liveLinea !== null && (liveOver || liveUnder) && !mapaLive[String(liveLinea)]) {
-            mapaLive[String(liveLinea)] = { Over: liveOver, Under: liveUnder };
+            mapaLive[String(liveLinea)] = { Over: liveOver, Under: liveUnder, bookmaker };
         }
         const liveBttsSi = numValido(bttsLive.yes);
         const liveBttsNo = numValido(bttsLive.no);
@@ -382,6 +431,7 @@ function normalizarCuotasFiveDollar(oddsData) {
 
         return {
             proveedor: `5Dollar (${bm.name || bm.slug || 'bookmaker'})`,
+            bookmaker,
             H, D, A,
             Over, Under, lineaTotales,
             Over15: par15?.Over ?? null, Under15: par15?.Under ?? null,
@@ -420,6 +470,7 @@ function normalizarCuotasFiveDollar(oddsData) {
             },
             live: (tieneLive || (liveSpreadLinea !== null && (liveSpreadLocal || liveSpreadVisita))) ? {
                 proveedor: `5Dollar Live (${bm.name || bm.slug || 'bookmaker'})`,
+                bookmaker,
                 H: liveH, D: liveD, A: liveA,
                 lineaTotales: liveLinea,
                 Over: liveOver, Under: liveUnder,
@@ -465,6 +516,9 @@ function normalizarCuotasFiveDollar(oddsData) {
                 main.live.completo1X2 = true;
             }
             if (!main.live.totalesPorLinea && alt.live.totalesPorLinea) main.live.totalesPorLinea = alt.live.totalesPorLinea;
+            // M2 depende de goal_line_half: si la casa primaria no la publica,
+            // se toma entera de otra casa (cada entrada conserva su bookmaker).
+            if (!main.live.htTotalesPorLinea && alt.live.htTotalesPorLinea) main.live.htTotalesPorLinea = alt.live.htTotalesPorLinea;
             if (!main.live.bttsSi && alt.live.bttsSi) { main.live.bttsSi = alt.live.bttsSi; main.live.bttsNo = alt.live.bttsNo; }
         }
     }
@@ -523,7 +577,9 @@ function normalizarStatsFiveDollar(statsData, fixture = null) {
             shotsOnTarget: sotHome,
             totalShots: totHome,
             wonCorners: Number(fixture?.corners?.home) || 0,
-            possessionPct: tienePosReal ? posL : 50,
+            // Honesto: 0/0 (o ausente) no es 50/50. El motor viejo aplica su
+            // propio default aguas abajo; nunca inventamos posesión en la fuente.
+            possessionPct: tienePosReal ? posL : null,
             yellowCards: Number(fixture?.cards?.home?.yellow) || 0,
             redCards: Number(fixture?.cards?.home?.red) || 0,
             attacks: Number.isFinite(attL) ? attL : 0,
@@ -533,7 +589,7 @@ function normalizarStatsFiveDollar(statsData, fixture = null) {
             shotsOnTarget: sotAway,
             totalShots: totAway,
             wonCorners: Number(fixture?.corners?.away) || 0,
-            possessionPct: tienePosReal ? posV : 50,
+            possessionPct: tienePosReal ? posV : null,
             yellowCards: Number(fixture?.cards?.away?.yellow) || 0,
             redCards: Number(fixture?.cards?.away?.red) || 0,
             attacks: Number.isFinite(attV) ? attV : 0,
@@ -543,8 +599,8 @@ function normalizarStatsFiveDollar(statsData, fixture = null) {
     };
 }
 
-async function obtenerCuotasMatch(local, visita, { esEnVivo = false, soloCache = false, opts = {} } = {}) {
-    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, opts });
+async function obtenerCuotasMatch(local, visita, { esEnVivo = false, soloCache = false, fecha = null, opts = {} } = {}) {
+    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
     if (!fix?.id) return null;
     const id = String(fix.id);
     const ttl = esEnVivo ? TTL_ODDS_LIVE_MS : TTL_ODDS_PRE_MS;
@@ -559,8 +615,8 @@ async function obtenerCuotasMatch(local, visita, { esEnVivo = false, soloCache =
     return norm;
 }
 
-async function obtenerStatsMatch(local, visita, { esEnVivo = true, soloCache = false, opts = {} } = {}) {
-    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, opts });
+async function obtenerStatsMatch(local, visita, { esEnVivo = true, soloCache = false, fecha = null, opts = {} } = {}) {
+    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
     if (!fix?.id) return null;
     const id = String(fix.id);
     const cached = cacheStats.get(id);
@@ -574,8 +630,8 @@ async function obtenerStatsMatch(local, visita, { esEnVivo = true, soloCache = f
     return norm;
 }
 
-async function obtenerEventosMatch(local, visita, { esEnVivo = true, soloCache = false, opts = {} } = {}) {
-    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, opts });
+async function obtenerEventosMatch(local, visita, { esEnVivo = true, soloCache = false, fecha = null, opts = {} } = {}) {
+    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
     if (!fix?.id) return null;
     const id = String(fix.id);
     const cached = cacheEvents.get(id);
@@ -591,6 +647,8 @@ async function obtenerEventosMatch(local, visita, { esEnVivo = true, soloCache =
 module.exports = {
     obtenerFiveDollarApiKey,
     coincideEquipo,
+    fixtureKickoffMs,
+    enVentanaKickoff,
     obtenerFixturesHoy,
     buscarFixtureMatch,
     normalizarCuotasFiveDollar,

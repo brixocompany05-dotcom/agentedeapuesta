@@ -4227,11 +4227,12 @@ test('69. 5Dollar: 4 consultas concurrentes con caché fría comparten un solo b
     const FD = require('./ia/vivo/five_dollar_cliente');
 
     try {
+        const ahoraTs = Math.floor(Date.now() / 1000);
         const fixtures = [
-            { id: 101, status: 'in_play', teams: { home: { name: 'Brighton & Hove Albion' }, away: { name: 'Newcastle United' } } },
-            { id: 102, status: 'in_play', teams: { home: { name: 'Crystal Palace' }, away: { name: 'Hull City' } } },
-            { id: 103, status: 'in_play', teams: { home: { name: 'Valencia' }, away: { name: 'Osasuna' } } },
-            { id: 104, status: 'in_play', teams: { home: { name: '1. FC Magdeburg' }, away: { name: 'Energie Cottbus' } } }
+            { id: 101, status: 'in_play', kickoff_ts: ahoraTs - 1800, teams: { home: { name: 'Brighton & Hove Albion' }, away: { name: 'Newcastle United' } } },
+            { id: 102, status: 'in_play', kickoff_ts: ahoraTs - 2400, teams: { home: { name: 'Crystal Palace' }, away: { name: 'Hull City' } } },
+            { id: 103, status: 'in_play', kickoff_ts: ahoraTs - 1200, teams: { home: { name: 'Valencia' }, away: { name: 'Osasuna' } } },
+            { id: 104, status: 'in_play', kickoff_ts: ahoraTs - 600, teams: { home: { name: '1. FC Magdeburg' }, away: { name: 'Energie Cottbus' } } }
         ];
         const paginas = { 1: fixtures.slice(0, 2), 2: fixtures.slice(2), 3: [] };
         const listaReq = [];

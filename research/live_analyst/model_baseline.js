@@ -89,6 +89,28 @@ function _maxFinite(...values) {
     return finite.length ? Math.max(...finite) : null;
 }
 
+const ESPN_FALLBACK_TIERS = new Set(['espn_fallback', 'espn_fallback_text']);
+
+function _espnSides(snapshot) {
+    const tier = snapshot.pressure_source || null;
+    return {
+        home: snapshot.pressure_source_home || tier,
+        away: snapshot.pressure_source_away || tier
+    };
+}
+
+/**
+ * Gates de reemplazo (SOT/tiros) cuando no hay xG de AMBOS lados:
+ *  - Tier puro de boxscore (espn_fallback).
+ *  - Mezcla texto+boxscore (un lado no tiene xG por commentary).
+ * Con ambos lados en espn_fallback_text se mantienen los gates de xG/área.
+ */
+function _useBoxscoreGates(snapshot) {
+    const { home, away } = _espnSides(snapshot);
+    if (!ESPN_FALLBACK_TIERS.has(home) && !ESPN_FALLBACK_TIERS.has(away)) return false;
+    return !(home === 'espn_fallback_text' && away === 'espn_fallback_text');
+}
+
 /** Suma de dos lados tolerando un lado nulo (solo falla si faltan ambos). */
 function _sumAvailable(a, b) {
     const x = num(a);
@@ -110,12 +132,9 @@ function _m1Context(snapshot, params, recentOverride) {
     const shotsBoxTotal = shotsBoxFotMob ?? shotsBoxEspn;
     const sotTotal = _sum(num(snapshot.delta_sot_home_10), num(snapshot.delta_sot_away_10));
     const shotsTotal = _sum(num(snapshot.delta_shots_home_10), num(snapshot.delta_shots_away_10));
-    // Tier 4 (solo boxscore ESPN, sin commentary): no hay xG ni tiros al área,
-    // así que los gates de xGOT/tiros al área se reemplazan por SOT y tiros.
-    // Compatibilidad: snapshots legacy sin fuentes por lado asumen Tier 4 puro.
-    const isEspnFallback = snapshot.pressure_source === 'espn_fallback'
-        && (snapshot.pressure_source_home ?? 'espn_fallback') === 'espn_fallback'
-        && (snapshot.pressure_source_away ?? 'espn_fallback') === 'espn_fallback';
+    // Si no hay xG de commentary (puro boxscore o mezcla texto+boxscore), los
+    // gates de xGOT/tiros al área se reemplazan por SOT y tiros.
+    const boxscoreGates = _useBoxscoreGates(snapshot);
     const pressureTotal = _sum(num(snapshot.pressure_home), num(snapshot.pressure_away));
     const recent = recentOverride !== undefined
         ? Boolean(recentOverride)
@@ -131,10 +150,10 @@ function _m1Context(snapshot, params, recentOverride) {
         checks: {
             minute: minute >= params.m1_min_minute && minute <= params.m1_max_minute,
             delta: snapshot.delta_quality !== 'missing',
-            xgot: isEspnFallback
+            xgot: boxscoreGates
                 ? (Number.isFinite(sotTotal) && sotTotal >= 2)
                 : (Number.isFinite(xgotTotal) && xgotTotal >= params.m1_xgot_total_min),
-            shotsBox: isEspnFallback
+            shotsBox: boxscoreGates
                 ? (Number.isFinite(shotsTotal) && shotsTotal >= 4)
                 : (Number.isFinite(shotsBoxTotal) && shotsBoxTotal >= params.m1_shots_box_total_min),
             pressure: Number.isFinite(pressureTotal) && pressureTotal >= params.m1_pressure_total_min,
@@ -158,12 +177,9 @@ function _m2Context(snapshot, params) {
     const shotsBoxTotal = shotsBoxFotMob ?? shotsBoxEspn;
     const sotTotal = _sum(num(snapshot.delta_sot_home_10), num(snapshot.delta_sot_away_10));
     const shotsTotal = _sum(num(snapshot.delta_shots_home_10), num(snapshot.delta_shots_away_10));
-    // Tier 4 (solo boxscore ESPN, sin commentary): sin xG ni tiros al área ni
-    // ocasiones claras, los gates se reemplazan por SOT y tiros totales.
-    // Compatibilidad: snapshots legacy sin fuentes por lado asumen Tier 4 puro.
-    const isEspnFallback = snapshot.pressure_source === 'espn_fallback'
-        && (snapshot.pressure_source_home ?? 'espn_fallback') === 'espn_fallback'
-        && (snapshot.pressure_source_away ?? 'espn_fallback') === 'espn_fallback';
+    // Puro boxscore o mezcla texto+boxscore: sin xG de ambos lados, los gates
+    // se reemplazan por SOT y tiros totales.
+    const boxscoreGates = _useBoxscoreGates(snapshot);
     // Bloqueo duro: si cualquier fuente detectó una ocasión clara, palo o
     // penal errado en los últimos 10', M2 no es válido.
     const bigFotMob = _sumAvailable(snapshot.delta_big_chances_home_10, snapshot.delta_big_chances_away_10);
@@ -185,13 +201,13 @@ function _m2Context(snapshot, params) {
             minute: minute >= params.m2_min_minute && minute <= params.m2_max_minute,
             period: snapshot.period === '1H',
             delta: ['exact', 'scaled'].includes(snapshot.delta_quality),
-            xgot: isEspnFallback
+            xgot: boxscoreGates
                 ? (Number.isFinite(sotTotal) && sotTotal === 0)
                 : (Number.isFinite(xgotTotal) && xgotTotal <= params.m2_xgot_total_max),
-            shotsBox: isEspnFallback
+            shotsBox: boxscoreGates
                 ? (Number.isFinite(shotsTotal) && shotsTotal <= 2)
                 : (Number.isFinite(shotsBoxTotal) && shotsBoxTotal <= params.m2_shots_box_total_max),
-            bigChances: isEspnFallback
+            bigChances: boxscoreGates
                 ? true
                 : (Number.isFinite(bigTotal) && bigTotal === 0),
             pressure: Number.isFinite(pressureTotal) && pressureTotal <= params.m2_pressure_total_max,

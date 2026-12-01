@@ -63,44 +63,6 @@ test('LA_EXCLUDED_LEAGUES excluye la liga configurada', () => {
     }
 });
 
-test('isNoXgot exige 3 snapshots consecutivos y minuto > 15', async () => {
-    const { dir, file } = tempDb();
-    const conn = await db.openDb(file);
-    try {
-        await db.upsertMatch(conn, matchRow('m-no'));
-        for (const m of [16, 18, 20]) await db.upsertSnapshot(conn, snapshotRow('m-no', m));
-        assert.equal(await collector.isNoXgot(conn, 'm-no'), true);
-
-        await db.upsertMatch(conn, matchRow('m-two'));
-        for (const m of [18, 20]) await db.upsertSnapshot(conn, snapshotRow('m-two', m));
-        assert.equal(await collector.isNoXgot(conn, 'm-two'), false);
-
-        await db.upsertMatch(conn, matchRow('m-xgot'));
-        await db.upsertSnapshot(conn, snapshotRow('m-xgot', 16, 0.1, 0.1));
-        await db.upsertSnapshot(conn, snapshotRow('m-xgot', 18));
-        await db.upsertSnapshot(conn, snapshotRow('m-xgot', 20));
-        assert.equal(await collector.isNoXgot(conn, 'm-xgot'), false);
-    } finally {
-        await conn.close();
-        fs.rmSync(dir, { recursive: true, force: true });
-    }
-});
-
-test('no_xgot se recalcula con el snapshot actual, no queda viejo', () => {
-    const stale = [
-        { minute: 35, xgot_home: 0.2, xgot_away: 0.1 },
-        { minute: 33, xgot_home: null, xgot_away: null },
-        { minute: 31, xgot_home: null, xgot_away: null }
-    ];
-    assert.equal(collector.noXgotFromRows(stale), false);
-    assert.equal(collector.noXgotFromRows(stale.map(r => ({ ...r, xgot_home: null, xgot_away: null }))), true);
-    assert.equal(collector.noXgotFromRows([
-        { minute: 35, xgot_home: null, xgot_away: null },
-        { minute: 33, xgot_home: 0.1, xgot_away: null },
-        { minute: 31, xgot_home: null, xgot_away: null }
-    ]), false);
-});
-
 test('selectWarmCandidates captura 10-19 0-0 sin invadir hot', () => {
     const prev = process.env.LA_EXCLUDED_LEAGUES;
     process.env.LA_EXCLUDED_LEAGUES = 'chi.1';
@@ -120,7 +82,7 @@ test('selectWarmCandidates captura 10-19 0-0 sin invadir hot', () => {
     }
 });
 
-test('selectEligible deja no_xgot al final y libera slot max_hot', async () => {
+test('selectEligible respeta max_hot sin penalizar xG ausente', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);
     try {
@@ -136,15 +98,8 @@ test('selectEligible deja no_xgot al final y libera slot max_hot', async () => {
         ];
         const selected = await collector.selectEligible(events, conn);
         assert.equal(selected.length, 4);
-        assert.equal(selected.some(e => e.id === 'm-no'), false);
-
-        const two = await collector.selectEligible([
-            events[0],
-            { id: 'n5', ligaId: 'bra.1', ligaNombre: 'Brasileirao', estado: '20' }
-        ], conn);
-        assert.equal(two[0].id, 'n5');
-        assert.equal(two[1].id, 'm-no');
-        assert.equal(two[1].no_xgot, true);
+        assert.equal(selected.some(e => e.id === 'm-no'), true);
+        assert.equal('no_xgot' in selected[0], false);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

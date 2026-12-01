@@ -104,14 +104,14 @@ test('core FotMob ausente pero fallback ESPN presente => delta válido', () => {
 
 test('presión por z-scores y clip', () => {
     const d = {
-        delta_xgot_home_10: 0.35,
-        delta_touches_box_home_10: 5,
-        delta_shots_in_box_home_10: 2,
-        delta_sot_home_10: 1.5,
-        delta_xgot_away_10: 0,
-        delta_touches_box_away_10: 0,
-        delta_shots_in_box_away_10: 0,
-        delta_sot_away_10: 0
+        delta_espn_xg_text_home_10: 0.75,
+        delta_sot_home_10: 0,
+        delta_espn_shots_in_box_home_10: 0,
+        delta_corners_home_10: 0,
+        delta_espn_xg_text_away_10: 0,
+        delta_sot_away_10: 0,
+        delta_espn_shots_in_box_away_10: 0,
+        delta_corners_away_10: 0
     };
     const p = computePressure(d);
     assert.equal(p.pressure_home, 1);
@@ -119,35 +119,37 @@ test('presión por z-scores y clip', () => {
     assert.equal(p.pressure_total, 1);
     assert.equal(p.dominance, 1);
     assert.equal(p.pressure_source, undefined);
-    assert.equal(computePressureTiered(d).pressure_source, 'fotmob');
+    assert.equal(computePressureTiered(d).pressure_source, 'espn_fallback_text');
 });
 
 test('presión nunca es negativa con deltas monótonos', () => {
     const d = {
-        delta_xgot_home_10: 0, delta_touches_box_home_10: 0,
-        delta_shots_in_box_home_10: 0, delta_sot_home_10: 0,
-        delta_xgot_away_10: 0, delta_touches_box_away_10: 0,
-        delta_shots_in_box_away_10: 0, delta_sot_away_10: 0
+        delta_espn_xg_text_home_10: 0, delta_sot_home_10: 0,
+        delta_espn_shots_in_box_home_10: 0, delta_corners_home_10: 0,
+        delta_espn_xg_text_away_10: 0, delta_sot_away_10: 0,
+        delta_espn_shots_in_box_away_10: 0, delta_corners_away_10: 0
     };
     const p = computePressureTiered(d);
     assert.equal(p.pressure_total, 0);
     assert.ok(p.pressure_total >= 0);
 });
 
-test('tier fotmob_xg usa xG cuando falta xGOT', () => {
+test('tier texto tiene prioridad sobre boxscore cuando hay xG y área', () => {
     const d = {
-        delta_xg_home_10: 0.45,
-        delta_touches_box_home_10: 5,
-        delta_shots_in_box_home_10: 2,
-        delta_sot_home_10: 1.5,
-        delta_xg_away_10: 0,
-        delta_touches_box_away_10: 0,
-        delta_shots_in_box_away_10: 0,
-        delta_sot_away_10: 0
+        delta_espn_xg_text_home_10: 0.3,
+        delta_espn_shots_in_box_home_10: 1,
+        delta_sot_home_10: 1,
+        delta_corners_home_10: 1,
+        delta_shots_home_10: 3,
+        delta_espn_xg_text_away_10: 0,
+        delta_espn_shots_in_box_away_10: 0,
+        delta_sot_away_10: 0,
+        delta_corners_away_10: 0,
+        delta_shots_away_10: 0
     };
     const p = computePressureTiered(d);
-    assert.equal(p.pressure_source, 'fotmob_xg');
-    assert.equal(p.pressure_home, 1);
+    assert.equal(p.pressure_source, 'espn_fallback_text');
+    assert.ok(p.pressure_home > 0);
 });
 
 test('tier espn_fallback_text usa xG por texto y tiros al área', () => {

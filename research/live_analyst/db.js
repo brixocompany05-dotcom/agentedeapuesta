@@ -69,6 +69,7 @@ async function initSchema(conn) {
     await conn.exec(fs.readFileSync(SCHEMA_PATH, 'utf8'));
     // Migraciones aditivas/idempotentes para bases ya creadas (SQLite y Turso).
     await ensureColumn(conn, 'model_predictions', 'reason_codes', 'TEXT');
+    await ensureColumn(conn, 'model_predictions', 'bookmaker', 'TEXT');
     await ensureColumn(conn, 'collector_runs', 'alerts_total', 'INTEGER DEFAULT 0');
     await ensureColumn(conn, 'collector_runs', 'alerts_open', 'INTEGER DEFAULT 0');
     // Fallback ESPN + escalera de presión (aditivas e idempotentes).
@@ -95,6 +96,19 @@ async function initSchema(conn) {
         ['delta_espn_big_chances_away_10', 'REAL']
     ]) {
         await ensureColumn(conn, 'snapshots', column, definition);
+    }
+    // Fuerza previa pre-partido: migración aditiva para bases ya creadas.
+    for (const [column, definition] of [
+        ['open_home', 'REAL'],
+        ['open_draw', 'REAL'],
+        ['open_away', 'REAL'],
+        ['open_over', 'REAL'],
+        ['open_under', 'REAL'],
+        ['open_line', 'REAL'],
+        ['open_bookmaker', 'TEXT'],
+        ['open_captured_at', 'TEXT']
+    ]) {
+        await ensureColumn(conn, 'matches', column, definition);
     }
     await ensureAlertsSchema(conn);
     await ensurePredictionsSchema(conn);
@@ -142,7 +156,7 @@ const ALERTS_COLUMNS = [
 const PREDICTIONS_COLUMNS = [
     'prediction_id', 'snapshot_id', 'match_id', 'market_key', 'selection',
     'line', 'minute', 'score_home', 'score_away', 'p_model', 'fair_odds',
-    'min_odds', 'market_odds', 'edge_pct', 'passes_context', 'passes_price',
+    'min_odds', 'market_odds', 'bookmaker', 'edge_pct', 'passes_context', 'passes_price',
     'verdict', 'model_version', 'reason_codes', 'context_json', 'created_at'
 ];
 
@@ -199,6 +213,7 @@ function predictionsCreateSql(table = 'model_predictions') {
   fair_odds       REAL,
   min_odds        REAL,
   market_odds     REAL,
+  bookmaker       TEXT,
   edge_pct        REAL,
   passes_context  INTEGER,
   passes_price    INTEGER,
@@ -355,6 +370,15 @@ async function upsertPrediction(conn, row) {
     return upsert(conn, 'model_predictions', row, ['prediction_id']);
 }
 
+/**
+ * Idempotente por la PK real de snapshot_markets:
+ * (snapshot_id, market_key, selection, bookmaker).
+ */
+async function upsertMarket(conn, row) {
+    return upsert(conn, 'snapshot_markets', row,
+        ['snapshot_id', 'market_key', 'selection', 'bookmaker']);
+}
+
 async function ensureModelRegistry(conn, row) {
     const cols = Object.keys(row).filter(k => row[k] !== undefined);
     const sql = `INSERT INTO model_registry (${cols.join(', ')})
@@ -491,17 +515,21 @@ async function updateMatchHT(conn, matchId, htHome, htAway, snapshotAt) {
 }
 
 async function updateMatchFT(conn, matchId, {
-    ftHome, ftAway, ft90Home, ft90Away, snapshotAt, closedAt
+    ftHome, ftAway, ft90Home, ft90Away, htHome = null, htAway = null,
+    snapshotAt, closedAt
 }) {
     return query(conn, `
         UPDATE matches
         SET status = 'ft',
             ft_home = ?, ft_away = ?,
             ft90_home = ?, ft90_away = ?,
+            ht_home = COALESCE(?, ht_home),
+            ht_away = COALESCE(?, ht_away),
             last_snapshot_at = ?, closed_at = ?
         WHERE match_id = ?
     `, [
         ftHome, ftAway, ft90Home, ft90Away,
+        htHome, htAway,
         snapshotAt, closedAt || nowIso(), String(matchId)
     ]);
 }
@@ -593,6 +621,7 @@ async function summary(conn) {
     return {
         matches: await count('matches'),
         snapshots: await count('snapshots'),
+        markets: await count('snapshot_markets'),
         predictions: await count('model_predictions'),
         alerts: await count('alerts'),
         runs: await count('collector_runs')
@@ -634,6 +663,7 @@ module.exports = {
     upsertMatch,
     upsertSnapshot,
     upsertPrediction,
+    upsertMarket,
     ensureModelRegistry,
     getModelRegistry,
     insertAlertIfAbsent,

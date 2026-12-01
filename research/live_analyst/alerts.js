@@ -60,7 +60,7 @@ async function checkRateLimit(dbConn, {
     return { allowed: true, reason: 'new_market', count };
 }
 
-function buildAlertRow({ snapshot, match, evaluation, predictionId, createdAt = nowIso() }) {
+function buildAlertRow({ snapshot, match, evaluation, predictionId, createdAt = nowIso(), market = null }) {
     const validUntil = new Date(Date.parse(createdAt) + VALID_MS).toISOString();
     const alertId = db.alertId(['alert', predictionId, evaluation.market_key, evaluation.selection, evaluation.line]);
     const context = {
@@ -83,6 +83,11 @@ function buildAlertRow({ snapshot, match, evaluation, predictionId, createdAt = 
         score_home: snapshot.score_home,
         score_away: snapshot.score_away,
         p_model: evaluation.p_model,
+        market_odds: market?.price ?? null,
+        bookmaker: market?.bookmaker ?? null,
+        edge_pct: (market && Number.isFinite(Number(market.price)) && Number.isFinite(Number(evaluation.p_model)))
+            ? Number(((Number(market.price) * Number(evaluation.p_model) - 1) * 100).toFixed(2))
+            : null,
         verdict: evaluation.verdict,
         confidence: evaluation.confidence,
         context_json: JSON.stringify(context),

@@ -20,7 +20,8 @@ const DELTA_FIELDS = [
     'dangerous_attacks_home', 'dangerous_attacks_away'
 ];
 
-// Tier FotMob completo: stats que alimentan la presión original.
+// Legacy: stats de snapshots históricos pre-migración. Ya no otorgan tier
+// de presión; se conservan para lectura/backfill.
 const CORE_STATS = [
     'xgot_home', 'xgot_away',
     'shots_in_box_home', 'shots_in_box_away',
@@ -28,7 +29,7 @@ const CORE_STATS = [
     'sot_home', 'sot_away'
 ];
 
-// Tier FotMob con xG pero sin xGOT: mismas señales de área, puente xG.
+// Legacy: puente xG de snapshots históricos.
 const CORE_XG_STATS = [
     'xg_home', 'xg_away',
     'shots_in_box_home', 'shots_in_box_away',
@@ -167,30 +168,16 @@ function _pressureFrom(zs, weights) {
 }
 
 /**
- * Presión por equipo con escalera de fuentes:
- *  1. fotmob:            0.40*xgot + 0.25*touches + 0.20*shots_box + 0.15*sot
- *  2. fotmob_xg:         xG de FotMob en lugar de xGOT (mismos pesos)
- *  3. espn_fallback_text: xG por commentary + SOT + tiros al área ESPN + córners
- *  4. espn_fallback:     SOT + tiros totales + córners (solo boxscore)
- *  5. none:              sin datos suficientes
+ * Presión por equipo con los dos tiers reales de ESPN (FotMob fuera del
+ * pipeline: su endpoint cerró con 401):
+ *  1. espn_fallback_text: xG por commentary + SOT + tiros al área + córners
+ *  2. espn_fallback:      SOT + tiros totales + córners (solo boxscore)
+ *  3. none:               sin datos suficientes
+ * Los snapshots históricos con xgot/xg siguen leyéndose, pero no otorgan un
+ * tier de presión que ya no podemos refrescar.
  */
 function _pressureForSide(deltas, side, scales = DEFAULT_SCALES) {
-    // Tier 1 — FotMob completo.
-    const zX = _zField(deltas, 'xgot', side, scales.xgot);
-    const zT = _zField(deltas, 'touches_box', side, scales.touches_box);
-    const zB = _zField(deltas, 'shots_in_box', side, scales.shots_in_box);
-    const zS = _zField(deltas, 'sot', side, scales.sot);
-    if (_allZ([zX, zT, zB, zS])) {
-        return { value: _pressureFrom([zX, zT, zB, zS], [0.40, 0.25, 0.20, 0.15]), source: 'fotmob' };
-    }
-
-    // Tier 2 — FotMob publicó xG antes que xGOT.
-    const zXg = _zField(deltas, 'xg', side, ESPN_FALLBACK_SCALES.xg);
-    if (_allZ([zXg, zT, zB, zS])) {
-        return { value: _pressureFrom([zXg, zT, zB, zS], [0.40, 0.25, 0.20, 0.15]), source: 'fotmob_xg' };
-    }
-
-    // Tier 3 — ESPN con commentary (xG por texto y tiros al área).
+    // Tier 1 — ESPN con commentary (xG por texto y tiros al área).
     const zXt = _zField(deltas, 'espn_xg_text', side, ESPN_FALLBACK_SCALES.xg_text);
     const zSf = _zField(deltas, 'sot', side, ESPN_FALLBACK_SCALES.sot);
     const zEb = _zField(deltas, 'espn_shots_in_box', side, ESPN_FALLBACK_SCALES.espn_shots_in_box);
@@ -202,7 +189,7 @@ function _pressureForSide(deltas, side, scales = DEFAULT_SCALES) {
         };
     }
 
-    // Tier 4 — ESPN solo boxscore.
+    // Tier 2 — ESPN solo boxscore.
     const zSh = _zField(deltas, 'shots', side, ESPN_FALLBACK_SCALES.shots);
     if (_allZ([zSf, zSh, zC])) {
         return {
@@ -215,10 +202,8 @@ function _pressureForSide(deltas, side, scales = DEFAULT_SCALES) {
 }
 
 const PRESSURE_SOURCE_RANK = {
-    fotmob: 1,
-    fotmob_xg: 2,
-    espn_fallback_text: 3,
-    espn_fallback: 4
+    espn_fallback_text: 1,
+    espn_fallback: 2
 };
 
 function computePressureTiered(deltas, scales = DEFAULT_SCALES) {

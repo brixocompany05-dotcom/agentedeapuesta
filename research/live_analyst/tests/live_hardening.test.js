@@ -107,46 +107,52 @@ test('fotmob_xg sin boxscore ESPN pasa hasRequiredStats', () => {
     assert.equal(metrics.hasRequiredStats(row), true);
 });
 
-test('lados mixtos (fotmob + espn_fallback) no degradan los gates a Tier 4', () => {
-    const snap = {
+function mixedTierSnapshot(sources) {
+    return {
         snapshot_id: 's-mixed', match_id: 'm-mixed', league_id: 'col.1',
         period: '1H', minute: 30, score_home: 0, score_away: 0,
         red_home: 0, red_away: 0, delta_quality: 'exact', delta_window_min: 10,
-        // Gates normales FotMob: xGOT y tiros al área altos.
-        delta_xgot_home_10: 0.4, delta_xgot_away_10: 0.2,
+        delta_espn_xg_text_home_10: 0.4, delta_espn_xg_text_away_10: 0.2,
+        delta_espn_shots_in_box_home_10: 2, delta_espn_shots_in_box_away_10: 1,
+        delta_xgot_home_10: null, delta_xgot_away_10: null,
         delta_xg_home_10: null, delta_xg_away_10: null,
-        delta_shots_in_box_home_10: 2, delta_shots_in_box_away_10: 1,
-        delta_touches_box_home_10: 4, delta_touches_box_away_10: 2,
+        delta_shots_in_box_home_10: null, delta_shots_in_box_away_10: null,
+        delta_touches_box_home_10: null, delta_touches_box_away_10: null,
+        // Volumen bajo: con gates de boxscore M1 no debe alertar.
         delta_sot_home_10: 0, delta_sot_away_10: 0,
-        delta_shots_home_10: 0, delta_shots_away_10: 0,
+        delta_shots_home_10: 1, delta_shots_away_10: 1,
         delta_corners_home_10: 0, delta_corners_away_10: 0,
         delta_big_chances_home_10: 0, delta_big_chances_away_10: 0,
         delta_espn_big_chances_home_10: null, delta_espn_big_chances_away_10: null,
-        // Volumen ESPN bajo: si se degradara a Tier 4 puro, M1 fallaría.
         sot_home: 0, sot_away: 0, shots_home: 1, shots_away: 1,
-        xgot_home: 0.8, xgot_away: 0.3,
-        shots_in_box_home: 5, shots_in_box_away: 2,
-        touches_box_home: 14, touches_box_away: 5,
-        corners_home: 4, corners_away: 2,
+        xgot_home: null, xgot_away: null,
+        shots_in_box_home: 2, shots_in_box_away: 1,
+        corners_home: 0, corners_away: 0,
         pressure_home: 1.2, pressure_away: 0.1,
-        pressure_source: 'espn_fallback',
-        pressure_source_home: 'fotmob',
-        pressure_source_away: 'espn_fallback',
+        pressure_source: sources.tier,
+        pressure_source_home: sources.home,
+        pressure_source_away: sources.away,
         data_quality: 'partial', recent_goal_or_red: false
     };
+}
 
-    const mixed = model.evaluateSnapshot(snap)
-        .find(x => x.market_key === 'OVER_CURRENT_PLUS_0_5');
+test('mezcla texto+boxscore usa gates SOT/tiros; texto puro usa xG de área', () => {
+    // Mezcla: un lado sin xG por commentary => gates de boxscore.
+    const mixed = model.evaluateSnapshot(mixedTierSnapshot({
+        tier: 'espn_fallback',
+        home: 'espn_fallback_text',
+        away: 'espn_fallback'
+    })).find(x => x.market_key === 'OVER_CURRENT_PLUS_0_5');
     assert.ok(mixed);
-    assert.equal(mixed.verdict, 'ALERTA');
+    assert.equal(mixed.verdict, 'NO_ALERTA');
 
-    // Contraste: ambos lados en Tier 4 puro sí usa gates SOT/tiros y NO alerta.
-    const pureFallback = model.evaluateSnapshot({
-        ...snap,
-        pressure_source_home: 'espn_fallback',
-        pressure_source_away: 'espn_fallback'
-    }).find(x => x.market_key === 'OVER_CURRENT_PLUS_0_5');
-    assert.equal(pureFallback.verdict, 'NO_ALERTA');
+    // Ambos lados con texto: xG+área completos => gates normales y alerta.
+    const pureText = model.evaluateSnapshot(mixedTierSnapshot({
+        tier: 'espn_fallback_text',
+        home: 'espn_fallback_text',
+        away: 'espn_fallback_text'
+    })).find(x => x.market_key === 'OVER_CURRENT_PLUS_0_5');
+    assert.equal(pureText.verdict, 'ALERTA');
 });
 
 test('espn_big_chances no duplica palos ni penal errado', () => {

@@ -1205,7 +1205,16 @@ function combinarCuotasConFiveDollar(base, c5) {
     }
     if (!base) {
         const fuente = c5.live ? '5dollar' : null;
-        return { ...c5, fuenteLive: fuente, live: c5.live ? { ...c5.live, fuenteLive: fuente } : c5.live };
+        return {
+            ...c5,
+            fuenteLive: fuente,
+            live: c5.live ? {
+                ...c5.live,
+                fuenteLive: fuente,
+                fiveDollarTotalesPorLinea: c5.live.totalesPorLinea || null,
+                fiveDollarHtTotalesPorLinea: c5.live.htTotalesPorLinea || null
+            } : c5.live
+        };
     }
     const merged = {
         ...c5,
@@ -1258,6 +1267,10 @@ function combinarCuotasConFiveDollar(base, c5) {
             spreadVisita: c5.live.spreadVisita || base.live?.spreadVisita || null,
             totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
             htTotalesPorLinea: c5.live.htTotalesPorLinea || base.live?.htTotalesPorLinea || null,
+            // Mapas puros de 5Dollar: cada línea lleva su bookmaker real. El
+            // colector solo persiste precios desde aquí (nunca mezcla casas).
+            fiveDollarTotalesPorLinea: c5.live.totalesPorLinea || null,
+            fiveDollarHtTotalesPorLinea: c5.live.htTotalesPorLinea || null,
             spreadEsMarcadorFinal: false,
             completo1X2: !!(c5.live.H && c5.live.D && c5.live.A),
             completosTotales: !!((c5.live.Over || base.live?.Over) && (c5.live.Under || base.live?.Under)),
@@ -1281,6 +1294,8 @@ function combinarCuotasConFiveDollar(base, c5) {
             bttsNo: base.live.bttsNo || c5.live?.bttsNo || null,
             totalesPorLinea: Object.keys(mapaTotales).length ? mapaTotales : null,
             htTotalesPorLinea: base.live.htTotalesPorLinea || c5.live?.htTotalesPorLinea || null,
+            fiveDollarTotalesPorLinea: c5.live?.totalesPorLinea || null,
+            fiveDollarHtTotalesPorLinea: c5.live?.htTotalesPorLinea || null,
             spreadEsMarcadorFinal: base.live.spreadEsMarcadorFinal !== false,
             completo1X2: !!( (base.live.H || c5.live?.H) && (base.live.D || c5.live?.D) && (base.live.A || c5.live?.A) ),
             completosTotales: !!( (base.live.Over || c5.live?.Over) && (base.live.Under || c5.live?.Under) ),
@@ -1289,7 +1304,13 @@ function combinarCuotasConFiveDollar(base, c5) {
         };
         merged.fuenteLive = 'espn';
     } else if (c5.live) {
-        merged.live = { ...c5.live, spreadEsMarcadorFinal: false, fuenteLive: '5dollar' };
+        merged.live = {
+            ...c5.live,
+            spreadEsMarcadorFinal: false,
+            fuenteLive: '5dollar',
+            fiveDollarTotalesPorLinea: c5.live.totalesPorLinea || null,
+            fiveDollarHtTotalesPorLinea: c5.live.htTotalesPorLinea || null
+        };
         merged.fuenteLive = '5dollar';
     } else {
         merged.fuenteLive = null;
@@ -1346,6 +1367,7 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         shotsOnTarget: numStat(raw, 'shotsOnTarget', 'sOnTarget') ?? 0,
         wonCorners: numStat(raw, 'wonCorners', 'cornerKicks') ?? 0,
         possessionPct: numStat(raw, 'possessionPct', 'possession'),
+        dangerousAttacks: numStat(raw, 'dangerousAttacks'),
         saves: numStat(raw, 'saves') ?? 0,
         foulsCommitted: numStat(raw, 'foulsCommitted', 'fouls') ?? 0,
         offsides: numStat(raw, 'offsides') ?? 0,
@@ -1368,6 +1390,22 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     const statsL = extraerStatsEquipo(rawL, homeComp);
     const statsV = extraerStatsEquipo(rawV, awayComp);
 
+    // ESPN a veces publica 0.0/0.0 como placeholder cuando no hay boxscore.
+    // Eso no es posesión real: se deja NULL (nunca 50/50).
+    if (((statsL.possessionPct ?? 0) + (statsV.possessionPct ?? 0)) <= 0) {
+        statsL.possessionPct = null;
+        statsV.possessionPct = null;
+    }
+
+    // Marcador real del primer tiempo desde linescores[0]. Se usa para
+    // backfill de ht_home/ht_away al HT/FT (labels M2), sin inventar.
+    const lsHtHome = homeComp?.linescores?.[0]?.value ?? homeComp?.linescores?.[0]?.displayValue;
+    const lsHtAway = awayComp?.linescores?.[0]?.value ?? awayComp?.linescores?.[0]?.displayValue;
+    const htLocal = (lsHtHome !== undefined && lsHtHome !== null && Number.isFinite(Number(lsHtHome)))
+        ? Number(lsHtHome) : null;
+    const htVisitante = (lsHtAway !== undefined && lsHtAway !== null && Number.isFinite(Number(lsHtAway)))
+        ? Number(lsHtAway) : null;
+
     const statusObj = comp?.status || data.header?.status || {};
     const state = statusObj?.type?.state || '';
     const esFinal = !!(statusObj?.type?.completed || state === 'post');
@@ -1378,9 +1416,8 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     // Detección honesta de telemetría: ESPN en ligas muy chicas o amistosos devuelve
     // boxscore vacío o todo en cero incluso avanzado el partido.
     const tieneCamposPos = statsL.possessionPct !== null && statsV.possessionPct !== null;
-    if (statsL.possessionPct === null) statsL.possessionPct = 50;
-    if (statsV.possessionPct === null) statsV.possessionPct = 50;
-
+    // Sin posesión real se deja NULL: nunca se inventa 50/50. El motor viejo
+    // aplica su propio default aguas abajo si lo necesita.
     const actividad = statsL.totalShots + statsV.totalShots +
         statsL.shotsOnTarget + statsV.shotsOnTarget +
         statsL.wonCorners + statsV.wonCorners +
@@ -1403,6 +1440,11 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
 
     // Refuerzo 5DollarFootballAPI: aporta cuotas multi-mercado (BTTS, Over/Under 1.5/2.25/2.5/3.5) y cuotas live reales
     const usar5D = opts?.usarFiveDollar !== false;
+    const fechaEvento = data.header?.competitions?.[0]?.date || null;
+    const fdOpts = {
+        ...(opts?.fiveDollarTimeoutMs ? { timeoutMs: opts.fiveDollarTimeoutMs } : {}),
+        ...(opts?.fiveDollarMaxIntentos !== undefined ? { maxIntentos: opts.fiveDollarMaxIntentos } : {})
+    };
     const faltaPrecioLive = esEnVivo && !cuotas?.esPrecioEnVivoVerificado;
     const faltaLiveMultiLinea = esEnVivo && !cuotas?.live?.totalesPorLinea;
     const faltaMultiPre = !esEnVivo && opts?.usarFiveDollar && (!cuotas?.bttsSi || !cuotas?.totalesPorLinea || !cuotas?.H);
@@ -1410,7 +1452,9 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         try {
             const c5 = await FIVE_DOLLAR.obtenerCuotasMatch(nombreLocal, nombreVisita, {
                 esEnVivo,
-                soloCache: Boolean(opts?.soloFiveDollarCache)
+                soloCache: Boolean(opts?.soloFiveDollarCache),
+                fecha: fechaEvento,
+                opts: fdOpts
             });
             if (c5) cuotas = combinarCuotasConFiveDollar(cuotas, c5);
         } catch (_) {}
@@ -1563,10 +1607,16 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     // 3) Rescate y complemento desde 5DollarFootballAPI cuando falta telemetría, faltan SOT con goles, o faltan dangerousAttacks
     const sotTotalEspn = (statsL.shotsOnTarget || 0) + (statsV.shotsOnTarget || 0);
     const faltaSotConGoles = (golesLocalNum + golesVisitaNum) >= 1 && sotTotalEspn === 0;
-    const faltaPeligroDA = !contextoVivo?.tieneComentario && !((statsL.dangerousAttacks || 0) + (statsV.dangerousAttacks || 0));
+    // 5Dollar es la única fuente de dangerous_attacks: se pide siempre que
+    // ESPN no las traiga, haya o no commentary.
+    const faltaPeligroDA = !(((statsL.dangerousAttacks || 0) + (statsV.dangerousAttacks || 0)) > 0);
     if (esEnVivo && (!telemetriaDisponible || faltaSotConGoles || faltaPeligroDA) && opts?.usarFiveDollar !== false && !opts?.soloFiveDollarCache) {
         try {
-            const s5 = await FIVE_DOLLAR.obtenerStatsMatch(nombreLocal, nombreVisita, { esEnVivo: true });
+            const s5 = await FIVE_DOLLAR.obtenerStatsMatch(nombreLocal, nombreVisita, {
+                esEnVivo: true,
+                fecha: fechaEvento,
+                opts: fdOpts
+            });
             if (s5?.telemetriaDisponible) {
                 if (!telemetriaDisponible) {
                     Object.assign(statsL, s5.statsL);
@@ -1624,19 +1674,34 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         ? 'BAJA'
         : ((contextoVivo?.tieneComentario || alineaciones?.disponible) ? 'ALTA' : 'MEDIA');
 
+    const kickoffMsEvento = Date.parse(String(data.header?.competitions?.[0]?.date || ''));
     const eventosClave = Array.isArray(data.keyEvents)
         ? data.keyEvents
             .filter(ev => ev?.scoringPlay || /goal|red card|yellow card|penalty|var|substitution|delay/i.test(ev?.type?.text || '') || /injur|lesion/i.test(ev?.text || ''))
             // Guardamos más eventos de los que muestra la ficha: el colector
             // necesita capturar todo lo ocurrido entre polls (20 min).
             .slice(-40)
-            .map(ev => ({
-                min: ev.clock?.displayValue || '',
-                tipo: ev.type?.text || '',
-                equipo: ev.team?.displayName || '',
-                texto: String(ev.text || '').slice(0, 120),
-                gol: !!ev.scoringPlay
-            }))
+            .map(ev => {
+                const display = ev.clock?.displayValue || '';
+                const parsed = parsearMinuto(display);
+                const clockSec = Number(ev.clock?.value);
+                const minutoEv = Number.isFinite(Number(parsed?.minuto)) ? Number(parsed.minuto) : null;
+                // Timestamp real si ESPN publica segundos; si no, kickoff + minuto.
+                const tsMs = Number.isFinite(kickoffMsEvento)
+                    ? kickoffMsEvento + (Number.isFinite(clockSec) && clockSec > 0
+                        ? clockSec * 1000
+                        : (minutoEv !== null ? minutoEv * 60000 : 0))
+                    : NaN;
+                return {
+                    min: display,
+                    minuto: minutoEv,
+                    tipo: ev.type?.text || '',
+                    equipo: ev.team?.displayName || '',
+                    texto: String(ev.text || '').slice(0, 120),
+                    gol: !!ev.scoringPlay,
+                    ts_utc: Number.isFinite(tsMs) ? new Date(tsMs).toISOString() : null
+                };
+            })
         : [];
 
     const venueObj = data.gameInfo?.venue || comp?.venue || null;
@@ -1666,6 +1731,8 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
             ? { L: fotmobData.unavailableL || [], V: fotmobData.unavailableV || [] }
             : null,
         fotmobInsights: (Array.isArray(fotmobData?.insights) && fotmobData.insights.length) ? fotmobData.insights : null,
+        htLocal,
+        htVisitante,
         local: {
             id: idLocal,
             nombre: nombreLocal,

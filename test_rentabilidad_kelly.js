@@ -213,9 +213,9 @@ test('4. Cobertura integral de comandos Telegram (router analitica_futbol) y ren
     assert.equal(htmlPrev.includes('%'), false);
 });
 
-test('5. 5DollarFootballAPI fixes reales: possession 0-0 -> 50-50, lineaTotales asiática en totalesPorLinea y OVER asiático en vivo', () => {
+test('5. 5DollarFootballAPI fixes reales: possession 0-0 -> NULL, lineaTotales asiática en totalesPorLinea y OVER asiático en vivo', () => {
     const FD = VIVO.fiveDollar;
-    // 1. Posesión 0-0 de 5Dollar se normaliza a 50-50 y dangerousAttacks habilita telemetría
+    // 1. Posesión 0-0 de 5Dollar queda NULL (no se inventa 50/50); dangerousAttacks habilita telemetría
     const stZeroPos = FD.normalizarStatsFiveDollar({
         statistics: {
             attacks: { home: 51, away: 24 },
@@ -225,8 +225,8 @@ test('5. 5DollarFootballAPI fixes reales: possession 0-0 -> 50-50, lineaTotales 
             possession: { home: 0, away: 0 }
         }
     }, { corners: { home: 2, away: 0 } });
-    assert.equal(stZeroPos.statsL.possessionPct, 50);
-    assert.equal(stZeroPos.statsV.possessionPct, 50);
+    assert.equal(stZeroPos.statsL.possessionPct, null);
+    assert.equal(stZeroPos.statsV.possessionPct, null);
     assert.equal(stZeroPos.telemetriaDisponible, true);
 
     // 2. goal_line asiática 2.25 queda indexada dentro de totalesPorLinea
