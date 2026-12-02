@@ -9,7 +9,7 @@ const finite = value => value === null || value === undefined || value === ''
 const round = value => finite(value) === null ? 'N/D' : Number(value).toFixed(2);
 const percent = value => finite(value) === null ? 'N/D' : `${(Number(value) * 100).toFixed(1)}%`;
 
-function thresholdsFor(marketKey, selection, line) {
+function thresholdsFor(marketKey, selection, line, mode = 'live') {
     if (marketKey === '1X2') {
         return selection === 'DRAW'
             ? { high: 0.34, medium: 0.28 }
@@ -26,6 +26,17 @@ function thresholdsFor(marketKey, selection, line) {
     if (marketKey === 'OVER_CURRENT_PLUS_1_5') return { high: 0.65, medium: 0.56 };
     if (marketKey === 'HT_UNDER_0_5') return { high: 0.65, medium: 0.55 };
     if (marketKey === 'OVER_UNDER') {
+        if (mode === 'prematch') {
+            if ((Number(line) === 1.5 && selection === 'OVER')
+                || (Number(line) === 3.5 && selection === 'UNDER')) {
+                return { high: 0.78, medium: 0.72 };
+            }
+            if ((Number(line) === 3.5 && selection === 'OVER')
+                || (Number(line) === 1.5 && selection === 'UNDER')) {
+                return { high: 0.60, medium: 0.52 };
+            }
+            if (Number(line) === 2.5) return { high: 0.64, medium: 0.57 };
+        }
         if (Number(line) === 1.5) return { high: 0.72, medium: 0.60 };
         if (Number(line) === 2.5 || Number(line) === 3.5) return { high: 0.65, medium: 0.56 };
         return { high: 0.72, medium: 0.62 };
@@ -35,7 +46,7 @@ function thresholdsFor(marketKey, selection, line) {
 
 function classify(probability, dataQuality, marketKey, selection, line, policy) {
     if (dataQuality === 'minimal' || !Number.isFinite(probability)) return 'DESCARTAR';
-    const thresholds = thresholdsFor(marketKey, selection, line);
+    const thresholds = thresholdsFor(marketKey, selection, line, policy.mode);
     let highAllowed = true;
     if (marketKey === '1X2' && selection === 'DRAW') {
         highAllowed = Math.abs(policy.lambdaHome - policy.lambdaAway) <= 0.2
@@ -51,7 +62,7 @@ function classify(probability, dataQuality, marketKey, selection, line, policy) 
 }
 
 function makePick(marketKey, selection, probability, line, quality, policy, extra = {}) {
-    const threshold = thresholdsFor(marketKey, selection, line);
+    const threshold = thresholdsFor(marketKey, selection, line, policy.mode);
     return {
         market_key: marketKey,
         selection,
@@ -159,7 +170,7 @@ function buildVerdict({
     lambdaAway = Number.isFinite(Number(lambdaAway)) ? Number(lambdaAway) : 0;
     const matrix = scoreMatrix(lambdaHome, lambdaAway, { scoreHome, scoreAway });
     const p = matrix.probabilities;
-    const policy = { lambdaHome, lambdaAway, marketProbabilities: p };
+    const policy = { lambdaHome, lambdaAway, marketProbabilities: p, mode };
     const createPick = (market, selection, probability, line = null, extra = {}) => makePick(
         market, selection, probability, line, dataQuality, policy, extra
     );
@@ -259,13 +270,13 @@ function buildVerdict({
             continue;
         }
         if (group === 'goal_totals' && mode === 'prematch') {
-            const distance = Math.abs(pick.line - (lambdaHome + lambdaAway));
-            const currentDistance = Math.abs(current.line - (lambdaHome + lambdaAway));
-            if (distance < currentDistance
-                || (distance === currentDistance && pick.line === 2.5 && current.line !== 2.5)
-                || (distance === currentDistance && pick.line !== 2.5 && current.line !== 2.5
-                    && (convictionRank[pick.conviction] < convictionRank[current.conviction]
-                        || (pick.conviction === current.conviction && pick.probability > current.probability)))) {
+            const pickLinePriority = pick.line === 2.5 ? 0 : 1;
+            const currentLinePriority = current.line === 2.5 ? 0 : 1;
+            if (convictionRank[pick.conviction] < convictionRank[current.conviction]
+                || (pick.conviction === current.conviction
+                    && (pickLinePriority < currentLinePriority
+                        || (pickLinePriority === currentLinePriority
+                            && pick.probability > current.probability)))) {
                 selected.set(group, pick);
             }
         }

@@ -7,7 +7,7 @@ const finite = value => value === null || value === undefined || value === ''
     ? null
     : Number.isFinite(Number(value)) ? Number(value) : null;
 
-function shrink(value, prior, games, priorWeight = 24) {
+function shrink(value, prior, games, priorWeight = 8) {
     if (value === null) return prior;
     const n = Math.max(0, finite(games) || 0);
     return ((value * n) + (prior * priorWeight)) / (n + priorWeight);
@@ -90,9 +90,9 @@ function weightedLeagueRate(entries, field) {
 }
 
 function posteriorRate(seasonValue, seasonGames, recent, prior) {
-    const season = shrink(seasonValue, prior, seasonGames, 24);
+    const season = shrink(seasonValue, prior, seasonGames, 8);
     const form = recent
-        ? shrink(recent.value, prior, recent.games, 24)
+        ? shrink(recent.value, prior, recent.games, 8)
         : season;
     return 0.6 * season + 0.4 * form;
 }
@@ -155,8 +155,8 @@ function estimatePrematch(context = {}) {
     const marketFit = fitOpeningOdds(context.openingOdds, { homeShare });
     if (marketFit) {
         if (lambdaHome !== null && lambdaAway !== null) {
-            lambdaHome = 0.6 * lambdaHome + 0.4 * marketFit.lambda_home;
-            lambdaAway = 0.6 * lambdaAway + 0.4 * marketFit.lambda_away;
+            lambdaHome = 0.55 * lambdaHome + 0.45 * marketFit.lambda_home;
+            lambdaAway = 0.55 * lambdaAway + 0.45 * marketFit.lambda_away;
             source = 'standings_form_opening';
         } else {
             lambdaHome = marketFit.lambda_home;

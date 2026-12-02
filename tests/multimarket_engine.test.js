@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { estimatePrematch } = require('../src/engine/prematch_model');
 const { estimateLive } = require('../src/engine/live_model');
 const { buildVerdict, classify } = require('../src/engine/verdict');
+const { scoreMatrix } = require('../src/engine/score_matrix');
 
 const tableContext = (homeFor, homeAgainst, awayFor, awayAgainst, h2h = null) => ({
     dataQuality: 'complete',
@@ -47,6 +48,31 @@ test('prematch shrinkage and opening odds keep expected goals calibrated', () =>
     assert.ok(total > 2.2 && total <= 3.6, `unexpected expected-goals total ${total}`);
     assert.equal(calibrated.source, 'standings_form_opening');
     assert.equal(calibrated.sourceFlags.openingOdds, true);
+});
+
+test('opening odds preserve a clear home favorite without inflating the away rate', () => {
+    const context = {
+        dataQuality: 'complete',
+        standings: {
+            home: { gamesPlayed: 12, pointsFor: 19, pointsAgainst: 11 },
+            away: { gamesPlayed: 12, pointsFor: 8, pointsAgainst: 19 },
+            entries: [
+                { gamesPlayed: 12, pointsFor: 19, pointsAgainst: 11 },
+                { gamesPlayed: 12, pointsFor: 8, pointsAgainst: 19 },
+                { gamesPlayed: 12, pointsFor: 23, pointsAgainst: 20 }
+            ]
+        },
+        forms: {
+            home: { splitCasa: { pj: 5, gf: 2.2, gc: 1 } },
+            away: { splitFuera: { pj: 4, gf: 0.5, gc: 1.5 } }
+        },
+        h2h: { total: 5, gfHome: 2, gfAway: 1 },
+        openingOdds: { H: 1.465, D: 4.6, A: 6, Over: 1.606, Under: 2.25, line: 2.5 }
+    };
+    const estimate = estimatePrematch(context);
+    const homeWin = scoreMatrix(estimate.lambda_home, estimate.lambda_away).probabilities['1x2'].home;
+    assert.ok(homeWin >= 0.60, `opening favorite probability fell to ${homeWin}`);
+    assert.ok(estimate.lambda_away < 0.90, `away expected goals ${estimate.lambda_away} is too high`);
 });
 
 test('live model adjusts for red cards, pressure, and late trailing urgency', () => {
@@ -123,17 +149,44 @@ test('market-specific thresholds gate conviction and low-quality data never yiel
     assert.equal(classify(0.86, 'complete', 'DOUBLE_CHANCE', '12', null, weakTwoWay), 'MEDIA');
 });
 
-test('prematch goal-total pick prefers the qualifying line closest to expected goals', () => {
-    const verdict = buildVerdict({
+test('prematch total thresholds are asymmetric and line selection favors conviction then 2.5', () => {
+    const prematchPolicy = {
+        mode: 'prematch',
+        lambdaHome: 1.2,
+        lambdaAway: 1.1,
+        marketProbabilities: { '1x2': { home: 0.4, draw: 0.34, away: 0.3 } }
+    };
+    assert.equal(classify(0.78, 'complete', 'OVER_UNDER', 'OVER', 1.5, prematchPolicy), 'ALTA');
+    assert.equal(classify(0.72, 'complete', 'OVER_UNDER', 'OVER', 1.5, prematchPolicy), 'MEDIA');
+    assert.equal(classify(0.71, 'complete', 'OVER_UNDER', 'OVER', 1.5, prematchPolicy), 'DESCARTAR');
+    assert.equal(classify(0.78, 'complete', 'OVER_UNDER', 'UNDER', 3.5, prematchPolicy), 'ALTA');
+    assert.equal(classify(0.57, 'complete', 'OVER_UNDER', 'UNDER', 3.5, prematchPolicy), 'DESCARTAR');
+    assert.equal(classify(0.64, 'complete', 'OVER_UNDER', 'OVER', 2.5, prematchPolicy), 'ALTA');
+    assert.equal(classify(0.57, 'complete', 'OVER_UNDER', 'UNDER', 2.5, prematchPolicy), 'MEDIA');
+    assert.equal(classify(0.60, 'complete', 'OVER_UNDER', 'OVER', 3.5, prematchPolicy), 'ALTA');
+    assert.equal(classify(0.52, 'complete', 'OVER_UNDER', 'UNDER', 1.5, prematchPolicy), 'MEDIA');
+
+    const centralWinsTie = buildVerdict({
+        lambdaHome: 2.1,
+        lambdaAway: 1.3,
+        dataQuality: 'complete'
+    });
+    const over25 = centralWinsTie.markets.OVER_UNDER['2.5'].OVER;
+    const over15 = centralWinsTie.markets.OVER_UNDER['1.5'].OVER;
+    const under35 = centralWinsTie.markets.OVER_UNDER['3.5'].UNDER;
+    assert.equal(over25.conviction, 'ALTA');
+    assert.equal(over15.conviction, 'ALTA');
+    assert.equal(under35.conviction, 'DESCARTAR');
+    assert.equal(centralWinsTie.top_picks.find(pick => pick.market_key === 'OVER_UNDER')?.line, 2.5);
+
+    const higherConvictionWins = buildVerdict({
         lambdaHome: 1.7,
         lambdaAway: 1.3,
         dataQuality: 'complete'
     });
-    const over25 = verdict.markets.OVER_UNDER['2.5'].OVER;
-    const over15 = verdict.markets.OVER_UNDER['1.5'].OVER;
-    assert.notEqual(over25.conviction, 'DESCARTAR');
-    assert.notEqual(over15.conviction, 'DESCARTAR');
-    assert.equal(verdict.top_picks.find(pick => pick.market_key === 'OVER_UNDER')?.line, 2.5);
+    assert.equal(higherConvictionWins.markets.OVER_UNDER['1.5'].OVER.conviction, 'ALTA');
+    assert.equal(higherConvictionWins.markets.OVER_UNDER['2.5'].OVER.conviction, 'MEDIA');
+    assert.equal(higherConvictionWins.top_picks.find(pick => pick.market_key === 'OVER_UNDER')?.line, 1.5);
 });
 
 test('verdict reasons use actual prematch and live evidence without mixing discard wording', () => {
