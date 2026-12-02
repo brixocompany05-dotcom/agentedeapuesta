@@ -13,6 +13,10 @@ const db = require('../db/db');
 const MAX_ALERTS_PER_MATCH = 3;
 const VALID_MS = 120 * 1000;
 
+function cleanBookmaker(value) {
+    return String(value || '').trim().split(/[|@]/, 1)[0].trim() || null;
+}
+
 function nowIso() { return new Date().toISOString(); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 function num(v) {
@@ -84,7 +88,7 @@ function buildAlertRow({ snapshot, match, evaluation, predictionId, createdAt = 
         score_away: snapshot.score_away,
         p_model: evaluation.p_model,
         market_odds: market?.price ?? null,
-        bookmaker: market?.bookmaker ?? null,
+        bookmaker: cleanBookmaker(market?.source_bookmaker || market?.bookmaker),
         edge_pct: (market && Number.isFinite(Number(market.price)) && Number.isFinite(Number(evaluation.p_model)))
             ? Number(((Number(market.price) * Number(evaluation.p_model) - 1) * 100).toFixed(2))
             : null,

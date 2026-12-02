@@ -78,6 +78,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     let lambdaHome = prior.lambda_home;
     let lambdaAway = prior.lambda_away;
     let live = null;
+    let liveEvidence = null;
     let sourceFlags = { ...context.sourceFlags, prior: prior.source };
     if (isLive) {
         const info = await espn.obtenerResumenEnVivoESPN(matchId, {
@@ -108,6 +109,18 @@ async function analyzeMatch(input = {}, dependencies = {}) {
             lambdaHome = live.lambda_home_remaining;
             lambdaAway = live.lambda_away_remaining;
             sourceFlags = { ...sourceFlags, liveStats: Boolean(info.telemetriaDisponible) };
+            liveEvidence = {
+                minute: info.minuto,
+                scoreHome,
+                scoreAway,
+                redCardsHome: info.local?.rojas,
+                redCardsAway: info.visitante?.rojas,
+                shotsOnTargetHome: info.statsL?.shotsOnTarget,
+                shotsOnTargetAway: info.statsV?.shotsOnTarget,
+                dangerousAttacksHome: info.statsL?.dangerousAttacks,
+                dangerousAttacksAway: info.statsV?.dangerousAttacks,
+                deltas: info.deltas || {}
+            };
             match.minute = info.minuto;
             match.stats = {
                 shotsOnTargetHome: info.statsL?.shotsOnTarget ?? null,
@@ -141,7 +154,13 @@ async function analyzeMatch(input = {}, dependencies = {}) {
             minute: match.minute ?? null,
             stats: match.stats || null
         },
-        sourceFlags
+        sourceFlags,
+        analysisContext: {
+            standings: context.standings,
+            forms: context.forms,
+            h2h: context.h2h,
+            live: liveEvidence
+        }
     });
     if (input.persistPredictions) {
         verdict.persisted = await persistVerdict(verdict, dependencies);

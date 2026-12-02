@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 
 const db = require('../src/db/db');
+const collector = require('../src/live/collector');
 
 function tempDb() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'la-f0-'));
@@ -345,6 +346,73 @@ test('SQL DNB en empate liquida void con profit_1u cero incluso sin cuota', asyn
         for (const row of [...rows, ...predictions]) {
             assert.equal(row.status, 'void');
             assert.equal(row.profit_1u, 0);
+        }
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('lookups M1/M2 mantienen bookmaker limpio en predicciones y alertas', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const matchId = 'm-clean-bookmaker';
+        const sid = db.snapshotId(matchId, '1H', 27);
+        const snapshot = {
+            ...snapshotRow(matchId, sid, 27),
+            period: '1H',
+            score_home: 1,
+            score_away: 1,
+            data_quality: 'complete'
+        };
+        const markets = collector.buildMarketRows(snapshot, {
+            cuotas: {
+                markets: [
+                    {
+                        market_key: 'OVER_CURRENT_PLUS_0_5', selection: 'over',
+                        line: 2.5, price: 2.2, bookmaker: 'bet365', phase: 'inplay'
+                    },
+                    {
+                        market_key: 'HT_UNDER_0_5', selection: 'under',
+                        line: 0.5, price: 1.35, bookmaker: 'bet365', phase: 'inplay'
+                    }
+                ]
+            }
+        });
+        for (const row of markets) {
+            row.bookmaker = `bet365|inplay|${row.line}`;
+            delete row.source_bookmaker;
+        }
+        const evaluations = [
+            {
+                market_key: 'OVER_CURRENT_PLUS_0_5', selection: 'over', line: 2.5,
+                p_model: 0.8, passes_context: true, verdict: 'ALERTA', confidence: 'ALTA',
+                conviction: 'ALTA', mode: 'live', reasons: [], reason_codes: [],
+                model_version: 'multimarket-v1', context: {}
+            },
+            {
+                market_key: 'HT_UNDER_0_5', selection: 'under', line: 0.5,
+                p_model: 0.75, passes_context: true, verdict: 'ALERTA', confidence: 'ALTA',
+                conviction: 'ALTA', mode: 'live', reasons: [], reason_codes: [],
+                model_version: 'multimarket-v1', context: {}
+            }
+        ];
+        const result = await collector.persist(conn, matchRow(matchId), snapshot, { markets, evaluations });
+        assert.equal(result.alerts.length, 2);
+        const predictions = (await db.query(conn,
+            'SELECT market_key, market_odds, bookmaker FROM model_predictions WHERE match_id = ? ORDER BY market_key',
+            [matchId])).rows;
+        const alerts = (await db.query(conn,
+            'SELECT market_key, market_odds, bookmaker FROM alerts WHERE match_id = ? ORDER BY market_key',
+            [matchId])).rows;
+        for (const rows of [predictions, alerts]) {
+            assert.equal(rows.length, 2);
+            assert.ok(rows.every(row => row.bookmaker === 'bet365'));
+            assert.deepEqual(Object.fromEntries(rows.map(row => [row.market_key, row.market_odds])), {
+                HT_UNDER_0_5: 1.35,
+                OVER_CURRENT_PLUS_0_5: 2.2
+            });
         }
     } finally {
         await conn.close();

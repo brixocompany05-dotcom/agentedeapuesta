@@ -628,6 +628,10 @@ function marketPriceKey(marketKey, selection, line) {
     return `${marketKey}|${String(selection).toLowerCase()}|${Number(line)}`;
 }
 
+function cleanBookmaker(value) {
+    return String(value || '').trim().split(/[|@]/, 1)[0].trim() || null;
+}
+
 function edgePct(price, pModel) {
     const priceNum = num(price);
     const p = num(pModel);
@@ -766,7 +770,7 @@ async function persist(dbConn, matchRow, snapshot, {
             if (!previous || row.market_phase === 'inplay' || previous.market_phase !== 'inplay') {
                 marketIndex.set(key, {
                     ...row,
-                    bookmaker: row.source_bookmaker || row.bookmaker
+                    bookmaker: cleanBookmaker(row.source_bookmaker || row.bookmaker)
                 });
             }
         }
@@ -1010,7 +1014,27 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     minute: snapshot.minute,
                     score: { home: snapshot.score_home, away: snapshot.score_away }
                 },
-                sourceFlags: { prior: prior.source, liveStats: snapshot.data_quality !== 'missing' }
+                sourceFlags: { prior: prior.source, liveStats: snapshot.data_quality !== 'missing' },
+                analysisContext: {
+                    standings: { home: tableHome, away: tableAway },
+                    live: {
+                        minute: snapshot.minute,
+                        scoreHome: snapshot.score_home,
+                        scoreAway: snapshot.score_away,
+                        redCardsHome: snapshot.red_home,
+                        redCardsAway: snapshot.red_away,
+                        shotsOnTargetHome: snapshot.sot_home,
+                        shotsOnTargetAway: snapshot.sot_away,
+                        dangerousAttacksHome: snapshot.dangerous_attacks_home,
+                        dangerousAttacksAway: snapshot.dangerous_attacks_away,
+                        deltas: {
+                            delta_sot_home_10: snapshot.delta_sot_home_10,
+                            delta_sot_away_10: snapshot.delta_sot_away_10,
+                            delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
+                            delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10
+                        }
+                    }
+                }
             });
             evaluations = Object.values(verdict.markets).flatMap(group => group === verdict.markets.OVER_UNDER
                 ? Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER])
