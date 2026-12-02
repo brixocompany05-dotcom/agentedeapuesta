@@ -1,0 +1,660 @@
+'use strict';
+
+/**
+ * CLIENTE 5DOLLARFOOTBALLAPI (`api.5dollarfootballapi.com/v1`)
+ * ============================================================
+ * Complemento de cuotas multi-mercado (pre + live) y estadísticas en vivo
+ * cuando ESPN viene vacío o sin precios in-play.
+ *
+ * Respeta el límite de 10 req/min del plan Pro ($5/mes) mediante:
+ *  - Caché de lista diaria de fixtures (10 min) con deduplicación en vuelo
+ *  - Caché de cuotas/stats/eventos (60-90s en vivo, 15 min pre-partido)
+ *  - Ventana móvil estricta de máximo 9 peticiones cada 60 segundos
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const BASE_URL = 'https://api.5dollarfootballapi.com/v1';
+const TTL_LISTA_MS = 10 * 60 * 1000;
+const TTL_ODDS_LIVE_MS = 90 * 1000;
+const TTL_ODDS_PRE_MS = 15 * 60 * 1000;
+const TTL_STATS_LIVE_MS = 60 * 1000;
+const MAX_REQ_POR_MIN = 9; // margen de seguridad bajo el tope real de 10/min
+const KICKOFF_TOLERANCE_MS = 4 * 60 * 60 * 1000; // ±4 h: evita cruzar partidos de otro día/hora
+
+const PREFERENCIA_BOOKMAKERS = ['pinnacle', 'bet365', 'betfair', 'betano', '1xbet', 'betsson', 'williamhill'];
+const PREFIJOS_EQUIPO = new Set([
+    'fc', 'cf', 'sc', 'ac', 'cd', 'sd', 'ud', 'ca', 'rc', 'club', 'deportivo',
+    'atletico', 'real', 'sporting', 'united', 'city', 'inter', 'nacional',
+    'union', 'de', 'del', 'la', 'el', 'los', 'las', 'san', 'santa',
+    'sv', 'vfl', 'vfb', 'tsv', 'fsv', 'bsc', 'afc', 'fk', 'bk', 'ik', 'if', 'sk',
+    'fodbold', 'borussia', '1846', '1899', '1904', '1909', '04', '05'
+]);
+
+const ALIAS_5D = {
+    'm gladbach': 'monchengladbach',
+    'mgladbach': 'monchengladbach',
+    'gladbach': 'monchengladbach',
+    'spurs': 'tottenham',
+    'wolves': 'wolverhampton',
+    'man utd': 'manchester united',
+    'man city': 'manchester city',
+    'psg': 'paris saint germain',
+    'inter milan': 'internazionale',
+    'athletic bilbao': 'athletic club',
+    'bodo glimt': 'bodo'
+};
+
+const cacheLista = { ts: 0, data: null };
+const cacheOdds = new Map();
+const cacheStats = new Map();
+const cacheEvents = new Map();
+const timestampsReq = [];
+let envKeyCache = undefined;
+// Promesa en curso del barrido de /fixtures: evita cache stampede cuando
+// varios partidos se recolectan en paralelo con la caché fría.
+let fixturesEnVuelo = null;
+
+function obtenerFiveDollarApiKey() {
+    const envVal = String(process.env.FIVE_DOLLAR_API_KEY || '').trim();
+    if (envVal) return envVal;
+    if (envKeyCache !== undefined) return envKeyCache;
+    envKeyCache = '';
+    try {
+        const envPath = path.resolve(__dirname, '..', '..', '.env');
+        if (fs.existsSync(envPath)) {
+            const raw = fs.readFileSync(envPath, 'utf8');
+            const m = raw.match(/^\s*FIVE_DOLLAR_API_KEY\s*=\s*([^\r\n#]+)/m);
+            if (m) envKeyCache = m[1].trim().replace(/^['"]|['"]$/g, '');
+        }
+    } catch (_) {}
+    return envKeyCache;
+}
+
+function normTexto(s) {
+    let t = String(s || '')
+        .replace(/ø/gi, 'o')
+        .replace(/æ/gi, 'ae')
+        .replace(/ß/gi, 'ss')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/['’]/g, ' ')
+        .replace(/[^a-z0-9 ]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    for (const [k, v] of Object.entries(ALIAS_5D)) {
+        if (t.includes(k)) t = t.replace(k, v);
+    }
+    return t;
+}
+
+function tokensEquipo(nombre) {
+    return normTexto(nombre)
+        .split(' ')
+        .filter(w => w.length > 2 && !/^\d+$/.test(w) && !PREFIJOS_EQUIPO.has(w));
+}
+
+function diceBigrams(a, b) {
+    if (!a || !b || a.length < 4 || b.length < 4) return 0;
+    const bg = (s) => {
+        const m = new Map();
+        for (let i = 0; i < s.length - 1; i++) {
+            const p = s.slice(i, i + 2);
+            m.set(p, (m.get(p) || 0) + 1);
+        }
+        return m;
+    };
+    const ma = bg(a), mb = bg(b);
+    let hits = 0;
+    for (const [k, va] of ma.entries()) {
+        if (mb.has(k)) hits += Math.min(va, mb.get(k));
+    }
+    return (2 * hits) / ((a.length - 1) + (b.length - 1));
+}
+
+function coincideEquipo(a, b) {
+    const na = normTexto(a);
+    const nb = normTexto(b);
+    if (!na || !nb) return false;
+    if (na === nb || na.includes(nb) || nb.includes(na)) return true;
+    const ta = tokensEquipo(a);
+    const tb = tokensEquipo(b);
+    if (!ta.length || !tb.length) return false;
+    let hits = 0;
+    for (const t of ta) {
+        if (tb.some(x => x === t || (x.length >= 4 && t.length >= 4 && (x.includes(t) || t.includes(x) || diceBigrams(x, t) >= 0.72)))) {
+            hits++;
+        }
+    }
+    return hits >= 1 && hits >= Math.min(ta.length, tb.length) * 0.5;
+}
+
+function puedeConsumirCuota() {
+    const ahora = Date.now();
+    while (timestampsReq.length && (ahora - timestampsReq[0]) >= 60 * 1000) {
+        timestampsReq.shift();
+    }
+    return timestampsReq.length < MAX_REQ_POR_MIN;
+}
+
+function registrarLlamada() {
+    timestampsReq.push(Date.now());
+}
+
+async function fetchFiveDollar(endpoint, {
+    apiKeyOverride = null,
+    fetchOverride = null,
+    rawResponse = false,
+    maxIntentos = 2,
+    timeoutMs = 8000
+} = {}) {
+    const key = apiKeyOverride || obtenerFiveDollarApiKey();
+    if (!key) return null;
+    if (process.env.NODE_TEST_CONTEXT && !fetchOverride && !apiKeyOverride) return null;
+    if (!puedeConsumirCuota()) return null;
+
+    const intentos = Math.max(1, Math.min(3, Number(maxIntentos) || 2));
+    const timeout = Math.max(1000, Math.min(15000, Number(timeoutMs) || 8000));
+    const doFetch = fetchOverride || fetch;
+    for (let intento = 0; intento < intentos; intento++) {
+        if (intento > 0 && !puedeConsumirCuota()) return null;
+        registrarLlamada();
+        try {
+            const res = await doFetch(`${BASE_URL}${endpoint}`, {
+                headers: {
+                    Authorization: `Bearer ${key}`,
+                    Accept: 'application/json'
+                },
+                signal: AbortSignal.timeout(timeout)
+            });
+            if (res && res.ok) {
+                const json = await res.json().catch(() => null);
+                if (json && json.success === 1) return rawResponse ? json : json.data;
+                return null;
+            }
+            // No reintentar si es error de autenticación o límite de cuota
+            if (res && [400, 401, 403, 404, 429].includes(res.status)) return null;
+        } catch (_) {
+            // reintento único ante caída transitoria
+        }
+    }
+    return null;
+}
+
+async function cargarFixturesDesdeApi(opts) {
+    const todos = [];
+    for (let page = 1; page <= 3; page++) {
+        const json = await fetchFiveDollar(`/fixtures?per_page=100&page=${page}`, { ...opts, rawResponse: true });
+        if (!json || !Array.isArray(json.data)) break;
+        todos.push(...json.data);
+        if (!json.pagination?.has_more) break;
+    }
+    if (todos.length) {
+        cacheLista.ts = Date.now();
+        cacheLista.data = todos;
+    }
+    return todos;
+}
+
+async function obtenerFixturesHoy({ soloCache = false, soloEnVivo = false, opts = {} } = {}) {
+    const ahora = Date.now();
+    if (cacheLista.data && (ahora - cacheLista.ts) < TTL_LISTA_MS) {
+        return soloEnVivo ? cacheLista.data.filter(f => f.status === 'in_play') : cacheLista.data;
+    }
+    if (soloCache) return [];
+    if (!fixturesEnVuelo) {
+        fixturesEnVuelo = cargarFixturesDesdeApi(opts).finally(() => {
+            fixturesEnVuelo = null;
+        });
+    }
+    const todos = await fixturesEnVuelo;
+    return soloEnVivo ? todos.filter(f => f.status === 'in_play') : todos;
+}
+
+/**
+ * Timestamp UTC del fixture. La API expone `kickoff_ts` (segundos) y
+ * `kickoff_utc` (ISO); se aceptan alias por si cambia el contrato.
+ */
+function fixtureKickoffMs(f) {
+    if (!f || typeof f !== 'object') return null;
+    if (Number.isFinite(Number(f.kickoff_ts)) && Number(f.kickoff_ts) > 0) {
+        return Number(f.kickoff_ts) * 1000;
+    }
+    for (const key of ['kickoff_utc', 'kickoff', 'date', 'start_time', 'starting_at', 'utc_date']) {
+        const value = f[key];
+        if (!value) continue;
+        const ms = Date.parse(String(value));
+        if (Number.isFinite(ms)) return ms;
+    }
+    return null;
+}
+
+/**
+ * Ventana de kickoff obligatoria cuando el caller conoce la fecha.
+ * Para llamadas live sin fecha explícita se exige que el fixture esté
+ * dentro de ±4 h de ahora: así un homónimo de otra jornada no cruza.
+ */
+function enVentanaKickoff(f, { fecha = null, esEnVivo = false } = {}) {
+    const refRaw = fecha ? Date.parse(String(fecha)) : (esEnVivo ? Date.now() : NaN);
+    if (!Number.isFinite(refRaw)) return true;
+    const kick = fixtureKickoffMs(f);
+    if (!Number.isFinite(kick)) return false;
+    return Math.abs(kick - refRaw) <= KICKOFF_TOLERANCE_MS;
+}
+
+async function buscarFixtureMatch(local, visita, { esEnVivo = false, soloCache = false, fecha = null, opts = {} } = {}) {
+    const lista = await obtenerFixturesHoy({ soloCache, soloEnVivo: false, opts });
+    if (!lista.length) return null;
+
+    const candidatos = lista.filter(f => {
+        const h = f?.teams?.home?.name || '';
+        const a = f?.teams?.away?.name || '';
+        return coincideEquipo(h, local)
+            && coincideEquipo(a, visita)
+            && enVentanaKickoff(f, { fecha, esEnVivo });
+    });
+    if (!candidatos.length) return null;
+    if (esEnVivo) {
+        const enVivo = candidatos.find(f => f.status === 'in_play');
+        if (enVivo) return enVivo;
+        // Un fixture no in_play no sirve para cuotas live.
+        return null;
+    }
+    // Pre-partido: preferir programado sobre finalizado.
+    const programado = candidatos.find(f => f.status === 'scheduled' || f.status === 'not_started');
+    return programado || candidatos[0];
+}
+
+function numValido(v) {
+    const n = Number(v);
+    return (Number.isFinite(n) && n > 1.01 && n < 1000) ? +n.toFixed(3) : null;
+}
+
+function implicitaPct(c) {
+    return c > 1.01 ? +(100 / c).toFixed(2) : null;
+}
+
+/**
+ * Parseo ADITIVO de mercados over/under por línea (card_line, corner_line).
+ * Devuelve {opening, closing, inplay} con {line, over, under} cada fase, o null
+ * si el mercado no existe o está todo vacío. No toca los campos existentes.
+ */
+function parsearLineaOMarket(o, clave) {
+    const v = o?.[clave];
+    if (!v || typeof v !== 'object') return null;
+    const fase = (f) => {
+        const b = v[f];
+        if (!b || typeof b !== 'object') return null;
+        const line = Number(b.line);
+        const over = numValido(b.over);
+        const under = numValido(b.under);
+        if (!Number.isFinite(line) || (!over && !under)) return null;
+        return { line: +line.toFixed(2), over, under };
+    };
+    const out = { opening: fase('opening'), closing: fase('closing'), inplay: fase('inplay') };
+    return (out.opening || out.closing || out.inplay) ? out : null;
+}
+
+/**
+ * Parseo ADITIVO de mercados de hándicap por lado (card_asian, corner_asian).
+ * Devuelve {opening, closing, inplay} con {line, home, away} cada fase, o null.
+ */
+function parsearLadoMarket(o, clave) {
+    const v = o?.[clave];
+    if (!v || typeof v !== 'object') return null;
+    const fase = (f) => {
+        const b = v[f];
+        if (!b || typeof b !== 'object') return null;
+        const line = Number(b.line);
+        const home = numValido(b.home);
+        const away = numValido(b.away);
+        if (!Number.isFinite(line) || (!home && !away)) return null;
+        return { line: +line.toFixed(2), home, away };
+    };
+    const out = { opening: fase('opening'), closing: fase('closing'), inplay: fase('inplay') };
+    return (out.opening || out.closing || out.inplay) ? out : null;
+}
+
+/**
+ * Normaliza `/fixtures/{id}/odds` (estructura `bookmakers[]`) al contrato de `src/providers/odds_feed.js`,
+ * exponiendo `H/D/A`, `Over/Under`, `totalesPorLinea`, `bttsSi/No`, `apertura`, `cierre` y `live`.
+ */
+function normalizarCuotasFiveDollar(oddsData) {
+    const bms = Array.isArray(oddsData?.bookmakers) ? oddsData.bookmakers : [];
+    if (!bms.length) return null;
+
+    const ordenados = bms.slice().sort((a, b) => {
+        const ia = PREFERENCIA_BOOKMAKERS.indexOf(String(a?.slug || '').toLowerCase());
+        const ib = PREFERENCIA_BOOKMAKERS.indexOf(String(b?.slug || '').toLowerCase());
+        const ra = ia === -1 ? 99 : ia;
+        const rb = ib === -1 ? 99 : ib;
+        return ra - rb;
+    });
+
+    const extraerDeBm = (bm) => {
+        const bookmaker = String(bm?.slug || bm?.name || '').trim().toLowerCase() || null;
+        const o = bm?.odds || {};
+        const ox = o['1x2'] || {};
+        const open1x2 = ox.opening || {};
+        const close1x2 = ox.closing || {};
+        const live1x2 = ox.inplay || {};
+
+        const gl = o.goal_line || {};
+        const glClose = gl.closing || gl.opening || {};
+        const glOpen = gl.opening || {};
+        const glLive = gl.inplay || {};
+
+        const buildTotalesMapa = (arr, fase) => {
+            if (!Array.isArray(arr)) return null;
+            const mapa = {};
+            for (const item of arr) {
+                const lin = Number(item?.line);
+                if (!Number.isFinite(lin)) continue;
+                const bloque = item?.[fase];
+                const ov = numValido(bloque?.over);
+                const un = numValido(bloque?.under);
+                if (ov || un) {
+                    mapa[String(lin)] = { Over: ov, Under: un, bookmaker };
+                }
+            }
+            return Object.keys(mapa).length ? mapa : null;
+        };
+
+        const mapaPre = buildTotalesMapa(o.goal_line_fixed, 'closing') || buildTotalesMapa(o.goal_line_fixed, 'opening') || {};
+        const mapaLive = buildTotalesMapa(o.goal_line_fixed, 'inplay') || {};
+
+        const glHalf = o.goal_line_half?.inplay || null;
+        let htTotalesPorLinea = null;
+        if (glHalf && Number.isFinite(Number(glHalf.line))) {
+            const ov = numValido(glHalf.over);
+            const un = numValido(glHalf.under);
+            if (ov || un) {
+                htTotalesPorLinea = {
+                    [String(Number(glHalf.line))]: { Over: ov, Under: un, bookmaker }
+                };
+            }
+        }
+
+        const bttsClose = o.btts?.closing || o.btts?.opening || {};
+        const bttsLive = o.btts?.inplay || {};
+
+        const H = numValido(close1x2.home) ?? numValido(open1x2.home);
+        const D = numValido(close1x2.draw) ?? numValido(open1x2.draw);
+        const A = numValido(close1x2.away) ?? numValido(open1x2.away);
+
+        let lineaTotales = Number.isFinite(Number(glClose.line)) ? Number(glClose.line) : null;
+        let Over = numValido(glClose.over);
+        let Under = numValido(glClose.under);
+        if (lineaTotales !== null && (Over || Under) && !mapaPre[String(lineaTotales)]) {
+            mapaPre[String(lineaTotales)] = { Over, Under, bookmaker };
+        }
+        const par25 = mapaPre['2.5'] || null;
+        const par15 = mapaPre['1.5'] || null;
+        const par35 = mapaPre['3.5'] || null;
+        if ((!Over || !Under) && par25) {
+            lineaTotales = 2.5;
+            Over = par25.Over;
+            Under = par25.Under;
+        }
+
+        const bttsSi = numValido(bttsClose.yes);
+        const bttsNo = numValido(bttsClose.no);
+
+        const liveH = numValido(live1x2.home);
+        const liveD = numValido(live1x2.draw);
+        const liveA = numValido(live1x2.away);
+        const liveLinea = Number.isFinite(Number(glLive.line)) ? Number(glLive.line) : null;
+        const liveOver = numValido(glLive.over);
+        const liveUnder = numValido(glLive.under);
+        if (liveLinea !== null && (liveOver || liveUnder) && !mapaLive[String(liveLinea)]) {
+            mapaLive[String(liveLinea)] = { Over: liveOver, Under: liveUnder, bookmaker };
+        }
+        const liveBttsSi = numValido(bttsLive.yes);
+        const liveBttsNo = numValido(bttsLive.no);
+
+        const tieneMapaPre = Object.keys(mapaPre).length > 0;
+        const tieneMapaLive = Object.keys(mapaLive).length > 0;
+        const tieneLive = Boolean(
+            (liveH && liveD && liveA) ||
+            (liveLinea !== null && liveOver && liveUnder) ||
+            tieneMapaLive ||
+            (liveBttsSi && liveBttsNo)
+        );
+
+        const ahClose = o.asian_handicap?.closing || o.asian_handicap?.opening || {};
+        const ahLive = o.asian_handicap?.inplay || {};
+        const liveSpreadLinea = Number.isFinite(Number(ahLive.line)) ? Number(ahLive.line) : null;
+        const liveSpreadLocal = numValido(ahLive.home);
+        const liveSpreadVisita = numValido(ahLive.away);
+
+        return {
+            proveedor: `5Dollar (${bm.name || bm.slug || 'bookmaker'})`,
+            bookmaker,
+            H, D, A,
+            Over, Under, lineaTotales,
+            Over15: par15?.Over ?? null, Under15: par15?.Under ?? null,
+            Over25: par25?.Over ?? (lineaTotales === 2.5 ? Over : null),
+            Under25: par25?.Under ?? (lineaTotales === 2.5 ? Under : null),
+            Over35: par35?.Over ?? (lineaTotales === 3.5 ? Over : null),
+            Under35: par35?.Under ?? (lineaTotales === 3.5 ? Under : null),
+            totalesPorLinea: tieneMapaPre ? mapaPre : null,
+            bttsSi, bttsNo,
+            spreadLinea: Number.isFinite(Number(ahClose.line)) ? Number(ahClose.line) : null,
+            spreadLocal: numValido(ahClose.home),
+            spreadVisita: numValido(ahClose.away),
+            apertura: {
+                H: numValido(open1x2.home),
+                D: numValido(open1x2.draw),
+                A: numValido(open1x2.away),
+                Over: numValido(glOpen.over),
+                Under: numValido(glOpen.under),
+                bttsSi: numValido(o.btts?.opening?.yes),
+                bttsNo: numValido(o.btts?.opening?.no),
+                spreadLinea: Number.isFinite(Number(o.asian_handicap?.opening?.line)) ? Number(o.asian_handicap.opening.line) : null,
+                spreadLocal: numValido(o.asian_handicap?.opening?.home),
+                spreadVisita: numValido(o.asian_handicap?.opening?.away)
+            },
+            cierre: {
+                H: numValido(close1x2.home),
+                D: numValido(close1x2.draw),
+                A: numValido(close1x2.away),
+                Over: numValido(glClose.over),
+                Under: numValido(glClose.under),
+                bttsSi: numValido(o.btts?.closing?.yes),
+                bttsNo: numValido(o.btts?.closing?.no),
+                spreadLinea: Number.isFinite(Number(o.asian_handicap?.closing?.line)) ? Number(o.asian_handicap.closing.line) : null,
+                spreadLocal: numValido(o.asian_handicap?.closing?.home),
+                spreadVisita: numValido(o.asian_handicap?.closing?.away)
+            },
+            live: (tieneLive || (liveSpreadLinea !== null && (liveSpreadLocal || liveSpreadVisita))) ? {
+                proveedor: `5Dollar Live (${bm.name || bm.slug || 'bookmaker'})`,
+                bookmaker,
+                H: liveH, D: liveD, A: liveA,
+                lineaTotales: liveLinea,
+                Over: liveOver, Under: liveUnder,
+                bttsSi: liveBttsSi, bttsNo: liveBttsNo,
+                spreadLinea: liveSpreadLinea,
+                spreadLocal: liveSpreadLocal,
+                spreadVisita: liveSpreadVisita,
+                totalesPorLinea: tieneMapaLive ? mapaLive : null,
+                htTotalesPorLinea,
+                completo1X2: !!(liveH && liveD && liveA),
+                completosTotales: !!(liveLinea !== null && liveOver && liveUnder)
+            } : null,
+            // Mercados de tarjetas y córners (parseo aditivo; producción actual no los consume)
+            cardLine: parsearLineaOMarket(o, 'card_line'),
+            cardAsian: parsearLadoMarket(o, 'card_asian'),
+            cornerLine: parsearLineaOMarket(o, 'corner_line'),
+            cornerAsian: parsearLadoMarket(o, 'corner_asian')
+        };
+    };
+
+    const extraidos = ordenados.map(extraerDeBm);
+    const main = extraidos.find(x => x.H && x.D && x.A) || extraidos[0];
+    if (!main || (!main.H && !main.Over && !main.bttsSi && !main.live)) return null;
+
+    // Completar mercados faltantes (ej. BTTS o totales) desde casas secundarias
+    for (const alt of extraidos) {
+        if (alt === main) continue;
+        if (!main.H && alt.H) { main.H = alt.H; main.D = alt.D; main.A = alt.A; }
+        if (!main.Over && alt.Over) { main.Over = alt.Over; main.Under = alt.Under; main.lineaTotales = alt.lineaTotales; }
+        if (!main.Over15 && alt.Over15) { main.Over15 = alt.Over15; main.Under15 = alt.Under15; }
+        if (!main.Over25 && alt.Over25) { main.Over25 = alt.Over25; main.Under25 = alt.Under25; }
+        if (!main.Over35 && alt.Over35) { main.Over35 = alt.Over35; main.Under35 = alt.Under35; }
+        if (!main.totalesPorLinea && alt.totalesPorLinea) main.totalesPorLinea = alt.totalesPorLinea;
+        if (!main.bttsSi && alt.bttsSi) { main.bttsSi = alt.bttsSi; main.bttsNo = alt.bttsNo; }
+        if (!main.cardLine && alt.cardLine) main.cardLine = alt.cardLine;
+        if (!main.cardAsian && alt.cardAsian) main.cardAsian = alt.cardAsian;
+        if (!main.cornerLine && alt.cornerLine) main.cornerLine = alt.cornerLine;
+        if (!main.cornerAsian && alt.cornerAsian) main.cornerAsian = alt.cornerAsian;
+        if (!main.live && alt.live) main.live = alt.live;
+        else if (main.live && alt.live) {
+            if (!main.live.completo1X2 && alt.live.completo1X2) {
+                main.live.H = alt.live.H; main.live.D = alt.live.D; main.live.A = alt.live.A;
+                main.live.completo1X2 = true;
+            }
+            if (!main.live.totalesPorLinea && alt.live.totalesPorLinea) main.live.totalesPorLinea = alt.live.totalesPorLinea;
+            // M2 depende de goal_line_half: si la casa primaria no la publica,
+            // se toma entera de otra casa (cada entrada conserva su bookmaker).
+            if (!main.live.htTotalesPorLinea && alt.live.htTotalesPorLinea) main.live.htTotalesPorLinea = alt.live.htTotalesPorLinea;
+            if (!main.live.bttsSi && alt.live.bttsSi) { main.live.bttsSi = alt.live.bttsSi; main.live.bttsNo = alt.live.bttsNo; }
+        }
+    }
+
+    const claves = ['H', 'D', 'A', 'Over', 'Under'];
+    const movimientoPp = {};
+    for (const k of claves) {
+        const ini = main.apertura?.[k], fin = main.cierre?.[k] || main[k];
+        movimientoPp[k] = (ini && fin) ? +(implicitaPct(fin) - implicitaPct(ini)).toFixed(2) : null;
+    }
+
+    return {
+        ...main,
+        lineaOverUnder: main.lineaTotales,
+        movimientoPp,
+        proveedores: ordenados.map(b => b.name || b.slug).filter(Boolean),
+        numProveedores: ordenados.length,
+        completo1X2: !!(main.H && main.D && main.A),
+        completosTotales: !!(main.Over && main.Under && main.lineaTotales !== null),
+        fuente: '5dollarfootballapi',
+        capturadoEn: new Date().toISOString(),
+        esPrecioEnVivoVerificado: !!(main.live && (main.live.completo1X2 || main.live.completosTotales || main.live.totalesPorLinea))
+    };
+}
+
+/**
+ * Normaliza `/fixtures/{id}/statistics` + fixture resumen (`corners`, `cards`)
+ * al formato de `statsL`/`statsV` consumido por `modelo_estado.js`.
+ */
+function normalizarStatsFiveDollar(statsData, fixture = null) {
+    const st = statsData?.statistics || null;
+    if (!st && !fixture) return null;
+
+    const sotL = Number(st?.shots_on_target?.home);
+    const sotV = Number(st?.shots_on_target?.away);
+    const soffL = Number(st?.shots_off_target?.home);
+    const soffV = Number(st?.shots_off_target?.away);
+    const posL = Number(st?.possession?.home);
+    const posV = Number(st?.possession?.away);
+    const attL = Number(st?.attacks?.home);
+    const attV = Number(st?.attacks?.away);
+    const dAttL = Number(st?.dangerous_attacks?.home);
+    const dAttV = Number(st?.dangerous_attacks?.away);
+
+    const tieneStats = Number.isFinite(sotL) || Number.isFinite(soffL) || Number.isFinite(posL);
+    if (!tieneStats) return null;
+
+    const sotHome = Number.isFinite(sotL) ? sotL : 0;
+    const sotAway = Number.isFinite(sotV) ? sotV : 0;
+    const totHome = sotHome + (Number.isFinite(soffL) ? soffL : 0);
+    const totAway = sotAway + (Number.isFinite(soffV) ? soffV : 0);
+    const tienePosReal = Number.isFinite(posL) && Number.isFinite(posV) && (posL + posV) > 0;
+
+    return {
+        statsL: {
+            shotsOnTarget: sotHome,
+            totalShots: totHome,
+            wonCorners: Number(fixture?.corners?.home) || 0,
+            // Honesto: 0/0 (o ausente) no es 50/50. El motor viejo aplica su
+            // propio default aguas abajo; nunca inventamos posesión en la fuente.
+            possessionPct: tienePosReal ? posL : null,
+            yellowCards: Number(fixture?.cards?.home?.yellow) || 0,
+            redCards: Number(fixture?.cards?.home?.red) || 0,
+            attacks: Number.isFinite(attL) ? attL : 0,
+            dangerousAttacks: Number.isFinite(dAttL) ? dAttL : 0
+        },
+        statsV: {
+            shotsOnTarget: sotAway,
+            totalShots: totAway,
+            wonCorners: Number(fixture?.corners?.away) || 0,
+            possessionPct: tienePosReal ? posV : null,
+            yellowCards: Number(fixture?.cards?.away?.yellow) || 0,
+            redCards: Number(fixture?.cards?.away?.red) || 0,
+            attacks: Number.isFinite(attV) ? attV : 0,
+            dangerousAttacks: Number.isFinite(dAttV) ? dAttV : 0
+        },
+        telemetriaDisponible: (totHome + totAway + sotHome + sotAway + (Number.isFinite(dAttL) ? dAttL + (Number.isFinite(dAttV) ? dAttV : 0) : 0)) > 0 || tienePosReal
+    };
+}
+
+async function obtenerCuotasMatch(local, visita, { esEnVivo = false, soloCache = false, fecha = null, opts = {} } = {}) {
+    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
+    if (!fix?.id) return null;
+    const id = String(fix.id);
+    const ttl = esEnVivo ? TTL_ODDS_LIVE_MS : TTL_ODDS_PRE_MS;
+    const cached = cacheOdds.get(id);
+    if (cached && cached.esEnVivo === Boolean(esEnVivo) && (Date.now() - cached.ts) < ttl) return cached.data;
+    if (soloCache) return null;
+
+    const raw = await fetchFiveDollar(`/fixtures/${id}/odds`, opts);
+    if (!raw) return null;
+    const norm = normalizarCuotasFiveDollar(raw);
+    if (norm) cacheOdds.set(id, { ts: Date.now(), esEnVivo: Boolean(esEnVivo), data: norm });
+    return norm;
+}
+
+async function obtenerStatsMatch(local, visita, { esEnVivo = true, soloCache = false, fecha = null, opts = {} } = {}) {
+    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
+    if (!fix?.id) return null;
+    const id = String(fix.id);
+    const cached = cacheStats.get(id);
+    if (cached && (Date.now() - cached.ts) < TTL_STATS_LIVE_MS) return cached.data;
+    if (soloCache) return null;
+
+    const raw = await fetchFiveDollar(`/fixtures/${id}/statistics`, opts);
+    if (!raw) return null;
+    const norm = normalizarStatsFiveDollar(raw, fix);
+    if (norm) cacheStats.set(id, { ts: Date.now(), data: norm });
+    return norm;
+}
+
+async function obtenerEventosMatch(local, visita, { esEnVivo = true, soloCache = false, fecha = null, opts = {} } = {}) {
+    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
+    if (!fix?.id) return null;
+    const id = String(fix.id);
+    const cached = cacheEvents.get(id);
+    if (cached && (Date.now() - cached.ts) < TTL_STATS_LIVE_MS) return cached.data;
+    if (soloCache) return null;
+
+    const raw = await fetchFiveDollar(`/fixtures/${id}/events`, opts);
+    const evs = Array.isArray(raw?.events) ? raw.events : null;
+    if (evs) cacheEvents.set(id, { ts: Date.now(), data: evs });
+    return evs;
+}
+
+module.exports = {
+    obtenerFiveDollarApiKey,
+    coincideEquipo,
+    fixtureKickoffMs,
+    enVentanaKickoff,
+    obtenerFixturesHoy,
+    buscarFixtureMatch,
+    normalizarCuotasFiveDollar,
+    normalizarStatsFiveDollar,
+    obtenerCuotasMatch,
+    obtenerStatsMatch,
+    obtenerEventosMatch,
+    puedeConsumirCuota
+};

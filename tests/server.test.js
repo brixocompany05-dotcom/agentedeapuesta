@@ -1,0 +1,91 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createServer } = require('../src/server');
+
+async function withServer(tickHandler, run) {
+    const server = createServer(tickHandler ? { tickHandler } : undefined);
+    await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    try {
+        return await run(`http://127.0.0.1:${address.port}`);
+    } finally {
+        await new Promise((resolve, reject) => {
+            server.close(error => error ? reject(error) : resolve());
+        });
+    }
+}
+
+test('GET /health and /ping return the service health payload', async () => {
+    await withServer(null, async baseUrl => {
+        for (const route of ['/health', '/ping']) {
+            const response = await fetch(`${baseUrl}${route}`);
+            assert.equal(response.status, 200);
+            assert.deepEqual(await response.json(), {
+                ok: true,
+                service: 'agente-deportivo-vivo',
+                commit: process.env.RENDER_GIT_COMMIT || null
+            });
+        }
+    });
+});
+
+test('POST tick delegates to the tick router', async () => {
+    let received;
+    await withServer((req, res) => {
+        received = {
+            method: req.method,
+            url: req.url,
+            token: req.headers['x-la-token']
+        };
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, routed: true }));
+    }, async baseUrl => {
+        const response = await fetch(`${baseUrl}/internal/live-analyst/tick`, {
+            method: 'POST',
+            headers: { 'x-la-token': 'test-token' }
+        });
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { ok: true, routed: true });
+    });
+    assert.deepEqual(received, {
+        method: 'POST',
+        url: '/internal/live-analyst/tick',
+        token: 'test-token'
+    });
+});
+
+test('POST tick without a configured token is unauthorized', async () => {
+    const previousToken = process.env.LA_TICK_TOKEN;
+    delete process.env.LA_TICK_TOKEN;
+    try {
+        await withServer(null, async baseUrl => {
+            const response = await fetch(`${baseUrl}/internal/live-analyst/tick`, { method: 'POST' });
+            assert.equal(response.status, 401);
+            assert.deepEqual(await response.json(), { ok: false, error: 'unauthorized' });
+        });
+    } finally {
+        if (previousToken === undefined) delete process.env.LA_TICK_TOKEN;
+        else process.env.LA_TICK_TOKEN = previousToken;
+    }
+});
+
+test('legacy and unknown routes return 404', async () => {
+    await withServer(null, async baseUrl => {
+        for (const [method, route] of [
+            ['GET', '/collect'],
+            ['POST', '/autoanalisis'],
+            ['GET', '/status'],
+            ['POST', '/telegram-webhook'],
+            ['GET', '/missing']
+        ]) {
+            const response = await fetch(`${baseUrl}${route}`, { method });
+            assert.equal(response.status, 404, `${method} ${route}`);
+            assert.deepEqual(await response.json(), { ok: false, error: 'not_found' });
+        }
+    });
+});

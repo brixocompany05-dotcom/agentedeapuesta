@@ -1,10 +1,8 @@
-/**
- * PUNTO DE ENTRADA PRINCIPAL - AGENTE DEPORTIVO QUANT (TELEGRAM AUTÓNOMO)
- * Inicia el Centinela 24/7 con Suite Cuántica Integral y Bot de Telegram Bidireccional.
- */
+'use strict';
 
-if (process.argv.includes('--cli')) {
-    require('./analitica_futbol.js');
-} else {
-    require('./centinela_quant.js').iniciarCentinela();
-}
+require('./src/db/env').loadEnv();
+
+const { createServer } = require('./src/server');
+const port = Number(process.env.PORT) || 3000;
+
+createServer().listen(port);

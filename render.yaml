@@ -7,21 +7,25 @@ services:
     startCommand: npm start
     healthCheckPath: /health
     envVars:
-      - key: LLM_PROVEEDOR
-        value: mimo
-      - key: BOT_TOKEN
-        sync: false
-      - key: CHAT_ID
-        sync: false
-      - key: MIMO_API_KEY
-        sync: false
-      - key: FIREBASE_SERVICE_ACCOUNT_JSON
-        sync: false
-      - key: TURSO_DATABASE_URL
-        sync: false
-      - key: TURSO_AUTH_TOKEN
-        sync: false
       - key: FIVE_DOLLAR_API_KEY
         sync: false
-      - key: COLECTA_TOKEN
+      - key: LA_ENABLED
+        value: "1"
+      - key: LA_DRY_RUN
+        value: "1"
+      - key: LA_MAX_HOT
+        value: "4"
+      - key: LA_MAX_WARM
+        value: "4"
+      - key: LA_EXCLUDED_LEAGUES
+        value: ""
+      - key: LA_TURSO_URL
+        sync: false
+      - key: LA_TURSO_AUTH_TOKEN
+        sync: false
+      - key: LA_TICK_TOKEN
+        sync: false
+      - key: LA_BOT_TOKEN
+        sync: false
+      - key: LA_CHAT_ID
         sync: false

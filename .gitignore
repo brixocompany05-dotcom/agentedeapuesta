@@ -1,63 +1,6 @@
 node_modules/
-centinela.log
-daemon_eventos.log
-backtest/datos/
-.DS_Store
-*.tmp
-
-# Secretos y datos sensibles (nunca versionar)
 .env
 *.env
-mimo_config.json
-nvidia_config.json
-gemini_config.json
-meta_config.json
-telegram_config.json
-llm_config.json
-ia/consumo_tokens.json
-
-# Estado local del agente / datos personales
-bankroll.json
-historial_conversaciones.json
-memoria_aprendizaje.json
-ratings.json
-ratings_procesados.json
-lineups_history.json
-base_datos_quant.sqlite
-ticket_borrador.json
-ultima_oportunidad.json
-alertas_historial.json
-alertas_en_vivo.json
-
-# Credenciales locales de Firebase Admin SDK (nunca versionar)
-*service-account*.json
-*adminsdk*.json
-firebase-service-account.json
-firebase_config.json
-.firebase/
 *.sqlite*
-ia/conocimiento_vivo.json
-ia/modelo_vivo_aprendido.json
-ia/calibracion_vivo.json
-ia/registro_modelos.json
-backups/
-ia/piloto_xi_datos.json
-ia/paper_radar_decisiones.json
-resultado_vivo.json
-eval_shocks_clv_resultado.json
-
-# Entorno Python y datasets de entrenamiento (pesados, no versionar)
-.venv/
-ml_entrenamiento/data/
-*.parquet
-*.csv
-__pycache__/
-*.pyc
-
-# Backtest de investigacion pre-partido (datos crudos/procesados y artefactos)
-research/backtest_prematch/data/
-research/backtest_prematch/output/
-
-# Analista de eventos en vivo (F0: SQLite local, probes y artefactos)
-research/live_analyst/data/
-research/live_analyst/.env
+*.tmp
+.DS_Store

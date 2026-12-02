@@ -1,49 +1,18 @@
 {
-  "name": "agente-deportivo-quant",
+  "name": "agente-deportivo-vivo",
   "version": "3.0.0",
-  "description": "Motor de predicción deportiva con parámetros estimados por MLE, validación walk-forward y modelo Dixon-Coles + ML.",
+  "description": "Pronosticador de fútbol en vivo con ESPN, FiveDollarFootballAPI y almacenamiento LA_* en Turso.",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "entrenar": "node ia/entrenar.js",
-    "test": "node --test test_vivo_global.js test_rentabilidad_kelly.js test_menu_partidos.js test_piloto_xi.js test_calibracion_vivo.js test_eventos_vivo.js test_recolector_ml.js test_historial_vetadas.js test_ranking_jugadas.js test_ranking_vivo.js test_autoanalisis.js test_snapshot_settle.js test_historial_separado.js tests/test_motor3_dominio.js",
-    "check": "node scripts/check_syntax.js",
-    "backup": "node ia/backup_sqlite.js",
-    "ablation": "node ia/ablation_previa.js",
-    "experimento:contexto": "node ia/experimento_contexto.js",
-    "diagnostico:ligas": "node ia/diagnostico_ligas.js",
-    "piloto:xi": "node ia/piloto_xi.js",
-    "calibracion:vivo": "node ia/calibracion_vivo.js",
-    "eventos:vivo": "node ia/eventos_vivo.js",
-    "validar": "node ia/validar.js",
-    "analizar": "node ia/analisis_calibracion.js",
-    "promover": "node ia/promover.js",
-    "estado": "node ia/estado.js",
-    "scorecard": "node ia/scorecard.js",
-    "llm": "node ia/test_llm.js",
-    "llm:probar": "node ia/test_llm.js --probar",
-    "odds": "node ia/test_odds.js",
-    "prediccion": "node ia/mercados.js",
-    "firebase:subir": "node ia/subir_firebase.js",
-    "turso:migrar": "node ia/migrar_a_turso.js",
-    "calibrar:vivo": "node ia/calibrador_vivo.js",
-    "validar:real": "node ia/validar_real.js"
+    "test": "node --test tests/*.test.js",
+    "check": "node scripts/check_syntax.js"
   },
-  "keywords": [
-    "sports",
-    "analytics",
-    "football",
-    "quant",
-    "dixon-coles",
-    "walk-forward",
-    "density-matrix"
-  ],
+  "keywords": ["sports", "football", "live-analysis"],
   "author": "Brixo",
   "license": "ISC",
   "engines": {
     "node": ">=22.5.0"
   },
-  "dependencies": {
-    "firebase-admin": "^14.5.1"
-  }
+  "dependencies": {}
 }
