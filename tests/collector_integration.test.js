@@ -14,7 +14,7 @@ function tempDb() {
     return { dir, file: path.join(dir, 'test.sqlite') };
 }
 
-test('persist guarda prediction + alert en la misma transacción', async () => {
+test('baseline-v0 conserva la predicción pero no crea alertas de usuario', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);
     try {
@@ -83,21 +83,14 @@ test('persist guarda prediction + alert en la misma transacción', async () => {
             evaluations: [evaluation]
         });
         assert.equal(res.predictions, 1);
-        assert.equal(res.alerts.length, 1);
-        assert.equal(res.alerts[0].verdict, 'ALERTA');
+        assert.equal(res.alerts.length, 0);
 
         const counts = await db.summary(conn);
         assert.equal(counts.matches, 1);
         assert.equal(counts.snapshots, 1);
         assert.equal(counts.predictions, 1);
-        assert.equal(counts.alerts, 1);
-        const alert = (await db.query(conn, 'SELECT * FROM alerts')).rows[0];
-        assert.equal(alert.verdict, 'ALERTA');
-        assert.equal(alert.sent_at, null);
-        assert.equal(alert.fair_odds, null);
-        assert.equal(alert.min_odds, null);
-        assert.equal(alert.profit_1u, null);
-        assert.ok(JSON.parse(alert.context_json).home_team === 'Getafe');
+        assert.equal(counts.alerts, 0);
+        assert.equal((await db.query(conn, 'SELECT * FROM alerts')).rows.length, 0);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

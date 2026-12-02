@@ -13,14 +13,42 @@ function getWebhookSecret(token = process.env.LA_BOT_TOKEN, env = process.env) {
         .slice(0, 32);
 }
 
-function limitMessageLength(text) {
+function limitHtmlMessageLength(text) {
     let value = String(text ?? '');
-    if (value.length > MAX_MESSAGE_LENGTH) {
-        value = value.slice(0, MAX_MESSAGE_LENGTH - 1);
-        if (/[\uD800-\uDBFF]$/.test(value)) value = value.slice(0, -1);
-        value += '…';
+    const tokens = value.match(/<\/?[a-z][^<>]*>|&(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);|[\s\S]/giu) || [];
+    let result = '';
+    const openTags = [];
+    let truncated = false;
+    for (const token of tokens) {
+        const tag = token.match(/^<(\/)?([a-z][\w-]*)\b[^>]*>$/i);
+        const nextOpenTags = openTags.slice();
+        if (tag?.[1]) {
+            const index = nextOpenTags.lastIndexOf(tag[2].toLowerCase());
+            if (index >= 0) nextOpenTags.splice(index, 1);
+        } else if (tag && !/\/\s*>$/.test(token)) {
+            nextOpenTags.push(tag[2].toLowerCase());
+        }
+        const closingLength = nextOpenTags.reduce((length, name) => length + name.length + 3, 0);
+        if (result.length + token.length + closingLength + 1 > MAX_MESSAGE_LENGTH) {
+            truncated = true;
+            break;
+        }
+        result += token;
+        openTags.splice(0, openTags.length, ...nextOpenTags);
     }
-    return value;
+    if (!truncated) return value;
+    result += '…';
+    for (const name of openTags.reverse()) result += `</${name}>`;
+    return result;
+}
+
+function limitMessageLength(text, parseMode) {
+    const value = String(text ?? '');
+    if (value.length <= MAX_MESSAGE_LENGTH) return value;
+    if (parseMode === 'HTML') return limitHtmlMessageLength(value);
+    let shortened = value.slice(0, MAX_MESSAGE_LENGTH - 1);
+    if (/[\uD800-\uDBFF]$/.test(shortened)) shortened = shortened.slice(0, -1);
+    return shortened + '…';
 }
 
 function createTelegramClient({
@@ -28,6 +56,7 @@ function createTelegramClient({
     webhookSecret = getWebhookSecret(token),
     fetchImpl = globalThis.fetch,
     logger = console,
+    requestTimeoutMs = 10000,
     sleepImpl = ms => new Promise(resolve => setTimeout(resolve, ms))
 } = {}) {
     async function request(method, payload, { retryDelays = [] } = {}) {
@@ -41,7 +70,8 @@ function createTelegramClient({
                 const response = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
+                    body: JSON.stringify(payload),
+                    signal: AbortSignal.timeout(requestTimeoutMs)
                 });
                 let result;
                 try {
@@ -83,7 +113,7 @@ function createTelegramClient({
             const { retryDelays, ...telegramOptions } = options;
             return request('sendMessage', {
                 chat_id: chatId,
-                text: limitMessageLength(text),
+                text: limitMessageLength(text, telegramOptions.parse_mode),
                 disable_web_page_preview: true,
                 ...telegramOptions
             }, { retryDelays });
@@ -93,7 +123,7 @@ function createTelegramClient({
             return request('editMessageText', {
                 chat_id: chatId,
                 message_id: messageId,
-                text: limitMessageLength(text),
+                text: limitMessageLength(text, telegramOptions.parse_mode),
                 ...telegramOptions
             }, { retryDelays });
         },

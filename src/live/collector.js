@@ -832,7 +832,8 @@ async function persist(dbConn, matchRow, snapshot, {
                     let alertRow = null;
                     if (evaluation.verdict === 'ALERTA'
                         && (evaluation.conviction || evaluation.confidence) === 'ALTA'
-                        && (evaluation.model_version !== 'multimarket-v1' || Number(market?.price) > 1.10)) {
+                        && evaluation.model_version === 'multimarket-v1'
+                        && Number(market?.price) > 1.10) {
                         const limit = await alerts.checkRateLimit(dbConn, {
                             matchId: snapshot.match_id,
                             marketKey: evaluation.market_key,
@@ -1052,6 +1053,16 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     score_home: snapshot.score_home,
                     score_away: snapshot.score_away,
                     minute: snapshot.minute,
+                    red_cards_home: snapshot.red_home,
+                    red_cards_away: snapshot.red_away,
+                    sot_home: snapshot.sot_home,
+                    sot_away: snapshot.sot_away,
+                    dangerous_attacks_home: snapshot.dangerous_attacks_home,
+                    dangerous_attacks_away: snapshot.dangerous_attacks_away,
+                    delta_sot_home_10: snapshot.delta_sot_home_10,
+                    delta_sot_away_10: snapshot.delta_sot_away_10,
+                    delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
+                    delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10,
                     recent_goal_or_red: recent
                 },
                 model_version: verdict.model_version

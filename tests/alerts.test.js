@@ -50,11 +50,16 @@ function evaluation(overrides = {}) {
         confidence: 'ALTA',
         conviction: 'ALTA',
         reason_codes: [],
-        model_version: 'baseline-v0',
+        model_version: 'multimarket-v1',
         context: {
             league_name: 'LaLiga',
             home_team: 'Getafe',
             away_team: 'Osasuna',
+            score_home: 0,
+            score_away: 0,
+            minute: 27,
+            red_cards_home: 0,
+            red_cards_away: 0,
             xgot_home: 0.08,
             xgot_away: 0.05,
             shots_in_box_home: 0,
@@ -63,6 +68,12 @@ function evaluation(overrides = {}) {
             touches_box_away: 3,
             sot_home: 0,
             sot_away: 0,
+            dangerous_attacks_home: 19,
+            dangerous_attacks_away: 11,
+            delta_sot_home_10: 2,
+            delta_sot_away_10: 1,
+            delta_dangerous_attacks_home_10: 7,
+            delta_dangerous_attacks_away_10: 2,
             corners_home: 1,
             corners_away: 0,
             pressure_home: -0.9,
@@ -99,15 +110,27 @@ async function insertAlertRow(conn, opts = {}) {
 
 test('formatAlert comparte el formato limpio de Telegram y no expone cuotas', () => {
     const row = buildAlertRow({});
-    const text = alerts.formatAlert(row);
-    assert.ok(text.includes('[SIMULACIÓN]'));
+    const previousDryRun = process.env.LA_DRY_RUN;
+    process.env.LA_DRY_RUN = '1';
+    let text;
+    try {
+        text = alerts.formatAlert(row);
+    } finally {
+        if (previousDryRun === undefined) delete process.env.LA_DRY_RUN;
+        else process.env.LA_DRY_RUN = previousDryRun;
+    }
+    assert.ok(text.includes('[Modo prueba]'));
     assert.ok(!text.includes('[PAPER]'));
     assert.ok(text.includes('Getafe'));
     assert.ok(text.includes('Osasuna'));
-    assert.ok(text.includes('Total de Goles'));
-    assert.ok(text.includes('Jugadas con respaldo'));
+    assert.ok(text.includes('Menos de 0.5 goles antes del descanso'));
+    assert.ok(text.includes('🔥 Jugada fuerte'));
     assert.ok(text.includes('Tiros al arco'));
+    assert.ok(text.includes('Ataques peligrosos'));
+    assert.ok(text.includes('En los últimos 10 minutos'));
     assert.ok(!/cuota|stake|edge|bookmaker|entrar/i.test(text));
+    assert.doesNotMatch(text, /λ|\bSOT\b|\bSnapshot\b|\bbaseline-v0\b|\bGF\b|\bGA\b|\bH2H\b|\bBTTS\b|\b5PJ\b|\bDNB\b|\bALTA\b|\bMEDIA\b|Datos:|multimarket-v1|profit_1u|UTC/i);
+    assert.ok(text.length <= 4096);
 });
 
 test('dedupe: máximo 1 alerta por partido+mercado+selección+línea', async () => {
@@ -175,11 +198,37 @@ test('dry run imprime, persiste y NO llama a Telegram', async () => {
         assert.equal(res.status, 'dry_run');
         assert.equal(fetchCalls, 0);
         assert.equal(printed.length, 1);
-        assert.ok(printed[0].includes('[SIMULACIÓN]'));
+        assert.ok(printed[0].includes('[Modo prueba]'));
         assert.ok(!printed[0].includes('[PAPER]'));
         const dbRow = await db.getAlert(conn, row.alert_id);
         assert.equal(dbRow.send_error, 'dry_run');
         assert.equal(dbRow.sent_at, null);
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('deliverAlert never sends alerts from unsupported model versions', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const row = alerts.buildAlertRow({
+            snapshot: snapshot(),
+            match: match(),
+            evaluation: evaluation({ model_version: 'legacy-test' }),
+            predictionId: 'legacy-alert'
+        });
+        await db.insertAlertIfAbsent(conn, row);
+        let fetchCalls = 0;
+        const result = await alerts.deliverAlert(conn, row, {
+            dryRun: false,
+            token: 'test-token',
+            chatId: 'test-chat',
+            fetchImpl: async () => { fetchCalls++; return { ok: true, json: async () => ({ ok: true }) }; }
+        });
+        assert.equal(result.status, 'unsupported_model');
+        assert.equal(fetchCalls, 0);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

@@ -83,7 +83,7 @@ function buildAlertRow({ snapshot, match, evaluation, predictionId, createdAt = 
         reasons_json: JSON.stringify(evaluation.reasons || []),
         context_json: JSON.stringify(context),
         reason_codes: (evaluation.reason_codes || []).join(','),
-        model_version: evaluation.model_version || 'baseline-v0',
+        model_version: evaluation.model_version || null,
         data_quality: snapshot.data_quality,
         created_at: createdAt,
         valid_until: validUntil,
@@ -131,6 +131,12 @@ async function deliverAlert(dbConn, alert, opts = {}) {
     const current = await db.getAlert(dbConn, alert.alert_id);
     if (!current) return { status: 'missing' };
     if (current.sent_at) return { status: 'already_sent' };
+    if (current.model_version !== 'multimarket-v1') {
+        if (current.send_error !== 'unsupported_model') {
+            await db.markAlertError(dbConn, current.alert_id, 'unsupported_model', 0);
+        }
+        return { status: 'unsupported_model' };
+    }
     if (current.conviction !== 'ALTA') {
         await db.markAlertError(dbConn, current.alert_id, 'not_high_conviction', 0);
         return { status: 'not_high_conviction' };

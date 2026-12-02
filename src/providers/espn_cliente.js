@@ -1008,7 +1008,7 @@ async function obtenerPartidosPorFecha(date, options = {}) {
     if (digits.length !== 8) throw new Error('date must be YYYY-MM-DD or YYYYMMDD');
     const fetchImpl = options.fetchImpl || globalThis.fetch;
     const url = `${ESPN_ALL_SCOREBOARD}?dates=${digits}`;
-    const response = await fetchImpl(url);
+    const response = await fetchImpl(url, { signal: AbortSignal.timeout(10000) });
     if (!response?.ok) throw new Error(`ESPN scoreboard HTTP ${response?.status || 'no_response'}`);
     const data = await response.json();
     return (data.events || []).map(mapearEventoScoreboard).filter(Boolean);

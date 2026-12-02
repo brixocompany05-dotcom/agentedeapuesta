@@ -311,7 +311,7 @@ test('persist guarda precio real, bookmaker y edge en predicción y alerta', asy
             verdict: 'ALERTA',
             confidence: 'ALTA',
             reason_codes: [],
-            model_version: 'baseline-v0',
+            model_version: 'multimarket-v1',
             context: {}
         };
         const res = await collector.persist(conn, match, snapshot, {

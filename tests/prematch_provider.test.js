@@ -210,6 +210,18 @@ test('ESPN resolves a canonical league when the scoreboard supplies a season slu
     assert.equal(context.match.leagueSlug, 'eng.1');
 });
 
+test('ESPN scoreboard requests have a bounded timeout', async () => {
+    let requestOptions;
+    await ESPN.obtenerPartidosPorFecha('2026-12-02', {
+        fetchImpl: async (_url, options) => {
+            requestOptions = options;
+            return { ok: true, json: async () => ({ events: [] }) };
+        }
+    });
+    assert.ok(requestOptions.signal instanceof AbortSignal);
+    assert.equal(requestOptions.signal.aborted, false);
+});
+
 test('FiveDollar odds response exposes all published and derived markets without extra requests', () => {
     const normalized = FIVE_DOLLAR.normalizarCuotasFiveDollar({
         bookmakers: [{

@@ -3,8 +3,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createTelegramClient, getWebhookSecret, limitMessageLength } = require('../src/telegram/client');
-const { createBotHandler } = require('../src/telegram/bot');
-const { formatVerdict } = require('../src/telegram/formatter');
+const { createBotHandler, TELEGRAM_COMMANDS } = require('../src/telegram/bot');
+const { formatVerdict, formatLiveAlert, humanLeagueName } = require('../src/telegram/formatter');
 const { registerTelegramWebhook } = require('../index');
 
 function fixture(id, home, away, overrides = {}) {
@@ -55,12 +55,25 @@ function verdict(input, hasPick = true) {
             probability: 0.67,
             conviction: 'ALTA'
         }] : [],
-        reasons: ['Local: 4 tiros al arco y 29 ataques peligrosos; visita: 1 tiro al arco.']
+        reasons: input.matchId === '403'
+            ? ['Local: 4 tiros al arco y 29 ataques peligrosos; visita: 1 tiro al arco.']
+            : [
+                'Tabla: Local Chelsea: posición 11, 22 GF, 23 GA, 16 puntos. Visita Crystal Palace: posición 20, 14 GF, 30 GA, 7 puntos.',
+                'Forma reciente (10/10 partidos): Chelsea 5PJ en casa: 2.00 GF/1.80 GA por partido; Crystal Palace 5PJ fuera: 1.00 GF/2.40 GA por partido.',
+                'H2H (5 cruces): promedio 2.40 goles, BTTS 80.0%, local 2V/3E/visita 0V. Goles esperados: λ 2.24-1.33 (total 3.57).'
+            ]
     };
 }
 
-function createHarness({ hasPick = true } = {}) {
-    const fixtures = [
+function createHarness({
+    hasPick = true,
+    fixtures: suppliedFixtures,
+    historyRows,
+    topTimeoutMs,
+    analysisDelayMs = 0,
+    neverResolveAnalysis = false
+} = {}) {
+    const fixtures = suppliedFixtures || [
         fixture(401, 'Chelsea', 'Crystal Palace'),
         fixture(402, 'Manchester City', 'Manchester United'),
         fixture(404, 'Manchester United', 'Everton'),
@@ -75,13 +88,18 @@ function createHarness({ hasPick = true } = {}) {
     const analyzed = [];
     const scoreboardCalls = [];
     const dbCalls = [];
+    const events = [];
+    let activeAnalysis = 0;
+    let maxConcurrentAnalysis = 0;
     const telegram = {
         async sendMessage(chatId, text, options) {
+            events.push('sendMessage');
             sent.push({ chatId, text, options });
             return { ok: true };
         },
-        async sendChatAction() {},
+        async sendChatAction() { events.push('chatAction'); },
         async answerCallbackQuery(id) {
+            events.push('callbackAck');
             dbCalls.push(['callback', id]);
         }
     };
@@ -92,14 +110,24 @@ function createHarness({ hasPick = true } = {}) {
         espn: {
             norm: value => String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
             async obtenerPartidosPorFecha(date) {
+                events.push('scoreboard');
                 scoreboardCalls.push(date);
                 return fixtures;
             }
         },
         predictor: {
             async analyzeMatch(input) {
+                events.push('analysis');
+                activeAnalysis++;
+                maxConcurrentAnalysis = Math.max(maxConcurrentAnalysis, activeAnalysis);
                 analyzed.push(input);
-                return verdict(input, hasPick);
+                try {
+                    if (neverResolveAnalysis) await new Promise(() => {});
+                    if (analysisDelayMs) await new Promise(resolve => setTimeout(resolve, analysisDelayMs));
+                    return verdict(input, hasPick);
+                } finally {
+                    activeAnalysis--;
+                }
             }
         },
         db: {
@@ -109,8 +137,7 @@ function createHarness({ hasPick = true } = {}) {
             },
             async query(_connection, sql) {
                 dbCalls.push(['query', sql]);
-                return {
-                    rows: [{
+                return { rows: historyRows === undefined ? [{
                         market_key: '1X2',
                         conviction: 'ALTA',
                         settled: 4,
@@ -118,12 +145,18 @@ function createHarness({ hasPick = true } = {}) {
                         lost: 1,
                         void: 0,
                         profit_1u: 1.5
-                    }]
-                };
+                    }] : historyRows };
             }
-        }
+        },
+        topTimeoutMs
     });
-    return { handler, sent, analyzed, scoreboardCalls, dbCalls };
+    return { handler, sent, analyzed, scoreboardCalls, dbCalls, events, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
+}
+
+const FORBIDDEN_USER_TEXT = /λ|\bSOT\b|\bSnapshot\b|\bbaseline-v0\b|\bGF\b|\bGA\b|\bH2H\b|\bBTTS\b|\b5PJ\b|\bDNB\b|\bALTA\b|\bMEDIA\b|multimarket-v1|profit_1u|UTC|\[PAPER\]|Datos:|Rendimiento del modelo/i;
+
+function assertHumanText(text) {
+    assert.doesNotMatch(text, FORBIDDEN_USER_TEXT);
 }
 
 test('whitelist silently ignores messages and callbacks from another chat', async () => {
@@ -146,6 +179,7 @@ test('interactive commands, team search, callbacks, and read-only performance fl
     const harness = createHarness();
     await harness.handler({ message: { chat: { id: 99 }, text: '/hoy' } });
     assert.match(harness.sent.at(-1).text, /Chelsea vs Crystal Palace/);
+    assert.match(harness.sent.at(-1).text, /10:00/);
     assert.equal(harness.sent.at(-1).options.reply_markup.inline_keyboard[0][0].callback_data, 'm:eng.1:401');
 
     await harness.handler({ message: { chat: { id: 99 }, text: '/partidos' } });
@@ -153,21 +187,24 @@ test('interactive commands, team search, callbacks, and read-only performance fl
 
     await harness.handler({ message: { chat: { id: 99 }, text: '/vivo' } });
     assert.match(harness.sent.at(-1).text, /Arsenal vs Liverpool/);
-    assert.match(harness.sent.at(-1).text, /Rojas 0-1/);
+    assert.match(harness.sent.at(-1).text, /minuto 37 · marcador 1-0/);
+    assert.match(harness.sent.at(-1).text, /Expulsiones: Arsenal 0, Liverpool 1/);
 
     await harness.handler({ message: { chat: { id: 99 }, text: '/top' } });
-    assert.match(harness.sent.at(-1).text, /ALTA/);
+    assert.match(harness.sent.at(-2).text, /Estoy analizando los partidos de hoy/);
+    assert.match(harness.sent.at(-1).text, /Fuerte/);
     assert.ok(harness.sent.at(-1).options.reply_markup.inline_keyboard.length > 0);
 
-    await harness.handler({ message: { chat: { id: 99 }, text: '/rendimiento' } });
-    assert.match(harness.sent.at(-1).text, /multimarket-v1/);
-    assert.match(harness.sent.at(-1).text, /profit_1u 1\.50/);
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    assert.match(harness.sent.at(-1).text, /Historial de aciertos/);
+    assert.match(harness.sent.at(-1).text, /balance \+1\.50 unidades/);
     assert.deepEqual(harness.dbCalls[0], ['openDb', { readOnly: true }]);
     assert.match(harness.dbCalls[1][1], /^\s*SELECT/i);
 
     await harness.handler({ message: { chat: { id: 99 }, text: 'chelsea' } });
-    assert.match(harness.sent.at(-1).text, /Jugadas con respaldo/);
-    assert.match(harness.sent.at(-1).text, /Goles esperados/);
+    assert.match(harness.sent.at(-1).text, /Jugadas recomendadas/);
+    assert.match(harness.sent.at(-1).text, /Por qué/);
+    assertHumanText(harness.sent.at(-1).text);
 
     await harness.handler({
         callback_query: {
@@ -188,6 +225,132 @@ test('interactive commands, team search, callbacks, and read-only performance fl
     });
     assert.match(harness.sent.at(-1).text, /EN VIVO/);
     assert.equal(harness.analyzed.find(item => item.matchId === '403')?.leagueSlug, 'eng.1');
+    for (const message of harness.sent) assertHumanText(message.text);
+});
+
+test('history formats singular counts correctly and handles zero rows without percentages', async () => {
+    const empty = createHarness({ historyRows: [] });
+    await empty.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    assert.match(empty.sent.at(-1).text, /Aún no hay partidos con resultado confirmado/);
+    assert.doesNotMatch(empty.sent.at(-1).text, /NaN|Por tipo de jugada/);
+
+    const single = createHarness({
+        historyRows: [{
+            market_key: '1X2',
+            conviction: 'ALTA',
+            settled: 1,
+            won: 1,
+            lost: 0,
+            void: 0,
+            profit_1u: 0.63
+        }]
+    });
+    await single.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    assert.match(single.sent.at(-1).text, /1 resultado, 1 acierto, 0 fallos, 0 anulados/);
+    assertHumanText(single.sent.at(-1).text);
+});
+
+test('callback acknowledgement is sent before scoreboard or analysis work', async () => {
+    const harness = createHarness();
+    await harness.handler({
+        callback_query: {
+            id: 'cb-immediate',
+            data: 'm:eng.1:401',
+            message: { chat: { id: 99 } }
+        }
+    });
+    const ackIndex = harness.events.indexOf('callbackAck');
+    assert.ok(ackIndex >= 0);
+    assert.ok(ackIndex < harness.events.indexOf('scoreboard'));
+    assert.ok(harness.events.indexOf('scoreboard') < harness.events.indexOf('analysis'));
+});
+
+test('top stays bounded by four concurrent analyses and returns on its timeout', async () => {
+    const fixtures = Array.from({ length: 10 }, (_, index) =>
+        fixture(600 + index, `Home ${index}`, `Away ${index}`));
+    const bounded = createHarness({ fixtures, analysisDelayMs: 8 });
+    await bounded.handler({ message: { chat: { id: 99 }, text: '/top' } });
+    assert.ok(bounded.maxConcurrentAnalysis() <= 4);
+
+    const timed = createHarness({ fixtures, neverResolveAnalysis: true, topTimeoutMs: 15 });
+    const started = Date.now();
+    await timed.handler({ message: { chat: { id: 99 }, text: '/top' } });
+    assert.ok(Date.now() - started < 1000);
+    assert.match(timed.sent.at(-1).text, /límite de tiempo/);
+    assertHumanText(timed.sent.at(-1).text);
+});
+
+test('menu contains exactly the five requested visible commands', async () => {
+    assert.deepEqual(TELEGRAM_COMMANDS, [
+        { command: 'hoy', description: 'Partidos de hoy' },
+        { command: 'vivo', description: 'Partidos jugándose ahora' },
+        { command: 'top', description: 'Mejores jugadas de hoy' },
+        { command: 'historial', description: 'Cómo vienen los aciertos' },
+        { command: 'ayuda', description: 'Cómo usar el bot' }
+    ]);
+    assert.equal(new Set(TELEGRAM_COMMANDS.map(item => item.command)).size, 5);
+});
+
+test('help and start stay within five clean lines while compatibility aliases still work', async () => {
+    const harness = createHarness({ historyRows: [] });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/ayuda' } });
+    const help = harness.sent.at(-1).text;
+    assert.equal(help.split('\n').length, 5);
+    assertHumanText(help);
+    await harness.handler({ message: { chat: { id: 99 }, text: '/start' } });
+    assert.equal(harness.sent.at(-1).text, help);
+    await harness.handler({ message: { chat: { id: 99 }, text: '/partidos' } });
+    assert.match(harness.sent.at(-1).text, /Partidos de hoy/);
+    await harness.handler({ message: { chat: { id: 99 }, text: '/rendimiento' } });
+    assert.match(harness.sent.at(-1).text, /Aún no hay partidos con resultado confirmado/);
+    assertHumanText(harness.sent.at(-1).text);
+});
+
+test('empty live scoreboard and unmatched free text get clear responses', async () => {
+    const harness = createHarness({ fixtures: [] });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/vivo' } });
+    assert.equal(harness.sent.at(-1).text, 'No hay partidos en vivo ahora mismo.');
+    await harness.handler({ message: { chat: { id: 99 }, text: 'River Plate' } });
+    assert.equal(harness.sent.at(-1).text, 'No encontré partidos de ese equipo hoy en las ligas monitoreadas.');
+    assertHumanText(harness.sent.at(-1).text);
+});
+
+test('today list orders local kickoff times and labels missing times honestly', async () => {
+    const fixtures = [
+        fixture(701, 'Later', 'Away', { fecha: new Date('2026-04-04T20:00:00Z') }),
+        fixture(702, 'Earlier', 'Away', { fecha: new Date('2026-04-04T15:00:00Z') }),
+        fixture(703, 'No time', 'Away', { fecha: new Date(Number.NaN) })
+    ];
+    const harness = createHarness({ fixtures });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/hoy' } });
+    const text = harness.sent[0].text;
+    assert.ok(text.indexOf('Earlier vs Away') < text.indexOf('Later vs Away'));
+    assert.ok(text.indexOf('Later vs Away') < text.indexOf('No time vs Away'));
+    assert.match(text, /10:00/);
+    assert.match(text, /15:00/);
+    assert.match(text, /hora por confirmar/);
+});
+
+test('fixture lists paginate at 12 and omit oversized callback payloads', async () => {
+    const manyFixtures = Array.from({ length: 25 }, (_, index) =>
+        fixture(500 + index, `Local ${index}`, `Visita ${index}`));
+    manyFixtures[0].ligaId = `eng.${'x'.repeat(70)}`;
+    manyFixtures[0].ligaNombre = '2026-27-english-premier-league';
+    const harness = createHarness({ fixtures: manyFixtures });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/hoy' } });
+    assert.equal(harness.sent.length, 3);
+    assert.match(harness.sent[0].text, /página 1 de 3/);
+    assert.match(harness.sent[0].text, /English Premier League/);
+    assert.match(harness.sent[2].text, /página 3 de 3/);
+    for (const message of harness.sent) {
+        assert.ok(message.text.length <= 4096);
+        assert.ok(message.options.reply_markup.inline_keyboard.length <= 12);
+        for (const [button] of message.options.reply_markup.inline_keyboard) {
+            assert.ok(Buffer.byteLength(button.callback_data, 'utf8') <= 64);
+        }
+        assertHumanText(message.text);
+    }
+    assert.equal(harness.sent[0].options.reply_markup.inline_keyboard.length, 11);
 });
 
 test('free-text search with multiple team matches returns inline choices', async () => {
@@ -210,7 +373,8 @@ test('formatter escapes HTML and explicitly advises when there is no clear pick'
     });
     assert.match(text, /&lt;Chelsea &amp; Co&gt;/);
     assert.match(text, /&lt;1&gt;/);
-    assert.match(text, /Sin jugada clara — mejor no tocar/);
+    assert.match(text, /Sin jugada clara en este partido — mejor no entrar/);
+    assertHumanText(text);
     assert.ok(!text.includes('<Chelsea'));
     assert.ok(text.length <= 4096);
 });
@@ -238,8 +402,33 @@ test('formatter displays real opening prices and discarded market warnings', () 
         reasons: ['Chelsea suma respaldo de tabla y goles esperados 1.80-0.90.']
     });
     assert.match(text, /cuota 1\.63/);
-    assert.match(text, /Qué evitar/);
-    assert.match(text, /1X2: Empate/);
+    assert.match(text, /Mejor evitar/);
+    assert.match(text, /Empate/);
+    assertHumanText(text);
+});
+
+test('formatter translates table, form, head-to-head and all market selections into plain Spanish', () => {
+    const context = verdict({ matchId: '401' });
+    const text = formatVerdict({
+        ...context,
+        top_picks: [
+            { market_key: '1X2', selection: 'HOME', probability: 0.67, conviction: 'ALTA' },
+            { market_key: 'DOUBLE_CHANCE', selection: '1X', probability: 0.81, conviction: 'ALTA' },
+            { market_key: 'DNB', selection: 'HOME', probability: 0.73, conviction: 'MEDIA' },
+            { market_key: 'BTTS', selection: 'YES', probability: 0.66, conviction: 'MEDIA' },
+            { market_key: 'OVER_UNDER', selection: 'OVER', line: 2.5, probability: 0.65, conviction: 'MEDIA' }
+        ],
+        markets: {}
+    });
+    assert.match(text, /Gana Chelsea/);
+    assert.match(text, /Chelsea gana o empata/);
+    assert.match(text, /si empatan se devuelve/);
+    assert.match(text, /Ambos equipos anotan/);
+    assert.match(text, /Más de 2\.5 goles/);
+    assert.match(text, /En la tabla, Chelsea está en el puesto 11/);
+    assert.match(text, /En sus últimos 5 partidos en casa/);
+    assert.match(text, /En los últimos 5 cruces/);
+    assertHumanText(text);
 });
 
 test('formatter uses LA_TIMEZONE and renders expected goals once with the total', () => {
@@ -261,12 +450,53 @@ test('formatter uses LA_TIMEZONE and renders expected goals once with the total'
         });
         assert.match(text, /PREVIA · 2\/12, 14:30/);
         assert.doesNotMatch(text, /UTC/);
-        assert.match(text, /Goles esperados \(λ\): 2\.20-1\.30 \(total 3\.50\)/);
-        assert.equal((text.match(/Goles esperados/g) || []).length, 1);
+        assert.match(text, /PREVIA · 2\/12, 14:30/);
+        assert.doesNotMatch(text, /Goles esperados|λ/);
+        assertHumanText(text);
     } finally {
         if (previousTimezone === undefined) delete process.env.LA_TIMEZONE;
         else process.env.LA_TIMEZONE = previousTimezone;
     }
+});
+
+test('league slugs with consecutive hyphens render as readable names', () => {
+    assert.equal(humanLeagueName('playoffs---semifinals'), 'Playoffs — Semifinals');
+    assert.equal(humanLeagueName('2026-27-laliga'), 'LaLiga');
+});
+
+test('live analysis and alert explain current and unavailable match statistics honestly', () => {
+    const liveVerdict = verdict({ matchId: '403' });
+    const rendered = formatVerdict(liveVerdict);
+    const why = rendered.split('<b>Por qué</b>\n')[1].split('\n\n<b>Mejor evitar</b>')[0];
+    assert.equal((why.match(/•/g) || []).length, 3);
+    assert.match(why, /A los 37 minutos, Arsenal va 1-0 frente a Liverpool/);
+    assert.match(why, /Tiros al arco: Arsenal 4, Liverpool 1/);
+    assert.match(why, /Ataques peligrosos: Arsenal 29, Liverpool 12/);
+    assertHumanText(rendered);
+
+    const alert = formatLiveAlert({
+        market_key: 'OVER_UNDER',
+        selection: 'OVER',
+        line: 2.5,
+        p_model: 0.72,
+        minute: 37,
+        score_home: 1,
+        score_away: 0,
+        context_json: JSON.stringify({
+            home_team: 'Arsenal',
+            away_team: 'Liverpool',
+            league_name: '2026-27-english-premier-league',
+            sot_home: 4,
+            sot_away: 1,
+            dangerous_attacks_home: 29,
+            dangerous_attacks_away: 12,
+            red_cards_home: 0,
+            red_cards_away: 1
+        })
+    }, { dryRun: true });
+    assert.match(alert, /<b>\[Modo prueba\]<\/b>/);
+    assert.match(alert, /Ataques peligrosos: Arsenal 29, Liverpool 12/);
+    assertHumanText(alert);
 });
 
 test('formatter and Telegram client keep messages within the 4096-character limit', async () => {
@@ -285,6 +515,9 @@ test('formatter and Telegram client keep messages within the 4096-character limi
     };
     assert.ok(formatVerdict(longVerdict).length <= 4096);
     assert.equal(limitMessageLength('x'.repeat(5000)).length, 4096);
+    const safeHtml = limitMessageLength(`<b>${'x'.repeat(5000)}</b>`, 'HTML');
+    assert.ok(safeHtml.length <= 4096);
+    assert.match(safeHtml, /^<b>.*…<\/b>$/);
 
     let requestBody;
     const client = createTelegramClient({
@@ -341,7 +574,7 @@ test('startup registers the configured webhook and bot commands, but not during 
     assert.equal(configured, true);
     assert.deepEqual(calls[0], ['webhook', 'https://bot.example.test/telegram-webhook', { secretToken: 'derived-secret' }]);
     assert.deepEqual(calls[1][0], 'commands');
-    assert.ok(calls[1][1].some(command => command.command === 'hoy'));
+    assert.deepEqual(calls[1], ['commands', TELEGRAM_COMMANDS]);
 
     const skipped = await registerTelegramWebhook({
         env: {
@@ -364,5 +597,5 @@ test('no-pick verdict remains an explicit safe recommendation', async () => {
             message: { chat: { id: 99 } }
         }
     });
-    assert.match(harness.sent.at(-1).text, /Sin jugada clara — mejor no tocar/);
+    assert.match(harness.sent.at(-1).text, /Sin jugada clara en este partido — mejor no entrar/);
 });

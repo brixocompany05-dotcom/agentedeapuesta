@@ -2,18 +2,6 @@
 
 const MAX_MESSAGE_LENGTH = 4096;
 
-const MARKET_NAMES = {
-    '1X2': '1X2',
-    DOUBLE_CHANCE: 'Doble Oportunidad',
-    DNB: 'Sin Empate (DNB)',
-    BTTS: 'Ambos Marcan',
-    OVER_UNDER: 'Total de Goles',
-    OVER_CURRENT_PLUS_0_5: 'Total de Goles',
-    OVER_CURRENT_PLUS_1_5: 'Total de Goles',
-    HT_UNDER_0_5: 'Total de Goles',
-    TEAM_OVER_CURRENT_PLUS_0_5: 'Total de Goles'
-};
-
 function escapeHtml(value) {
     return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -46,6 +34,20 @@ function teamName(value, fallback) {
     return fallback;
 }
 
+function humanLeagueName(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return 'Fútbol';
+    const slug = /^\d{4}(?:-\d{2})?-.+|^[a-z0-9]+(?:-+[a-z0-9]+)*$/i.test(raw)
+        && (raw.includes('-') || raw === raw.toLowerCase());
+    if (!slug) return raw;
+    const readable = raw
+        .replace(/^\d{4}(?:-\d{2})?-/, '')
+        .replace(/-{3,}/g, ' — ')
+        .replace(/-/g, ' ');
+    const title = readable.replace(/\b[a-z]/g, letter => letter.toUpperCase());
+    return title === 'Laliga' ? 'LaLiga' : title;
+}
+
 function parseJson(value, fallback, fieldName) {
     if (typeof value !== 'string') return value || fallback;
     try {
@@ -63,22 +65,47 @@ function parseJson(value, fallback, fieldName) {
 function selectionName(pick, match = {}) {
     const selection = String(pick.selection || '').toUpperCase();
     switch (selection) {
-        case 'HOME': return `Gana ${teamName(match.home, 'local')}`;
+        case 'HOME':
+            return pick.market_key === 'DNB'
+                ? `Gana ${teamName(match.home, 'el local')} (si empatan se devuelve)`
+                : `Gana ${teamName(match.home, 'el local')}`;
         case 'DRAW': return 'Empate';
-        case 'AWAY': return `Gana ${teamName(match.away, 'visitante')}`;
-        case '1X': return '1X (local o empate)';
-        case 'X2': return 'X2 (empate o visitante)';
-        case '12': return '12 (sin empate)';
-        case 'YES': return 'Sí';
-        case 'NO': return 'No';
-        case 'OVER': return `Más de ${pick.line} goles`;
-        case 'UNDER': return `Menos de ${pick.line} goles`;
-        default: return selection || 'Selección n/d';
+        case 'AWAY':
+            return pick.market_key === 'DNB'
+                ? `Gana ${teamName(match.away, 'el visitante')} (si empatan se devuelve)`
+                : `Gana ${teamName(match.away, 'el visitante')}`;
+        case '1X': return `${teamName(match.home, 'El local')} gana o empata`;
+        case 'X2': return `${teamName(match.away, 'El visitante')} gana o empata`;
+        case '12': return 'Cualquiera gana (sin empate)';
+        case 'YES': return 'Ambos equipos anotan';
+        case 'NO': return 'No anotan ambos equipos';
+        case 'OVER':
+            if (pick.market_key === 'TEAM_OVER_CURRENT_PLUS_0_5') {
+                return `${teamName(match.home, 'El local')} marcará al menos un gol más`;
+            }
+            return pick.market_key?.startsWith('OVER_CURRENT')
+                ? `Más de ${pick.line} goles a partir de ahora`
+                : `Más de ${pick.line} goles`;
+        case 'UNDER':
+            return pick.market_key === 'HT_UNDER_0_5'
+                ? 'Menos de 0.5 goles antes del descanso'
+                : `Menos de ${pick.line} goles`;
+        default: return 'Jugada recomendada';
     }
 }
 
 function marketName(marketKey) {
-    return MARKET_NAMES[marketKey] || String(marketKey || 'Mercado');
+    return ({
+        '1X2': 'Resultado del partido',
+        DOUBLE_CHANCE: 'Doble oportunidad',
+        DNB: 'Sin empate',
+        BTTS: 'Ambos equipos anotan',
+        OVER_UNDER: 'Total de goles',
+        OVER_CURRENT_PLUS_0_5: 'Goles a partir de ahora',
+        OVER_CURRENT_PLUS_1_5: 'Goles a partir de ahora',
+        HT_UNDER_0_5: 'Goles antes del descanso',
+        TEAM_OVER_CURRENT_PLUS_0_5: 'Goles del equipo a partir de ahora'
+    })[marketKey] || 'Jugada recomendada';
 }
 
 function flattenMarkets(markets = {}) {
@@ -128,13 +155,9 @@ function oddsForPick(pick, availableOdds) {
     return Number.isFinite(parsed) && parsed > 1 ? parsed.toFixed(2) : null;
 }
 
-function qualityName(quality) {
-    return ({ complete: 'Completa', partial: 'Parcial', minimal: 'Mínima' })[quality] || 'n/d';
-}
-
 function kickoffText(kickoff) {
     const date = new Date(kickoff);
-    if (!kickoff || Number.isNaN(date.getTime())) return 'horario n/d';
+    if (!kickoff || Number.isNaN(date.getTime())) return 'hora por confirmar';
     return `${new Intl.DateTimeFormat('es-ES', {
         day: 'numeric',
         month: 'numeric',
@@ -145,10 +168,15 @@ function kickoffText(kickoff) {
     }).format(date)}`;
 }
 
-function redCardsText(stats = {}) {
-    const home = Number(stats.redCardsHome) || 0;
-    const away = Number(stats.redCardsAway) || 0;
-    return ` · Rojas ${home}-${away}`;
+function redCardsText(stats = {}, home = 'el local', away = 'la visita') {
+    if (stats.redCardsHome === null || stats.redCardsHome === undefined
+        || stats.redCardsAway === null || stats.redCardsAway === undefined) {
+        return ' · expulsiones sin datos';
+    }
+    const homeCards = Number(stats.redCardsHome) || 0;
+    const awayCards = Number(stats.redCardsAway) || 0;
+    if (!homeCards && !awayCards) return ' · sin expulsiones';
+    return ` · expulsiones: ${home} ${homeCards}, ${away} ${awayCards}`;
 }
 
 function avoidPicks(picks, match) {
@@ -156,7 +184,7 @@ function avoidPicks(picks, match) {
     const seen = new Set();
     const result = [];
     for (const pick of discarded) {
-        const label = `${marketName(pick.market_key)}: ${selectionName(pick, match)}`;
+        const label = selectionName(pick, match);
         if (seen.has(label)) continue;
         seen.add(label);
         result.push(label);
@@ -164,10 +192,98 @@ function avoidPicks(picks, match) {
     }
     if (result.length) return result;
     const oneXTwo = picks.filter(pick => pick.market_key === '1X2' && pick.conviction !== 'ALTA');
-    if (oneXTwo.length) result.push('1X2: resultado sin respaldo suficiente');
+    if (oneXTwo.length) result.push('El resultado del partido no tiene respaldo suficiente');
     const btts = picks.filter(pick => pick.market_key === 'BTTS' && pick.conviction === 'DESCARTAR');
-    if (btts.length && result.length < 2) result.push('Ambos Marcan: sin base suficiente');
+    if (btts.length && result.length < 2) result.push('No hay base suficiente para esperar goles de ambos equipos');
     return result;
+}
+
+function humanizeReason(reason) {
+    const text = String(reason ?? '').trim();
+    let match = text.match(/^Tabla: Local (.+): posición (\d+), ([\d.,]+) GF, ([\d.,]+) GA, ([\d.,]+) puntos\. Visita (.+): posición (\d+), ([\d.,]+) GF, ([\d.,]+) GA, ([\d.,]+) puntos\.?$/i);
+    if (match) {
+        return `En la tabla, ${match[1]} está en el puesto ${match[2]} (${match[3]} goles a favor y ${match[4]} en contra); ${match[6]} está en el puesto ${match[7]} (${match[8]} a favor y ${match[9]} en contra).`;
+    }
+    match = text.match(/^Forma reciente \(\d+\/\d+ partidos\): (.+?) (\d+)PJ en casa: ([\d.,]+) GF\/([\d.,]+) GA por partido; (.+?) (\d+)PJ fuera: ([\d.,]+) GF\/([\d.,]+) GA por partido\.?$/i);
+    if (match) {
+        return `En sus últimos ${match[2]} partidos en casa, ${match[1]} promedió ${match[3]} goles a favor y ${match[4]} en contra; ${match[5]}, en sus últimos ${match[6]} fuera, ${match[7]} a favor y ${match[8]} en contra.`;
+    }
+    match = text.match(/^H2H \((\d+) cruces?\): promedio ([\d.,]+) goles, BTTS ([\d.,]+)%, local (\d+)V\/(\d+)E\/visita (\d+)V(?:\.\s*Goles esperados:.*)?\.?$/i);
+    if (match) {
+        return `En los últimos ${match[1]} cruces hubo ${match[2]} goles de promedio y ambos equipos anotaron en el ${match[3]}%; ganó el local ${match[4]} veces, empataron ${match[5]} y ganó la visita ${match[6]}.`;
+    }
+    return text
+        .replace(/\s*Goles esperados:\s*λ.*$/i, '')
+        .replace(/\[(?:PAPER|SIMULACIÓN|DRY-RUN)\]/gi, '')
+        .replace(/\bRADAR LIVE\b/gi, '')
+        .replace(/\bCONTEXTO 10'?/gi, 'señales recientes')
+        .replace(/\bModelo\s+baseline-v0\b/gi, '')
+        .replace(/\bVálida hasta [\dT:.-]+(?:\s*UTC)?\b/gi, '')
+        .replace(/\bPresión(?: reciente)?\s*[-+]?\d+(?:[.,]\d+)?/gi, 'presión reciente')
+        .replace(/\b1X2\b/gi, 'resultado del partido')
+        .replace(/\bDNB\b/gi, 'sin empate')
+        .replace(/\bDOUBLE_CHANCE\b/gi, 'doble oportunidad')
+        .replace(/H2H/gi, 'cruces directos')
+        .replace(/BTTS/gi, 'ambos equipos anotaron')
+        .replace(/(\d+(?:[.,]\d+)?)\s*GF\b/gi, '$1 goles a favor')
+        .replace(/(\d+(?:[.,]\d+)?)\s*GA\b/gi, '$1 goles en contra')
+        .replace(/\b(\d+)PJ\b/gi, '$1 partidos')
+        .replace(/SOT/gi, 'tiros al arco')
+        .replace(/Delta 10 min/gi, 'cambio en los últimos 10 minutos')
+        .replace(/\bxG\b/gi, 'goles esperados')
+        .replace(/\bALTA\b/gi, 'fuerte')
+        .replace(/\bMEDIA\b/gi, 'posible')
+        .replace(/\bcomplete\b/gi, 'completos')
+        .replace(/\bpartial\b/gi, 'parciales')
+        .replace(/\bminimal\b/gi, 'mínimos')
+        .replace(/λ/g, '')
+        .replace(/\s*\b(?:Alert|Snapshot)\s+[a-f0-9-]{8,}\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function liveFacts(stats = {}, home = 'El local', away = 'El visitante', context = {}) {
+    const facts = [];
+    const deltas = stats.deltas || {};
+    const shotChange = Number(deltas.delta_sot_home_10 || 0) + Number(deltas.delta_sot_away_10 || 0);
+    const attackHomeChange = Number(deltas.delta_dangerous_attacks_home_10 || 0);
+    const attackAwayChange = Number(deltas.delta_dangerous_attacks_away_10 || 0);
+    if (shotChange > 0 || attackHomeChange > 0 || attackAwayChange > 0) {
+        const details = [];
+        if (shotChange > 0) details.push(`${shotChange} tiros al arco`);
+        if (attackHomeChange > attackAwayChange) details.push(`más peligro de ${home}`);
+        else if (attackAwayChange > attackHomeChange) details.push(`más peligro de ${away}`);
+        else if (attackHomeChange > 0) details.push('más ataques peligrosos de ambos equipos');
+        facts.push(`En los últimos 10 minutos: ${details.join(' y ')}.`);
+    } else if (context.minute !== null && context.minute !== undefined
+        && context.scoreHome !== null && context.scoreHome !== undefined
+        && context.scoreAway !== null && context.scoreAway !== undefined) {
+        facts.push(`A los ${context.minute} minutos, ${home} va ${context.scoreHome}-${context.scoreAway} frente a ${away}.`);
+    }
+    const shotsHome = stats.shotsOnTargetHome;
+    const shotsAway = stats.shotsOnTargetAway;
+    if (shotsHome !== null && shotsHome !== undefined || shotsAway !== null && shotsAway !== undefined) {
+        facts.push(`Tiros al arco: ${home} ${shotsHome ?? 'sin datos'}, ${away} ${shotsAway ?? 'sin datos'}.`);
+    } else {
+        facts.push('No hay datos de tiros al arco en este momento.');
+    }
+    const attacksHome = stats.dangerousAttacksHome;
+    const attacksAway = stats.dangerousAttacksAway;
+    if (attacksHome !== null && attacksHome !== undefined || attacksAway !== null && attacksAway !== undefined) {
+        facts.push(`Ataques peligrosos: ${home} ${attacksHome ?? 'sin datos'}, ${away} ${attacksAway ?? 'sin datos'}.`);
+    } else {
+        facts.push('No hay datos de ataques peligrosos en este momento.');
+    }
+    if (facts.length < 3) facts.push('No hay más estadísticas disponibles para este partido.');
+    return facts.slice(0, 3);
+}
+
+function qualityWarning(quality, sourceFlags = {}) {
+    if (!quality || quality === 'complete') return null;
+    if (sourceFlags.homeSchedule === false || sourceFlags.awaySchedule === false) {
+        return '⚠️ Faltan datos recientes de uno de los equipos; tomar con cautela.';
+    }
+    return '⚠️ Faltan datos importantes para este análisis; tomar con cautela.';
 }
 
 function capLines(lines) {
@@ -186,98 +302,115 @@ function formatVerdict(verdict, { dryRun = false } = {}) {
     const home = short(teamName(match.home, 'Local'), 100);
     const away = short(teamName(match.away, 'Visitante'), 100);
     const score = match.score || {};
+    const minute = match.minute !== null && match.minute !== undefined
+        && Number.isFinite(Number(match.minute)) ? Number(match.minute) : '?';
+    const scoreText = score.home !== null && score.home !== undefined
+        && score.away !== null && score.away !== undefined
+        ? `${score.home}-${score.away}`
+        : 'sin marcador';
+    const status = escapeHtml(live
+        ? `EN VIVO · minuto ${minute} · marcador ${scoreText}${redCardsText(match.stats, home, away)}`
+        : `PREVIA · ${kickoffText(match.kickoff)}`);
+    const league = humanLeagueName(match.leagueName || match.league);
     const lines = [
-        `${dryRun ? '<b>[SIMULACIÓN]</b> ' : ''}<b>${escapeHtml(home)} vs ${escapeHtml(away)}</b>`,
-        `<b>${escapeHtml(short(match.league || match.leagueName || match.leagueSlug || 'Fútbol', 100))}</b> · ${live
-            ? `EN VIVO · ${match.minute ?? '?'}′ · ${score.home ?? 0}-${score.away ?? 0}${redCardsText(match.stats)}`
-            : `PREVIA · ${escapeHtml(kickoffText(match.kickoff))}`}`,
-        `Datos: <b>${escapeHtml(qualityName(verdict.data_quality))}</b>`,
+        `${dryRun ? '<b>[Modo prueba]</b> ' : ''}<b>${escapeHtml(home)} vs ${escapeHtml(away)}</b>`,
+        `<b>${escapeHtml(short(league, 100))}</b> · ${status}`,
         '',
-        '<b>Jugadas con respaldo</b>'
+        '<b>Jugadas recomendadas</b>'
     ];
     const picks = Array.isArray(verdict.top_picks) ? verdict.top_picks : [];
     const allPicks = flattenMarkets(verdict.markets);
     const supported = picks.filter(pick => pick.conviction === 'ALTA' || pick.conviction === 'MEDIA');
     if (!supported.length) {
-        lines.push('Sin jugada clara — mejor no tocar');
+        lines.push('Sin jugada clara en este partido — mejor no entrar.');
     } else {
-        for (const pick of supported.slice(0, 8)) {
-            const odds = oddsForPick(pick, verdict.available_market_odds);
-            lines.push(`• <b>${escapeHtml(pick.conviction)}</b> · ${escapeHtml(marketName(pick.market_key))}: ${escapeHtml(selectionName(pick, match))} · ${escapeHtml(percent(pick.probability))}${odds ? ` · cuota ${escapeHtml(odds)}` : ''}`);
+        const strong = supported.filter(pick => pick.conviction === 'ALTA');
+        const possible = supported.filter(pick => pick.conviction === 'MEDIA');
+        if (strong.length) {
+            lines.push('', '🔥 <b>Fuerte</b>');
+            for (const pick of strong.slice(0, 6)) {
+                const odds = oddsForPick(pick, verdict.available_market_odds);
+                lines.push(`• ${escapeHtml(selectionName(pick, match))} · ${escapeHtml(percent(pick.probability))}${odds ? ` · cuota ${escapeHtml(odds)}` : ''}`);
+            }
+        }
+        if (possible.length) {
+            lines.push('', '👍 <b>Posible</b>');
+            for (const pick of possible.slice(0, 6)) {
+                const odds = oddsForPick(pick, verdict.available_market_odds);
+                lines.push(`• ${escapeHtml(selectionName(pick, match))} · ${escapeHtml(percent(pick.probability))}${odds ? ` · cuota ${escapeHtml(odds)}` : ''}`);
+            }
         }
     }
-    lines.push('', '<b>Fundamentos reales</b>');
-    const reasons = (Array.isArray(verdict.reasons) ? verdict.reasons : [])
-        .map(reason => short(String(reason).replace(/\s*Goles esperados:\s*λ.*$/i, ''), 240))
-        .filter(Boolean)
-        .slice(0, 3);
-    for (const reason of reasons) lines.push(`• ${escapeHtml(reason)}`);
-    const expected = verdict.expected_goals || {};
-    const lambdaHome = number(expected.home);
-    const lambdaAway = number(expected.away);
-    const lambdaTotal = expected.home === null || expected.home === undefined
-        || expected.away === null || expected.away === undefined
-        ? null
-        : number(Number(expected.home) + Number(expected.away));
-    lines.push(`• Goles esperados (λ): ${lambdaHome ?? 'n/d'}-${lambdaAway ?? 'n/d'} (total ${lambdaTotal ?? 'n/d'})`);
-    if (live && match.stats) {
-        const stats = match.stats;
-        const shots = `${stats.shotsOnTargetHome ?? 'n/d'}-${stats.shotsOnTargetAway ?? 'n/d'}`;
-        const dangerous = `${stats.dangerousAttacksHome ?? 'n/d'}-${stats.dangerousAttacksAway ?? 'n/d'}`;
-        lines.push(`• Tiros al arco ${escapeHtml(shots)} · ataques peligrosos ${escapeHtml(dangerous)}`);
+    const warning = qualityWarning(verdict.data_quality, verdict.source_flags);
+    if (warning) lines.push('', escapeHtml(warning));
+    lines.push('', '<b>Por qué</b>');
+    let reasons;
+    if (live) {
+        reasons = liveFacts(match.stats || {}, home, away, {
+            minute: match.minute,
+            scoreHome: score.home,
+            scoreAway: score.away
+        });
+    } else {
+        reasons = (Array.isArray(verdict.reasons) ? verdict.reasons : [])
+            .map(humanizeReason)
+            .filter(Boolean)
+            .slice(0, 3);
     }
-    lines.push('', '<b>Qué evitar</b>');
+    if (!reasons.length) reasons.push('Aún no hay datos recientes suficientes para explicar este pronóstico.');
+    for (const reason of reasons.slice(0, 3)) {
+        lines.push(`• ${escapeHtml(short(reason, 240))}`);
+    }
+    lines.push('', '<b>Mejor evitar</b>');
     const avoid = avoidPicks(allPicks, match);
     if (avoid.length) {
         for (const item of avoid) lines.push(`• ${escapeHtml(short(item, 180))}`);
     } else {
-        lines.push('• Sin descarte destacado');
+        lines.push('• No hay otro mercado que convenga descartar.');
     }
     return capLines(lines);
 }
 
 function formatLiveAlert(alert, { dryRun = false } = {}) {
     const context = parseJson(alert.context_json, {}, 'context_json');
-    const reasons = parseJson(alert.reasons_json, [], 'reasons_json');
-    const home = short(context.home_team || 'Local', 100);
-    const away = short(context.away_team || 'Visitante', 100);
-    const minute = alert.minute ?? '?';
-    const selection = String(alert.selection || '').toLowerCase();
-    const marketKey = alert.market_key;
-    let pickSelection = alert.selection;
-    if (marketKey === 'HT_UNDER_0_5' || marketKey === 'OVER_CURRENT_PLUS_0_5') {
-        pickSelection = selection === 'under' ? 'UNDER' : 'OVER';
-    }
-    const pick = { market_key: marketKey, selection: pickSelection, line: alert.line };
-    const redHome = Number(context.red_cards_home) || 0;
-    const redAway = Number(context.red_cards_away) || 0;
+    const home = short(context.home_team || 'El local', 100);
+    const away = short(context.away_team || 'El visitante', 100);
+    const minute = alert.minute ?? context.minute ?? '?';
+    const scoreHome = alert.score_home ?? context.score_home ?? '?';
+    const scoreAway = alert.score_away ?? context.score_away ?? '?';
+    const stats = {
+        shotsOnTargetHome: context.sot_home ?? context.shots_on_target_home,
+        shotsOnTargetAway: context.sot_away ?? context.shots_on_target_away,
+        dangerousAttacksHome: context.dangerous_attacks_home,
+        dangerousAttacksAway: context.dangerous_attacks_away,
+        deltas: {
+            delta_sot_home_10: context.delta_sot_home_10,
+            delta_sot_away_10: context.delta_sot_away_10,
+            delta_dangerous_attacks_home_10: context.delta_dangerous_attacks_home_10,
+            delta_dangerous_attacks_away_10: context.delta_dangerous_attacks_away_10
+        },
+        redCardsHome: context.red_cards_home,
+        redCardsAway: context.red_cards_away
+    };
+    const pick = { market_key: alert.market_key, selection: alert.selection, line: alert.line };
+    const warning = qualityWarning(context.data_quality || alert.data_quality);
     const lines = [
-        `${dryRun ? '<b>[SIMULACIÓN]</b> ' : ''}<b>${escapeHtml(home)} vs ${escapeHtml(away)}</b>`,
-        `<b>${escapeHtml(short(context.league_name || alert.league_id || 'Fútbol', 100))}</b> · EN VIVO · ${escapeHtml(minute)}′ · ${escapeHtml(alert.score_home ?? 0)}-${escapeHtml(alert.score_away ?? 0)} · Rojas ${redHome}-${redAway}`,
-        `Datos: <b>${escapeHtml(qualityName(context.data_quality || alert.data_quality))}</b>`,
+        `${dryRun ? '<b>[Modo prueba]</b> ' : ''}<b>${escapeHtml(home)} vs ${escapeHtml(away)}</b>`,
+        `<b>${escapeHtml(short(humanLeagueName(context.league_name), 100))}</b> · EN VIVO · minuto ${escapeHtml(minute)} · marcador ${escapeHtml(scoreHome)}-${escapeHtml(scoreAway)}${escapeHtml(redCardsText(stats, home, away))}`,
+        ...(warning ? ['', escapeHtml(warning)] : []),
         '',
-        '<b>Jugadas con respaldo</b>',
-        `• <b>ALTA</b> · ${escapeHtml(marketName(marketKey))}: ${escapeHtml(selectionName(pick, { home, away }))} · ${escapeHtml(percent(alert.p_model))}${Number(alert.market_odds) > 1 ? ` · cuota ${escapeHtml(Number(alert.market_odds).toFixed(2))}` : ''}`,
+        '<b>🔥 Jugada fuerte</b>',
+        `• ${escapeHtml(selectionName(pick, { home, away }))} · ${escapeHtml(percent(alert.p_model))}${Number(alert.market_odds) > 1 ? ` · cuota ${escapeHtml(Number(alert.market_odds).toFixed(2))}` : ''}`,
         '',
-        '<b>Fundamentos reales</b>'
+        '<b>Por qué</b>'
     ];
-    const facts = [];
-    const sotHome = context.sot_home ?? context.shots_on_target_home;
-    const sotAway = context.sot_away ?? context.shots_on_target_away;
-    const dangerousHome = context.dangerous_attacks_home;
-    const dangerousAway = context.dangerous_attacks_away;
-    if (sotHome !== undefined || sotAway !== undefined) facts.push(`Tiros al arco ${sotHome ?? 'n/d'}-${sotAway ?? 'n/d'}`);
-    if (dangerousHome !== undefined || dangerousAway !== undefined) facts.push(`Ataques peligrosos ${dangerousHome ?? 'n/d'}-${dangerousAway ?? 'n/d'}`);
-    if (context.pressure_home !== undefined || context.pressure_away !== undefined) {
-        facts.push(`Presión reciente ${context.pressure_home ?? 'n/d'}-${context.pressure_away ?? 'n/d'}`);
-    }
-    for (const reason of (Array.isArray(reasons) ? reasons : []).slice(0, 2)) {
-        if (typeof reason === 'string') facts.push(short(reason, 200));
-    }
-    if (!facts.length) facts.push('Estadísticas en vivo no disponibles en este snapshot.');
+    const facts = liveFacts(stats, home, away, {
+        minute,
+        scoreHome,
+        scoreAway
+    });
     for (const fact of facts.slice(0, 3)) lines.push(`• ${escapeHtml(short(fact, 220))}`);
-    lines.push(`• Goles esperados (λ): ${number(context.expected_goals_home) ?? 'n/d'}-${number(context.expected_goals_away) ?? 'n/d'}`);
-    lines.push('', '<b>Qué evitar</b>', '• No ampliar la apuesta fuera de esta señal.');
+    lines.push('', '<b>Mejor evitar</b>', '• No agregues otras jugadas sin respaldo.');
     return capLines(lines);
 }
 
@@ -286,6 +419,7 @@ module.exports = {
     formatVerdict,
     formatLiveAlert,
     flattenMarkets,
+    humanLeagueName,
     marketName,
     selectionName
 };

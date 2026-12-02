@@ -4,23 +4,20 @@ const ESPN = require('../providers/espn_cliente');
 const database = require('../db/db');
 const predictionService = require('../engine/service');
 const { createTelegramClient } = require('./client');
-const { escapeHtml, formatVerdict, flattenMarkets, marketName, selectionName } = require('./formatter');
+const { escapeHtml, formatVerdict, flattenMarkets, humanLeagueName, marketName, selectionName } = require('./formatter');
 
 const PREMATCH_CACHE_MS = 4 * 60 * 1000;
 const LIVE_CACHE_MS = 30 * 1000;
 const MAX_FIXTURES_PER_MESSAGE = 12;
 const TOP_CONCURRENCY = 4;
-const TOP_TIMEOUT_MS = 45 * 1000;
+const TOP_TIMEOUT_MS = 30 * 1000;
 
 const TELEGRAM_COMMANDS = [
-    { command: 'start', description: 'Ver ayuda y comandos' },
-    { command: 'ayuda', description: 'Ver ayuda y comandos' },
     { command: 'hoy', description: 'Partidos de hoy' },
-    { command: 'partidos', description: 'Partidos de hoy' },
-    { command: 'vivo', description: 'Partidos en vivo' },
-    { command: 'top', description: 'Mejores respaldos de hoy' },
-    { command: 'rendimiento', description: 'Rendimiento del modelo' },
-    { command: 'historial', description: 'Rendimiento del modelo' }
+    { command: 'vivo', description: 'Partidos jugándose ahora' },
+    { command: 'top', description: 'Mejores jugadas de hoy' },
+    { command: 'historial', description: 'Cómo vienen los aciertos' },
+    { command: 'ayuda', description: 'Cómo usar el bot' }
 ];
 
 function logError(logger, event, error, extra = {}) {
@@ -31,8 +28,15 @@ function logError(logger, event, error, extra = {}) {
     }));
 }
 
-function todayUtc() {
-    return new Date().toISOString().slice(0, 10);
+function todayLocal(timeZone = process.env.LA_TIMEZONE || 'America/Lima', date = new Date()) {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).formatToParts(date);
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
 }
 
 function fixtureIsLive(fixture) {
@@ -40,20 +44,30 @@ function fixtureIsLive(fixture) {
 }
 
 function fixtureTitle(fixture) {
-    return `${fixture.local?.nombre || 'Local'} vs ${fixture.visitante?.nombre || 'Visitante'}`;
+    const home = String(fixture.local?.nombre || 'Local');
+    const away = String(fixture.visitante?.nombre || 'Visitante');
+    return `${home.slice(0, 100)} vs ${away.slice(0, 100)}`;
 }
 
-function fixtureTime(fixture) {
+function fixtureTime(fixture, timeZone = process.env.LA_TIMEZONE || 'America/Lima', parseMinute) {
     if (fixtureIsLive(fixture)) {
-        return `${fixture.estado || 'EN VIVO'} · ${fixture.local?.goles ?? 0}-${fixture.visitante?.goles ?? 0}`;
+        const minute = Number(fixture.minuto)
+            || Number(parseMinute?.(fixture.estado)?.minuto)
+            || Number(String(fixture.estado || '').match(/\d+/)?.[0])
+            || 0;
+        const minuteLabel = /half.?time|descanso|entretiempo/i.test(String(fixture.estado || ''))
+            ? 'al descanso'
+            : minute ? `minuto ${minute}` : 'minuto no disponible';
+        return `${minuteLabel} · marcador ${fixture.local?.goles ?? 0}-${fixture.visitante?.goles ?? 0}`;
     }
     const date = new Date(fixture.fecha);
-    if (Number.isNaN(date.getTime())) return 'horario n/d';
+    if (Number.isNaN(date.getTime())) return 'hora por confirmar';
     return new Intl.DateTimeFormat('es-ES', {
         hour: '2-digit',
         minute: '2-digit',
-        timeZone: 'UTC'
-    }).format(date) + ' UTC';
+        hourCycle: 'h23',
+        timeZone
+    }).format(date);
 }
 
 function fixtureButton(fixture, label = 'Ver análisis') {
@@ -68,18 +82,24 @@ function chunk(items, size) {
     return pages;
 }
 
-function buildFixturePage(fixtures, { live = false } = {}) {
-    const lines = [];
+function buildFixturePage(fixtures, { live = false, page = 1, pageCount = 1, title = 'Partidos de hoy', timeZone, parseMinute } = {}) {
+    const lines = [`<b>${escapeHtml(title)} · página ${page} de ${pageCount}</b>`];
     const keyboard = [];
     let activeLeague = null;
     for (const fixture of fixtures) {
-        const league = fixture.ligaNombre || fixture.ligaId || 'Fútbol';
+        const league = humanLeagueName(fixture.ligaNombre);
         if (league !== activeLeague) {
-            lines.push(`<b>${escapeHtml(league)}</b>`);
+            lines.push(`<b>${escapeHtml(league.slice(0, 100))}</b>`);
             activeLeague = league;
         }
-        const reds = live ? ` · Rojas ${(Number(fixture.local?.rojas) || 0)}-${(Number(fixture.visitante?.rojas) || 0)}` : '';
-        lines.push(`• ${escapeHtml(fixtureTitle(fixture))} · ${escapeHtml(fixtureTime(fixture))}${reds}`);
+        const homeReds = Number(fixture.local?.rojas) || 0;
+        const awayReds = Number(fixture.visitante?.rojas) || 0;
+        const reds = live
+            ? ` · ${homeReds || awayReds
+                ? `Expulsiones: ${fixture.local?.nombre || 'local'} ${homeReds}, ${fixture.visitante?.nombre || 'visita'} ${awayReds}`
+                : 'Sin expulsiones'}`
+            : '';
+        lines.push(`• ${escapeHtml(fixtureTitle(fixture))} · ${escapeHtml(fixtureTime(fixture, timeZone, parseMinute))}${reds}`);
         const button = fixtureButton(fixture);
         if (button) keyboard.push([button]);
     }
@@ -111,7 +131,7 @@ function matchesTeam(fixture, query, normalizer) {
     return [fixture.local?.nombre, fixture.visitante?.nombre]
         .some(name => {
             const candidate = normalizer(name);
-            return candidate.includes(target) || target.includes(candidate);
+            return Boolean(candidate) && (candidate.includes(target) || target.includes(candidate));
         });
 }
 
@@ -122,6 +142,25 @@ function convictionSummary(verdict) {
     return high.length ? high : medium;
 }
 
+function sortFixturesByKickoff(fixtures) {
+    return fixtures.slice().sort((left, right) => {
+        const leftTime = new Date(left.fecha).getTime();
+        const rightTime = new Date(right.fecha).getTime();
+        const safeLeft = Number.isFinite(leftTime) ? leftTime : Number.MAX_SAFE_INTEGER;
+        const safeRight = Number.isFinite(rightTime) ? rightTime : Number.MAX_SAFE_INTEGER;
+        return safeLeft - safeRight;
+    });
+}
+
+function convictionName(conviction) {
+    return ({ ALTA: 'Fuerte', MEDIA: 'Posible', DESCARTAR: 'No recomendada' })[conviction] || 'Sin evaluar';
+}
+
+function countLabel(value, singular, plural) {
+    const count = Number(value) || 0;
+    return `${count} ${count === 1 ? singular : plural}`;
+}
+
 function createBotHandler(dependencies = {}) {
     const espn = dependencies.espn || ESPN;
     const predictor = dependencies.predictor || predictionService;
@@ -129,6 +168,9 @@ function createBotHandler(dependencies = {}) {
     const env = dependencies.env || process.env;
     const logger = dependencies.logger || console;
     const now = dependencies.now || Date.now;
+    const timeZone = env.LA_TIMEZONE || 'America/Lima';
+    const topConcurrency = dependencies.topConcurrency || TOP_CONCURRENCY;
+    const topTimeoutMs = dependencies.topTimeoutMs || TOP_TIMEOUT_MS;
     const cache = dependencies.cache || new Map();
     const telegram = dependencies.telegram || createTelegramClient({
         token: env.LA_BOT_TOKEN,
@@ -153,10 +195,10 @@ function createBotHandler(dependencies = {}) {
     }
 
     async function getFixtures(kind = 'today') {
-        const date = todayUtc();
+        const date = todayLocal(timeZone, new Date(now()));
         const live = kind === 'live';
         return cached(`scoreboard:${kind}:${date}`, live ? LIVE_CACHE_MS : PREMATCH_CACHE_MS,
-            () => espn.obtenerPartidosPorFecha(date));
+            async () => sortFixturesByKickoff(await espn.obtenerPartidosPorFecha(date)));
     }
 
     async function getAnalysis(fixture) {
@@ -180,8 +222,16 @@ function createBotHandler(dependencies = {}) {
             await telegram.sendMessage(chatId, options.emptyText, { parse_mode: 'HTML' });
             return;
         }
-        for (const page of chunk(fixtures, MAX_FIXTURES_PER_MESSAGE)) {
-            const payload = buildFixturePage(page, options);
+        const pages = chunk(fixtures, MAX_FIXTURES_PER_MESSAGE);
+        for (const [index, page] of pages.entries()) {
+            const payload = buildFixturePage(page, {
+                ...options,
+                page: index + 1,
+                pageCount: pages.length,
+                title: options.title || (options.live ? 'Partidos en vivo' : 'Partidos de hoy'),
+                timeZone,
+                parseMinute: espn.parsearMinuto
+            });
             await telegram.sendMessage(chatId, payload.text, {
                 parse_mode: 'HTML',
                 reply_markup: payload.reply_markup
@@ -192,6 +242,7 @@ function createBotHandler(dependencies = {}) {
     async function showToday(chatId) {
         const fixtures = (await getFixtures('today')).filter(fixture => !fixture.esFinal);
         await sendFixtureList(chatId, fixtures, {
+            title: 'Partidos de hoy',
             emptyText: 'No hay partidos programados hoy en las ligas monitoreadas.'
         });
     }
@@ -200,11 +251,13 @@ function createBotHandler(dependencies = {}) {
         const fixtures = (await getFixtures('live')).filter(fixture => fixtureIsLive(fixture));
         await sendFixtureList(chatId, fixtures, {
             live: true,
+            title: 'Partidos en vivo',
             emptyText: 'No hay partidos en vivo ahora mismo.'
         });
     }
 
     async function showTop(chatId) {
+        await telegram.sendMessage(chatId, 'Estoy analizando los partidos de hoy. Puede tardar unos segundos.');
         const fixtures = (await getFixtures('today')).filter(fixture => !fixture.esFinal);
         if (!fixtures.length) {
             await telegram.sendMessage(chatId, 'No hay partidos programados hoy en las ligas monitoreadas.');
@@ -213,12 +266,14 @@ function createBotHandler(dependencies = {}) {
         const verdicts = new Array(fixtures.length);
         let next = 0;
         let timedOut = false;
-        const workers = Array.from({ length: Math.min(TOP_CONCURRENCY, fixtures.length) }, async () => {
+        let failed = 0;
+        const workers = Array.from({ length: Math.min(topConcurrency, fixtures.length) }, async () => {
             while (!timedOut && next < fixtures.length) {
                 const index = next++;
                 try {
                     verdicts[index] = await getAnalysis(fixtures[index]);
                 } catch (error) {
+                    failed++;
                     logError(logger, 'telegram_top_match_failed', error, { match_id: fixtures[index].id });
                 }
             }
@@ -230,7 +285,7 @@ function createBotHandler(dependencies = {}) {
                 timeout = setTimeout(() => {
                     timedOut = true;
                     resolve('timeout');
-                }, TOP_TIMEOUT_MS);
+                }, topTimeoutMs);
             })
         ]);
         clearTimeout(timeout);
@@ -240,21 +295,25 @@ function createBotHandler(dependencies = {}) {
         const wantedConviction = hasHigh ? 'ALTA' : 'MEDIA';
         const qualifying = analyzed.filter(item => item.verdict.top_picks?.some(pick => pick.conviction === wantedConviction));
         if (!qualifying.length) {
-            const suffix = result === 'timeout' ? ' (análisis parcial por límite de tiempo)' : '';
-            await telegram.sendMessage(chatId, `No encontré partidos con jugadas ALTA${hasHigh ? '' : ' ni MEDIA'} hoy.${suffix}`);
+            const suffix = result === 'timeout'
+                ? '\nSe alcanzó el límite de tiempo; no pude revisar todos los partidos.'
+                : failed ? '\nNo pude revisar todos los partidos.' : '';
+            await telegram.sendMessage(chatId, `No encontré jugadas fuertes ni posibles en los partidos de hoy.${suffix}`);
             return;
         }
         const pages = chunk(qualifying, MAX_FIXTURES_PER_MESSAGE);
-        for (const page of pages) {
+        for (const [index, page] of pages.entries()) {
             const lines = page.map(({ fixture, verdict }) => {
                 const pick = convictionSummary(verdict).find(item => item.conviction === wantedConviction);
-                return `• <b>${escapeHtml(fixtureTitle(fixture))}</b> · ${escapeHtml(wantedConviction)}${pick
-                    ? ` · ${escapeHtml(marketName(pick.market_key))}: ${escapeHtml(selectionName(pick, verdict.match))} ${Math.round(pick.probability * 100)}%`
+                return `• <b>${escapeHtml(fixtureTitle(fixture))}</b>${pick
+                    ? ` · ${escapeHtml(convictionName(wantedConviction))} · ${escapeHtml(selectionName(pick, verdict.match))} · ${Math.round(pick.probability * 100)}%`
                     : ''}`;
             });
             const keyboard = page.map(({ fixture }) => fixtureButton(fixture)).filter(Boolean).map(button => [button]);
-            const suffix = result === 'timeout' ? '\nAnálisis parcial: se alcanzó el límite de tiempo.' : '';
-            await telegram.sendMessage(chatId, `${lines.join('\n')}${suffix}`, {
+            const status = result === 'timeout' || failed
+                ? `\n${result === 'timeout' ? 'El análisis llegó al límite de tiempo' : `No se pudieron revisar ${failed} partidos`}; estos son resultados parciales.`
+                : '';
+            await telegram.sendMessage(chatId, `<b>Mejores jugadas · página ${index + 1} de ${pages.length}</b>\n${lines.join('\n')}${status}`, {
                 parse_mode: 'HTML',
                 reply_markup: { inline_keyboard: keyboard }
             });
@@ -278,28 +337,36 @@ function createBotHandler(dependencies = {}) {
                 ORDER BY settled DESC, market_key, conviction
             `);
             const rows = result.rows || [];
-            const totalSettled = rows.reduce((sum, row) => sum + Number(row.settled || 0), 0);
-            const won = rows.reduce((sum, row) => sum + Number(row.won || 0), 0);
-            const lost = rows.reduce((sum, row) => sum + Number(row.lost || 0), 0);
-            const voided = rows.reduce((sum, row) => sum + Number(row.void || 0), 0);
-            const lines = [
-                '<b>Rendimiento · multimarket-v1</b>',
-                `Liquidadas: ${totalSettled} · Ganadas: ${won} · Perdidas: ${lost} · Nulas: ${voided}`,
-                `Acierto (sin nulas): ${won + lost ? `${(100 * won / (won + lost)).toFixed(1)}%` : 'n/d'}`,
-                '',
-                '<b>Por mercado y convicción</b>'
-            ];
             if (!rows.length) {
-                lines.push('Todavía no hay predicciones liquidadas.');
-            } else {
-                for (const row of rows) {
-                    const decisive = Number(row.won || 0) + Number(row.lost || 0);
-                    const accuracy = decisive ? `${(100 * Number(row.won || 0) / decisive).toFixed(1)}%` : 'n/d';
-                    const profit = row.profit_1u === null || row.profit_1u === undefined
-                        ? 'n/d'
-                        : Number(row.profit_1u).toFixed(2);
-                    lines.push(`• ${escapeHtml(marketName(row.market_key))} · ${escapeHtml(row.conviction || 'n/d')}: ${row.settled} liq. (${row.won}G/${row.lost}P/${row.void}N), ${accuracy}, profit_1u ${profit}`);
-                }
+                await telegram.sendMessage(chatId, '<b>Historial de aciertos</b>\nAún no hay partidos con resultado confirmado para estas jugadas.', { parse_mode: 'HTML' });
+                return;
+            }
+            const count = key => rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0);
+            const totalSettled = count('settled');
+            const won = count('won');
+            const lost = count('lost');
+            const voided = count('void');
+            const accuracy = won + lost ? `${(100 * won / (won + lost)).toFixed(1)}%` : 'sin datos';
+            const lines = [
+                '<b>Historial de aciertos</b>',
+                `Con resultado confirmado: ${totalSettled} · Aciertos: ${won} · Fallos: ${lost} · Anulados: ${voided}`,
+                `Precisión (sin anulados): ${accuracy}`,
+                '',
+                '<b>Por tipo de jugada</b>'
+            ];
+            for (const row of rows) {
+                const rowWon = Number(row.won) || 0;
+                const rowLost = Number(row.lost) || 0;
+                const rowVoid = Number(row.void) || 0;
+                const decisive = rowWon + rowLost;
+                const rowAccuracy = decisive ? `${(100 * rowWon / decisive).toFixed(1)}%` : 'sin datos';
+                const profitValue = row.profit_1u === null || row.profit_1u === undefined || row.profit_1u === ''
+                    ? null
+                    : Number(row.profit_1u);
+                const profit = profitValue !== null && Number.isFinite(profitValue)
+                    ? `${profitValue > 0 ? '+' : ''}${profitValue.toFixed(2)} unidades`
+                    : 'sin datos';
+                lines.push(`• ${escapeHtml(marketName(row.market_key))} · ${escapeHtml(convictionName(row.conviction))}: ${countLabel(row.settled, 'resultado', 'resultados')}, ${countLabel(rowWon, 'acierto', 'aciertos')}, ${countLabel(rowLost, 'fallo', 'fallos')}, ${countLabel(rowVoid, 'anulado', 'anulados')} (${rowAccuracy}; balance ${profit}).`);
             }
             await telegram.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
         } finally {
@@ -313,7 +380,7 @@ function createBotHandler(dependencies = {}) {
         const command = commandName(text);
         if (['start', 'ayuda'].includes(command)) {
             await telegram.sendMessage(chatId,
-                '<b>Pronosticador multimercado</b>\n/hoy — partidos de hoy\n/vivo — partidos en juego\n/top — mejores respaldos\n/rendimiento — resultados liquidados\nTambién podés escribir el nombre de un equipo.',
+                '<b>Comandos</b>\n/hoy — Partidos de hoy · /vivo — Partidos en juego\n/top — Mejores jugadas de hoy\n/historial — Cómo vienen los aciertos · /ayuda — Cómo usar el bot\nTambién podés escribir el nombre de un equipo.',
                 { parse_mode: 'HTML' });
             return;
         }
@@ -327,6 +394,10 @@ function createBotHandler(dependencies = {}) {
         }
 
         const query = plainSearchText(text);
+        if (!query) {
+            await telegram.sendMessage(chatId, 'Escribí el nombre de un equipo para buscar sus partidos de hoy.');
+            return;
+        }
         const fixtures = (await getFixtures('today')).filter(fixture => !fixture.esFinal);
         const matches = fixtures.filter(fixture => matchesTeam(fixture, query, normalize));
         if (matches.length === 1) {
@@ -338,7 +409,7 @@ function createBotHandler(dependencies = {}) {
                 reply_markup: payload.reply_markup
             });
         } else {
-            await telegram.sendMessage(chatId, `No encontré partidos de “${escapeHtml(query)}” hoy en las ligas monitoreadas.`);
+            await telegram.sendMessage(chatId, 'No encontré partidos de ese equipo hoy en las ligas monitoreadas.');
         }
     }
 
@@ -353,7 +424,10 @@ function createBotHandler(dependencies = {}) {
             }
         }
         const match = String(callback.data || '').match(/^m:([^:]+):([0-9]+)$/);
-        if (!match) return;
+        if (!match) {
+            await telegram.sendMessage(chatId, 'No pude abrir ese partido. Volvé a consultar la lista de hoy.');
+            return;
+        }
         const [, leagueSlug, matchId] = match;
         const freshFixtures = await getFixtures('live');
         const fixtures = freshFixtures.some(item => String(item.id) === matchId)

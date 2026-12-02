@@ -131,7 +131,8 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                 possessionHome: info.statsL?.possessionPct ?? null,
                 possessionAway: info.statsV?.possessionPct ?? null,
                 redCardsHome: info.statsL?.redCards ?? 0,
-                redCardsAway: info.statsV?.redCards ?? 0
+                redCardsAway: info.statsV?.redCards ?? 0,
+                deltas: info.deltas || {}
             };
             if (info.cuotas) {
                 sourceFlags.liveOdds = true;
