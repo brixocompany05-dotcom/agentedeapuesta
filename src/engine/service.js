@@ -1,10 +1,168 @@
 'use strict';
 
+const fs = require('fs');
 const ESPN = require('../providers/espn_cliente');
 const db = require('../db/db');
+const metrics = require('../live/metrics');
 const { estimatePrematch } = require('./prematch_model');
 const { estimateLive } = require('./live_model');
 const { buildVerdict } = require('./verdict');
+
+const SNAPSHOT_LOOKBACK_MS = 15 * 60 * 1000;
+const FRESH_SNAPSHOT_MS = 3 * 60 * 1000;
+
+function snapshotToLiveStats(snapshot = {}) {
+    const pairs = {
+        totalShotsHome: 'shots_home',
+        totalShotsAway: 'shots_away',
+        shotsOnTargetHome: 'sot_home',
+        shotsOnTargetAway: 'sot_away',
+        cornersHome: 'corners_home',
+        cornersAway: 'corners_away',
+        possessionHome: 'possession_home',
+        possessionAway: 'possession_away',
+        dangerousAttacksHome: 'dangerous_attacks_home',
+        dangerousAttacksAway: 'dangerous_attacks_away',
+        redCardsHome: 'red_home',
+        redCardsAway: 'red_away'
+    };
+    const stats = {};
+    for (const [target, source] of Object.entries(pairs)) {
+        const value = snapshot[source];
+        stats[target] = value === null || value === undefined ? null : Number(value);
+    }
+    return stats;
+}
+
+function hasLiveDatabase(database, injected) {
+    if (injected) return true;
+    if (process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN) return true;
+    const localPath = process.env.LA_DB_PATH || database.DEFAULT_DB_PATH;
+    return Boolean(localPath && fs.existsSync(localPath));
+}
+
+async function readLiveSnapshots(matchId, dependencies = {}) {
+    const database = dependencies.db || db;
+    if (!hasLiveDatabase(database, dependencies.db)) {
+        return { snapshots: [], markets: [], configured: false, error: null };
+    }
+    const conn = await database.openDb({ readOnly: true });
+    try {
+        const cutoff = new Date(Date.now() - SNAPSHOT_LOOKBACK_MS).toISOString();
+        const [snapshotResult, marketResult] = await Promise.all([
+            database.query(conn,
+                `SELECT snapshot_id, match_id, captured_at_utc, source_ts_utc, period,
+                        minute, score_home, score_away, red_home, red_away,
+                        shots_home, shots_away, sot_home, sot_away,
+                        corners_home, corners_away, possession_home, possession_away,
+                        dangerous_attacks_home, dangerous_attacks_away
+                 FROM snapshots
+                 WHERE match_id = ? AND captured_at_utc >= ?
+                 ORDER BY captured_at_utc DESC
+                 LIMIT 30`,
+                [String(matchId), cutoff]),
+            database.query(conn,
+                `SELECT sm.market_key, sm.selection, sm.line, sm.price, sm.bookmaker,
+                        sm.source_ts_utc, s.captured_at_utc
+                 FROM snapshot_markets sm
+                 JOIN snapshots s ON s.snapshot_id = sm.snapshot_id
+                 WHERE s.match_id = ? AND s.captured_at_utc >= ?
+                   AND sm.market_phase = 'inplay'
+                   AND COALESCE(sm.suspended, 0) = 0
+                 ORDER BY COALESCE(sm.source_ts_utc, s.captured_at_utc) DESC`,
+                [String(matchId), cutoff])
+        ]);
+        return {
+            snapshots: snapshotResult.rows || [],
+            markets: marketResult.rows || [],
+            configured: true,
+            error: null
+        };
+    } finally {
+        await conn.close();
+    }
+}
+
+function mergeSnapshotMarkets(odds, markets) {
+    const freshMarkets = markets.filter(item => {
+        const capturedAt = Date.parse(item.captured_at_utc || item.source_ts_utc || '');
+        return Number(item.price) > 1 && Number.isFinite(capturedAt)
+            && Date.now() - capturedAt <= FRESH_SNAPSHOT_MS;
+    });
+    if (!freshMarkets.length) return odds || null;
+    return {
+        ...(odds || {}),
+        live: {
+            ...(odds?.live || {}),
+            snapshotMarkets: freshMarkets.map(item => ({
+                market_key: item.market_key,
+                selection: item.selection,
+                line: Number(item.line),
+                price: Number(item.price),
+                bookmaker: item.bookmaker || null
+            }))
+        }
+    };
+}
+
+function latestSnapshotContext(snapshotData) {
+    const snapshots = snapshotData.snapshots || [];
+    const current = snapshots[0] || null;
+    const capturedAt = Date.parse(current?.captured_at_utc || '');
+    const isFresh = Number.isFinite(capturedAt) && Date.now() - capturedAt <= FRESH_SNAPSHOT_MS;
+    let deltas = {};
+    if (current) {
+        const currentTime = Date.parse(current.captured_at_utc || '');
+        const baseline = snapshots.find(snapshot => {
+            if (String(snapshot.period || '') !== String(current.period || '')) return false;
+            const age = (currentTime - Date.parse(snapshot.captured_at_utc || '')) / 60000;
+            return age >= 8 && age <= 12;
+        });
+        if (baseline) deltas = metrics.computeDeltas(current, baseline);
+    }
+    const marketRows = (snapshotData.markets || []).filter(item =>
+        Number(item.price) > 1 && Date.now() - Date.parse(item.captured_at_utc || '') <= FRESH_SNAPSHOT_MS);
+    return {
+        current,
+        stats: isFresh ? snapshotToLiveStats(current) : {},
+        deltas,
+        markets: marketRows,
+        fresh: isFresh
+    };
+}
+
+function availability(info, stats) {
+    const fromInfo = info.statsAvailability || {};
+    const has = (key, homeKey, awayKey) => typeof fromInfo[key] === 'boolean'
+        ? fromInfo[key]
+        : stats[homeKey] !== null && stats[homeKey] !== undefined
+            && stats[awayKey] !== null && stats[awayKey] !== undefined;
+    return {
+        totalShots: has('totalShots', 'totalShotsHome', 'totalShotsAway'),
+        shotsOnTarget: has('shotsOnTarget', 'shotsOnTargetHome', 'shotsOnTargetAway'),
+        corners: has('corners', 'cornersHome', 'cornersAway'),
+        possession: has('possession', 'possessionHome', 'possessionAway'),
+        dangerousAttacks: has('dangerousAttacks', 'dangerousAttacksHome', 'dangerousAttacksAway'),
+        attacks: has('attacks', 'attacksHome', 'attacksAway'),
+        fouls: has('fouls', 'foulsHome', 'foulsAway'),
+        espnStatsBundle: false
+    };
+}
+
+function missingLiveData(deltas, available, forms) {
+    const missing = [];
+    if (!available.shotsOnTarget) missing.push('tiros al arco');
+    if (!available.dangerousAttacks) missing.push('ataques peligrosos');
+    const hasTrend = ['delta_sot_home_10', 'delta_sot_away_10',
+        'delta_dangerous_attacks_home_10', 'delta_dangerous_attacks_away_10']
+        .some(key => deltas?.[key] !== null && deltas?.[key] !== undefined
+            && deltas?.[key] !== '' && Number.isFinite(Number(deltas[key])));
+    if (!hasTrend) missing.push('ritmo de los últimos 10 min');
+    if (!(Number(forms?.home?.matches) >= 1 && Number(forms?.away?.matches) >= 1)) {
+        missing.push('historial reciente');
+    }
+    return missing;
+}
 
 async function persistVerdict(verdict, dependencies) {
     const database = dependencies.db || db;
@@ -79,16 +237,86 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     let lambdaAway = prior.lambda_away;
     let live = null;
     let liveEvidence = null;
-    let availableMarketOdds = context.openingOdds || null;
+    let missingData = [];
+    let availableMarketOdds = isLive ? null : context.openingOdds || null;
     let sourceFlags = { ...context.sourceFlags, prior: prior.source };
     if (isLive) {
+        let snapshotData;
+        try {
+            snapshotData = await readLiveSnapshots(matchId, dependencies);
+        } catch (error) {
+            snapshotData = { snapshots: [], markets: [], configured: true, error };
+            console.warn(`[multimarket-v1] No se pudieron leer snapshots en modo solo lectura: ${error.message}`);
+        }
+        const snapshotContext = latestSnapshotContext(snapshotData || { snapshots: [], markets: [] });
+        const snapshotStats = snapshotContext.stats;
+        const snapshotHasPair = (home, away) => home !== null && home !== undefined
+            && away !== null && away !== undefined;
+        const snapshotHasDanger = snapshotHasPair(
+            snapshotStats.dangerousAttacksHome, snapshotStats.dangerousAttacksAway
+        );
+        const snapshotHasAttacks = snapshotHasPair(snapshotStats.attacksHome, snapshotStats.attacksAway);
+        const snapshotHasOdds = snapshotContext.markets.length > 0;
+        const needFiveDollar = !snapshotContext.fresh || !snapshotHasDanger
+            || !snapshotHasAttacks || !snapshotHasOdds;
         const info = await espn.obtenerResumenEnVivoESPN(matchId, {
             summaryData: context.rawSummary,
-            usarFiveDollar: true
+            usarFiveDollar: needFiveDollar
         });
+        if (!info) throw new Error(`ESPN live summary unavailable for match ${matchId}`);
         if (info) {
             scoreHome = Number(info.local?.goles) || 0;
             scoreAway = Number(info.visitante?.goles) || 0;
+            const stats = {
+                totalShotsHome: info.statsL?.totalShots ?? snapshotStats.totalShotsHome ?? null,
+                totalShotsAway: info.statsV?.totalShots ?? snapshotStats.totalShotsAway ?? null,
+                shotsOnTargetHome: info.statsL?.shotsOnTarget ?? snapshotStats.shotsOnTargetHome ?? null,
+                shotsOnTargetAway: info.statsV?.shotsOnTarget ?? snapshotStats.shotsOnTargetAway ?? null,
+                dangerousAttacksHome: info.statsL?.dangerousAttacks ?? snapshotStats.dangerousAttacksHome ?? null,
+                dangerousAttacksAway: info.statsV?.dangerousAttacks ?? snapshotStats.dangerousAttacksAway ?? null,
+                possessionHome: info.statsL?.possessionPct ?? snapshotStats.possessionHome ?? null,
+                possessionAway: info.statsV?.possessionPct ?? snapshotStats.possessionAway ?? null,
+                cornersHome: info.statsL?.wonCorners ?? snapshotStats.cornersHome ?? null,
+                cornersAway: info.statsV?.wonCorners ?? snapshotStats.cornersAway ?? null,
+                foulsHome: info.statsL?.foulsCommitted ?? null,
+                foulsAway: info.statsV?.foulsCommitted ?? null,
+                attacksHome: info.statsL?.attacks ?? null,
+                attacksAway: info.statsV?.attacks ?? null,
+                redCardsHome: info.local?.rojas ?? snapshotStats.redCardsHome ?? 0,
+                redCardsAway: info.visitante?.rojas ?? snapshotStats.redCardsAway ?? 0
+            };
+            const deltas = Object.keys(snapshotContext.deltas).length
+                ? snapshotContext.deltas
+                : info.deltas || {};
+            const statsAvailable = availability(info, stats);
+            statsAvailable.totalShots ||= snapshotHasPair(snapshotStats.totalShotsHome, snapshotStats.totalShotsAway);
+            statsAvailable.shotsOnTarget ||= snapshotHasPair(
+                snapshotStats.shotsOnTargetHome, snapshotStats.shotsOnTargetAway
+            );
+            statsAvailable.corners ||= snapshotHasPair(snapshotStats.cornersHome, snapshotStats.cornersAway);
+            statsAvailable.possession ||= snapshotHasPair(
+                snapshotStats.possessionHome, snapshotStats.possessionAway
+            );
+            statsAvailable.dangerousAttacks ||= snapshotHasDanger;
+            statsAvailable.espnStatsBundle = statsAvailable.totalShots
+                && statsAvailable.possession && statsAvailable.corners;
+            const scoreAvailable = info.scoreAvailable !== false;
+            const minuteAvailable = info.minuto !== null && info.minuto !== undefined
+                && Number.isFinite(Number(info.minuto));
+            const liveEvidenceComplete = scoreAvailable
+                && minuteAvailable
+                && statsAvailable.shotsOnTarget
+                && (statsAvailable.dangerousAttacks || statsAvailable.espnStatsBundle);
+            const liveQuality = liveEvidenceComplete && prior.dataQuality === 'complete'
+                ? 'complete'
+                : prior.dataQuality === 'minimal' ? 'minimal' : 'partial';
+            missingData = missingLiveData(deltas, statsAvailable, context.forms);
+            if (info.fiveDollarStatsError) {
+                console.warn(`[multimarket-v1] Falló el respaldo de estadísticas 5Dollar: ${info.fiveDollarStatsError}`);
+            }
+            if (info.fiveDollarOddsError) {
+                console.warn(`[multimarket-v1] Falló el respaldo de cuotas 5Dollar: ${info.fiveDollarOddsError}`);
+            }
             live = estimateLive({
                 prior,
                 minute: info.minuto,
@@ -96,48 +324,42 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                 scoreAway,
                 redCardsHome: info.local?.rojas,
                 redCardsAway: info.visitante?.rojas,
-                stats: {
-                    shotsOnTargetHome: info.statsL?.shotsOnTarget,
-                    shotsOnTargetAway: info.statsV?.shotsOnTarget,
-                    dangerousAttacksHome: info.statsL?.dangerousAttacks,
-                    dangerousAttacksAway: info.statsV?.dangerousAttacks,
-                    possessionHome: info.statsL?.possessionPct,
-                    possessionAway: info.statsV?.possessionPct
-                },
-                liveStatsAvailable: info.telemetriaDisponible,
+                stats,
+                deltas,
+                liveStatsAvailable: liveEvidenceComplete,
+                liveDataQuality: liveQuality,
                 dataQuality: context.dataQuality
             });
             lambdaHome = live.lambda_home_remaining;
             lambdaAway = live.lambda_away_remaining;
-            sourceFlags = { ...sourceFlags, liveStats: Boolean(info.telemetriaDisponible) };
+            sourceFlags = {
+                ...sourceFlags,
+                liveStats: Boolean(info.telemetriaDisponible),
+                liveSnapshots: snapshotContext.fresh,
+                liveOddsSnapshots: snapshotHasOdds,
+                fiveDollarStats: info.fiveDollarStatsStatus || 'not_reported',
+                fiveDollarOdds: info.fiveDollarOddsStatus || 'not_reported',
+                liveStatsAvailability: statsAvailable
+            };
             liveEvidence = {
                 minute: info.minuto,
                 scoreHome,
                 scoreAway,
                 redCardsHome: info.local?.rojas,
                 redCardsAway: info.visitante?.rojas,
-                shotsOnTargetHome: info.statsL?.shotsOnTarget,
-                shotsOnTargetAway: info.statsV?.shotsOnTarget,
-                dangerousAttacksHome: info.statsL?.dangerousAttacks,
-                dangerousAttacksAway: info.statsV?.dangerousAttacks,
-                deltas: info.deltas || {}
+                ...stats,
+                stats,
+                deltas,
+                statsAvailability: statsAvailable
             };
             match.minute = info.minuto;
-            match.stats = {
-                shotsOnTargetHome: info.statsL?.shotsOnTarget ?? null,
-                shotsOnTargetAway: info.statsV?.shotsOnTarget ?? null,
-                dangerousAttacksHome: info.statsL?.dangerousAttacks ?? null,
-                dangerousAttacksAway: info.statsV?.dangerousAttacks ?? null,
-                possessionHome: info.statsL?.possessionPct ?? null,
-                possessionAway: info.statsV?.possessionPct ?? null,
-                redCardsHome: info.statsL?.redCards ?? 0,
-                redCardsAway: info.statsV?.redCards ?? 0,
-                deltas: info.deltas || {}
-            };
-            if (info.cuotas) {
+            match.stats = { ...stats, deltas, statsAvailability: statsAvailable };
+            if (info.cuotas?.esPrecioEnVivoVerificado) {
                 sourceFlags.liveOdds = true;
                 availableMarketOdds = info.cuotas;
             }
+            availableMarketOdds = mergeSnapshotMarkets(availableMarketOdds, snapshotContext.markets);
+            if (snapshotContext.markets.length) sourceFlags.liveOdds = true;
         }
     }
     const verdict = buildVerdict({
@@ -149,6 +371,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
         dataQuality: isLive && live
             ? live.dataQuality
             : prior.dataQuality || 'minimal',
+        missingData,
         match: {
             matchId,
             leagueSlug: match.leagueSlug || input.leagueSlug || null,
@@ -197,4 +420,4 @@ async function analyzeTodayMatches({ date } = {}, dependencies = {}) {
     };
 }
 
-module.exports = { analyzeMatch, analyzeTodayMatches, persistVerdict };
+module.exports = { analyzeMatch, analyzeTodayMatches, persistVerdict, readLiveSnapshots };

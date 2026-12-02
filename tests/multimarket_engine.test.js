@@ -6,6 +6,10 @@ const { estimatePrematch } = require('../src/engine/prematch_model');
 const { estimateLive } = require('../src/engine/live_model');
 const { buildVerdict, classify } = require('../src/engine/verdict');
 const { scoreMatrix } = require('../src/engine/score_matrix');
+const service = require('../src/engine/service');
+const { formatVerdict } = require('../src/telegram/formatter');
+const ESPN = require('../src/providers/espn_cliente');
+const FIVE_DOLLAR = require('../src/providers/five_dollar_cliente');
 
 const tableContext = (homeFor, homeAgainst, awayFor, awayAgainst, h2h = null) => ({
     dataQuality: 'complete',
@@ -31,6 +35,20 @@ test('prematch model separates a strong favorite from a low-scoring balanced fix
     assert.ok(Math.abs(balanced.lambda_home - balanced.lambda_away) < 0.5);
     const open = estimatePrematch(tableContext(49, 31, 44, 35));
     assert.ok(open.lambda_home + open.lambda_away > balanced.lambda_home + balanced.lambda_away);
+});
+
+test('knockout-cup form without standings can support a complete prematch estimate', () => {
+    const estimate = estimatePrematch({
+        dataQuality: 'complete',
+        standings: { entries: [], home: null, away: null },
+        forms: {
+            home: { matches: 8, goalsFor: 1.75, goalsAgainst: 0.875, splitCasa: { pj: 2, gf: 2, gc: 1 } },
+            away: { matches: 7, goalsFor: 1.4, goalsAgainst: 1, splitFuera: { pj: 1, gf: 1, gc: 1 } }
+        }
+    });
+    assert.equal(estimate.source, 'recent_form');
+    assert.equal(estimate.dataQuality, 'complete');
+    assert.ok(estimate.lambda_home > 0 && estimate.lambda_away > 0);
 });
 
 test('prematch shrinkage and opening odds keep expected goals calibrated', () => {
@@ -88,6 +106,285 @@ test('live model adjusts for red cards, pressure, and late trailing urgency', ()
     assert.ok(pressure.lambda_home_remaining > pressure.lambda_away_remaining);
     const urgency = estimateLive({ prior, minute: 75, scoreHome: 0, scoreAway: 1 });
     assert.ok(urgency.lambda_home_remaining > prior.lambda_home * urgency.remaining_minutes / 90);
+});
+
+test('live analysis reads fresh snapshots read-only and requests missing 5Dollar attack stats', async () => {
+    const now = Date.now();
+    const snapshot = (id, ageMinutes, dangerousHome, dangerousAway) => ({
+        snapshot_id: id,
+        match_id: 'live-1',
+        captured_at_utc: new Date(now - ageMinutes * 60000).toISOString(),
+        source_ts_utc: new Date(now - ageMinutes * 60000).toISOString(),
+        period: '2H',
+        minute: 70 - ageMinutes,
+        score_home: 1,
+        score_away: 0,
+        red_home: 0,
+        red_away: 0,
+        shots_home: 12 - ageMinutes,
+        shots_away: 8 - ageMinutes,
+        sot_home: 5 - Math.floor(ageMinutes / 5),
+        sot_away: 2,
+        corners_home: 6 - Math.floor(ageMinutes / 5),
+        corners_away: 3,
+        possession_home: 58,
+        possession_away: 42,
+        dangerous_attacks_home: dangerousHome,
+        dangerous_attacks_away: dangerousAway
+    });
+    const snapshots = [
+        snapshot('current', 1, 42, 29),
+        snapshot('baseline', 11, 22, 14)
+    ];
+    const marketRows = [{
+        market_key: 'BTTS',
+        selection: 'yes',
+        line: 0,
+        price: 2.2,
+        bookmaker: 'testbook',
+        source_ts_utc: snapshots[0].captured_at_utc,
+        captured_at_utc: snapshots[0].captured_at_utc
+    }];
+    const queries = [];
+    let closed = false;
+    const readOnlyDb = {
+        DEFAULT_DB_PATH: 'not-used-by-injected-db',
+        async openDb(options) {
+            assert.deepEqual(options, { readOnly: true });
+            return { close: async () => { closed = true; } };
+        },
+        async query(_conn, sql) {
+            queries.push(sql);
+            return { rows: sql.includes('snapshot_markets') ? marketRows : snapshots };
+        }
+    };
+    const analyzed = await service.analyzeMatch({ matchId: 'live-1', leagueSlug: 'eng.1' }, {
+        db: readOnlyDb,
+        espn: {
+            async fetchPrematchContext() {
+                return {
+                    dataQuality: 'complete',
+                    sourceFlags: { homeSchedule: true, awaySchedule: true },
+                    standings: {
+                        home: { gamesPlayed: 20, pointsFor: 30, pointsAgainst: 18 },
+                        away: { gamesPlayed: 20, pointsFor: 24, pointsAgainst: 25 },
+                        entries: [
+                            { gamesPlayed: 20, pointsFor: 30, pointsAgainst: 18 },
+                            { gamesPlayed: 20, pointsFor: 24, pointsAgainst: 25 }
+                        ]
+                    },
+                    forms: {
+                        home: { matches: 8, goalsFor: 2, goalsAgainst: 0.8, splitCasa: { pj: 5, gf: 2, gc: 0.8 } },
+                        away: { matches: 7, goalsFor: 1.2, goalsAgainst: 1.4, splitFuera: { pj: 5, gf: 1.2, gc: 1.4 } }
+                    },
+                    h2h: { total: 0 },
+                    match: {
+                        state: 'in', leagueSlug: 'eng.1', leagueName: 'Premier League',
+                        home: { id: 'h', name: 'Home' }, away: { id: 'a', name: 'Away' }
+                    }
+                };
+            },
+            async obtenerResumenEnVivoESPN(_matchId, options) {
+                assert.equal(options.usarFiveDollar, true);
+                return {
+                    minuto: 70,
+                    local: { goles: 1, rojas: 0 },
+                    visitante: { goles: 0, rojas: 0 },
+                    scoreAvailable: true,
+                    statsL: { shotsOnTarget: 5, totalShots: 12, wonCorners: 6, possessionPct: 58, dangerousAttacks: null, foulsCommitted: 8 },
+                    statsV: { shotsOnTarget: 2, totalShots: 8, wonCorners: 3, possessionPct: 42, dangerousAttacks: null, foulsCommitted: 10 },
+                    statsAvailability: {
+                        shotsOnTarget: true, totalShots: true, corners: true, possession: true,
+                        dangerousAttacks: false
+                    },
+                    telemetriaDisponible: true,
+                    cuotas: null
+                };
+            }
+        }
+    });
+    assert.equal(closed, true);
+    assert.equal(queries.length, 2);
+    assert.ok(queries.every(query => /^\s*SELECT/i.test(query)));
+    assert.equal(analyzed.data_quality, 'complete');
+    assert.deepEqual(analyzed.missing_data, []);
+    assert.equal(analyzed.match.stats.dangerousAttacksHome, 42);
+    assert.equal(analyzed.match.stats.deltas.delta_dangerous_attacks_home_10, 20);
+    assert.equal(analyzed.available_market_odds.live.snapshotMarkets[0].price, 2.2);
+});
+
+test('complete ESPN live statistics can yield a strong pick without dangerous attacks', async () => {
+    let fiveDollarRequested = false;
+    const emptyReadOnlyDb = {
+        DEFAULT_DB_PATH: 'not-used-by-injected-db',
+        async openDb(options) {
+            assert.deepEqual(options, { readOnly: true });
+            return { close: async () => {} };
+        },
+        async query() { return { rows: [] }; }
+    };
+    const analyzed = await service.analyzeMatch({ matchId: 'live-2', leagueSlug: 'eng.1' }, {
+        db: emptyReadOnlyDb,
+        espn: {
+            async fetchPrematchContext() {
+                return {
+                    dataQuality: 'complete',
+                    sourceFlags: { homeSchedule: true, awaySchedule: true },
+                    standings: {
+                        home: { gamesPlayed: 20, pointsFor: 60, pointsAgainst: 15 },
+                        away: { gamesPlayed: 20, pointsFor: 15, pointsAgainst: 45 },
+                        entries: [
+                            { gamesPlayed: 20, pointsFor: 60, pointsAgainst: 15 },
+                            { gamesPlayed: 20, pointsFor: 15, pointsAgainst: 45 }
+                        ]
+                    },
+                    forms: {
+                        home: { matches: 8, goalsFor: 2.5, goalsAgainst: 0.6, splitCasa: { pj: 5, gf: 2.5, gc: 0.6 } },
+                        away: { matches: 8, goalsFor: 0.7, goalsAgainst: 2, splitFuera: { pj: 5, gf: 0.7, gc: 2 } }
+                    },
+                    h2h: { total: 0 },
+                    openingOdds: { H: 1.3, D: 4.8, A: 8.5 },
+                    match: {
+                        state: 'in', leagueSlug: 'eng.1', leagueName: 'Premier League',
+                        home: { id: 'h', name: 'Home' }, away: { id: 'a', name: 'Away' }
+                    }
+                };
+            },
+            async obtenerResumenEnVivoESPN(_matchId, options) {
+                fiveDollarRequested = options.usarFiveDollar;
+                return {
+                    minuto: 20,
+                    local: { goles: 0, rojas: 0 },
+                    visitante: { goles: 0, rojas: 0 },
+                    scoreAvailable: true,
+                    statsL: { shotsOnTarget: 3, totalShots: 7, wonCorners: 3, possessionPct: 64, dangerousAttacks: null },
+                    statsV: { shotsOnTarget: 1, totalShots: 2, wonCorners: 0, possessionPct: 36, dangerousAttacks: null },
+                    statsAvailability: {
+                        shotsOnTarget: true, totalShots: true, corners: true,
+                        possession: true, dangerousAttacks: false
+                    },
+                    telemetriaDisponible: true,
+                    cuotas: { H: 1.3, D: 4.8, A: 8.5 }
+                };
+            }
+        }
+    });
+    assert.equal(fiveDollarRequested, true);
+    assert.equal(analyzed.data_quality, 'complete');
+    assert.equal(analyzed.available_market_odds, null);
+    assert.ok(analyzed.top_picks.some(pick => pick.conviction === 'ALTA'));
+    assert.deepEqual(analyzed.missing_data, ['ataques peligrosos', 'ritmo de los últimos 10 min']);
+});
+
+test('mocked 5Dollar stats and ten-minute snapshots render attacks and match rhythm', async () => {
+    const now = Date.now();
+    const snapshot = (id, ageMinutes, dangerousHome, dangerousAway) => ({
+        snapshot_id: id,
+        match_id: 'live-3',
+        captured_at_utc: new Date(now - ageMinutes * 60000).toISOString(),
+        source_ts_utc: new Date(now - ageMinutes * 60000).toISOString(),
+        period: '2H',
+        minute: 70 - ageMinutes,
+        score_home: 0,
+        score_away: 0,
+        red_home: 0,
+        red_away: 0,
+        shots_home: 10 - ageMinutes,
+        shots_away: 6 - ageMinutes,
+        sot_home: 4 - Math.floor(ageMinutes / 5),
+        sot_away: 2 - Math.floor(ageMinutes / 10),
+        corners_home: 4 - Math.floor(ageMinutes / 5),
+        corners_away: 2,
+        possession_home: 55,
+        possession_away: 45,
+        dangerous_attacks_home: dangerousHome,
+        dangerous_attacks_away: dangerousAway
+    });
+    const snapshots = [
+        snapshot('past-current', 4, 30, 18),
+        snapshot('past-baseline', 14, 14, 8)
+    ];
+    const fakeReadOnlyDb = {
+        DEFAULT_DB_PATH: 'not-used-by-injected-db',
+        async openDb(options) {
+            assert.deepEqual(options, { readOnly: true });
+            return { close: async () => {} };
+        },
+        async query(_conn, sql) {
+            return { rows: sql.includes('snapshot_markets') ? [] : snapshots };
+        }
+    };
+    const summary = {
+        header: {
+            league: { slug: 'ger.dfb_pokal', name: 'German Cup' },
+            competitions: [{
+                status: { type: { state: 'in', detail: "70'" } },
+                competitors: [
+                    { id: 'h', homeAway: 'home', score: '0', team: { id: 'h', displayName: 'Bayer 04 Leverkusen' } },
+                    { id: 'a', homeAway: 'away', score: '0', team: { id: 'a', displayName: 'RB Leipzig' } }
+                ]
+            }]
+        },
+        boxscore: {
+            teams: [
+                { team: { id: 'h' }, statistics: [
+                    { name: 'shotsOnTarget', value: 5, displayValue: '5' },
+                    { name: 'totalShots', value: 11, displayValue: '11' },
+                    { name: 'wonCorners', value: 5, displayValue: '5' },
+                    { name: 'possessionPct', value: 56, displayValue: '56' },
+                    { name: 'foulsCommitted', value: 7, displayValue: '7' }
+                ] },
+                { team: { id: 'a' }, statistics: [
+                    { name: 'shotsOnTarget', value: 2, displayValue: '2' },
+                    { name: 'totalShots', value: 7, displayValue: '7' },
+                    { name: 'wonCorners', value: 2, displayValue: '2' },
+                    { name: 'possessionPct', value: 44, displayValue: '44' },
+                    { name: 'foulsCommitted', value: 9, displayValue: '9' }
+                ] }
+            ]
+        }
+    };
+    const originalStatsMatch = FIVE_DOLLAR.obtenerStatsMatch;
+    FIVE_DOLLAR.obtenerStatsMatch = async (home, away) => {
+        assert.equal(home, 'Bayer 04 Leverkusen');
+        assert.equal(away, 'RB Leipzig');
+        return {
+            telemetriaDisponible: true,
+            statsAvailability: { dangerousAttacks: true, attacks: true },
+            statsL: { attacks: 90, dangerousAttacks: 42 },
+            statsV: { attacks: 68, dangerousAttacks: 27 }
+        };
+    };
+    let analyzed;
+    try {
+        analyzed = await service.analyzeMatch({ matchId: 'live-3', leagueSlug: 'ger.dfb_pokal' }, {
+            db: fakeReadOnlyDb,
+            espn: {
+                async fetchPrematchContext() {
+                    return {
+                        dataQuality: 'complete',
+                        sourceFlags: { homeSchedule: true, awaySchedule: true },
+                        ...tableContext(52, 16, 14, 38),
+                        rawSummary: summary,
+                        match: {
+                            state: 'in', leagueSlug: 'ger.dfb_pokal', leagueName: 'German Cup',
+                            home: { id: 'h', name: 'Bayer 04 Leverkusen' },
+                            away: { id: 'a', name: 'RB Leipzig' }
+                        }
+                    };
+                },
+                obtenerResumenEnVivoESPN: (matchId, options) =>
+                    ESPN.obtenerResumenEnVivoESPN(matchId, options)
+            }
+        });
+    } finally {
+        FIVE_DOLLAR.obtenerStatsMatch = originalStatsMatch;
+    }
+    const rendered = formatVerdict(analyzed);
+    assert.equal(analyzed.data_quality, 'complete');
+    assert.equal(analyzed.source_flags.fiveDollarStats, 'loaded');
+    assert.match(rendered, /Ataques peligrosos: Bayer 04 Leverkusen 42, RB Leipzig 27/);
+    assert.match(rendered, /En los últimos 10 minutos: .*ataques peligrosos 16\.0-10\.0/);
 });
 
 test('verdict discards inadequate/no-signal data and settled trivial BTTS picks', () => {
@@ -233,7 +530,7 @@ test('verdict reasons use actual prematch and live evidence without mixing disca
             }
         }
     });
-    assert.match(live.reasons[0], /72'.*marcador 1-0.*rojas local\/visita 0\/1/);
+    assert.match(live.reasons[0], /72'.*marcador 1-0.*tarjetas rojas 0-1/);
     assert.match(live.reasons[1], /tiros al arco 5-2.*ataques peligrosos 31-14/);
-    assert.match(live.reasons[2], /Presión últimos 10'.*SOT 2\.00-1\.00.*λ restantes/);
+    assert.match(live.reasons[2], /En los últimos 10 minutos: tiros al arco 2\.00-1\.00/);
 });

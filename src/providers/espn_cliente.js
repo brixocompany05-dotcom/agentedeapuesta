@@ -1051,7 +1051,12 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
     };
     const bothStandings = Boolean(findTeam(resolvedHomeId) && findTeam(resolvedAwayId));
     const bothForms = Boolean(homeForm?.matches.length >= 3 && awayForm?.matches.length >= 3);
-    const complete = flags.summary && bothStandings && bothForms;
+    const cupName = `${resolvedLeague || ''} ${summary?.header?.league?.name || ''} ${competition?.name || ''}`
+        .replace(/[_-]+/g, ' ');
+    const isKnockoutCup = /\b(?:cup|copa|pokal|coppa|coupe|knockout)\b/i.test(cupName);
+    const bothCupForms = Boolean(homeForm?.matches.length >= 5 && awayForm?.matches.length >= 5);
+    const complete = flags.summary
+        && ((bothStandings && bothForms) || (!bothStandings && isKnockoutCup && bothCupForms));
     const hasData = bothStandings || homeForm?.matches.length || awayForm?.matches.length || openingOdds;
     const result = {
         match: {
@@ -1098,7 +1103,7 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
         h2h,
         openingOdds,
         dataQuality: complete ? 'complete' : (hasData ? 'partial' : 'minimal'),
-        sourceFlags: flags
+        sourceFlags: { ...flags, cupWithoutStandings: !bothStandings && isKnockoutCup }
     };
     Object.defineProperty(result, 'rawSummary', { value: summary, enumerable: false });
     return result;
@@ -1722,7 +1727,7 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         const s = {};
         if (entry && Array.isArray(entry.statistics)) {
             for (const item of entry.statistics) {
-                s[item.name] = item.displayValue;
+                s[item.name] = item.displayValue ?? item.value;
             }
         }
         return s;
@@ -1742,6 +1747,7 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     const extraerStatsEquipo = (raw, compTeam) => ({
         totalShots: numStat(raw, 'totalShots', 'shotsSummary') ?? 0,
         shotsOnTarget: numStat(raw, 'shotsOnTarget', 'sOnTarget') ?? 0,
+        attacks: numStat(raw, 'attacks'),
         wonCorners: numStat(raw, 'wonCorners', 'cornerKicks') ?? 0,
         possessionPct: numStat(raw, 'possessionPct', 'possession'),
         dangerousAttacks: numStat(raw, 'dangerousAttacks'),
@@ -1766,12 +1772,28 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
 
     const statsL = extraerStatsEquipo(rawL, homeComp);
     const statsV = extraerStatsEquipo(rawV, awayComp);
+    const statsAvailability = {
+        totalShots: numStat(rawL, 'totalShots', 'shotsSummary') !== null
+            && numStat(rawV, 'totalShots', 'shotsSummary') !== null,
+        shotsOnTarget: numStat(rawL, 'shotsOnTarget', 'sOnTarget') !== null
+            && numStat(rawV, 'shotsOnTarget', 'sOnTarget') !== null,
+        corners: numStat(rawL, 'wonCorners', 'cornerKicks') !== null
+            && numStat(rawV, 'wonCorners', 'cornerKicks') !== null,
+        possession: numStat(rawL, 'possessionPct', 'possession') !== null
+            && numStat(rawV, 'possessionPct', 'possession') !== null,
+        dangerousAttacks: numStat(rawL, 'dangerousAttacks') !== null
+            && numStat(rawV, 'dangerousAttacks') !== null,
+        attacks: numStat(rawL, 'attacks') !== null && numStat(rawV, 'attacks') !== null,
+        fouls: numStat(rawL, 'foulsCommitted', 'fouls') !== null
+            && numStat(rawV, 'foulsCommitted', 'fouls') !== null
+    };
 
     // ESPN a veces publica 0.0/0.0 como placeholder cuando no hay boxscore.
     // Eso no es posesión real: se deja NULL (nunca 50/50).
     if (((statsL.possessionPct ?? 0) + (statsV.possessionPct ?? 0)) <= 0) {
         statsL.possessionPct = null;
         statsV.possessionPct = null;
+        statsAvailability.possession = false;
     }
 
     // Marcador real del primer tiempo desde linescores[0]. Se usa para
@@ -1825,7 +1847,11 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     const faltaPrecioLive = esEnVivo && !cuotas?.esPrecioEnVivoVerificado;
     const faltaLiveMultiLinea = esEnVivo && !cuotas?.live?.totalesPorLinea;
     const faltaMultiPre = !esEnVivo && opts?.usarFiveDollar && (!cuotas?.bttsSi || !cuotas?.totalesPorLinea || !cuotas?.H);
+    let fiveDollarOddsStatus = 'not_requested';
+    let fiveDollarOddsError = null;
     if (usar5D && (faltaPrecioLive || faltaLiveMultiLinea || faltaMultiPre)) {
+        const hasFiveDollarKey = Boolean(FIVE_DOLLAR.obtenerFiveDollarApiKey());
+        fiveDollarOddsStatus = hasFiveDollarKey ? 'no_market_or_fixture' : 'no_api_key';
         try {
             const c5 = await FIVE_DOLLAR.obtenerCuotasMatch(nombreLocal, nombreVisita, {
                 esEnVivo,
@@ -1833,8 +1859,14 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
                 fecha: fechaEvento,
                 opts: fdOpts
             });
-            if (c5) cuotas = combinarCuotasConFiveDollar(cuotas, c5);
-        } catch (_) {}
+            if (c5) {
+                cuotas = combinarCuotasConFiveDollar(cuotas, c5);
+                fiveDollarOddsStatus = 'loaded';
+            }
+        } catch (error) {
+            fiveDollarOddsStatus = 'error';
+            fiveDollarOddsError = String(error?.message || error);
+        }
     }
     // Si 5Dollar no participó (rate limit, sin cobertura o error), las cuotas live
     // son 100% ESPN: etiquetar la fuente para que observaciones_vivo.fuente_cuota_live
@@ -1951,6 +1983,8 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
             if (!(dst.saves > 0) && sumSaves > 0) dst.saves = sumSaves;
             if (!(dst.offsides > 0) && sumOff > 0) dst.offsides = sumOff;
         }
+        statsAvailability.shotsOnTarget ||= statsL.shotsOnTarget > 0 && statsV.shotsOnTarget > 0;
+        statsAvailability.totalShots ||= statsL.totalShots > 0 && statsV.totalShots > 0;
     } catch (_) {}
 
     // 2) Si el minuto a minuto crudo ya registró remates/área, sincronizar vacíos y poblar shotsInsideBox/OutsideBox ($0)
@@ -1959,6 +1993,8 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         if (!(statsV.shotsOnTarget > 0) && contextoVivo.sotParsedV > 0) statsV.shotsOnTarget = contextoVivo.sotParsedV;
         if (!(statsL.totalShots > 0) && contextoVivo.rematesParsedL > 0) statsL.totalShots = contextoVivo.rematesParsedL;
         if (!(statsV.totalShots > 0) && contextoVivo.rematesParsedV > 0) statsV.totalShots = contextoVivo.rematesParsedV;
+        statsAvailability.shotsOnTarget ||= statsL.shotsOnTarget > 0 && statsV.shotsOnTarget > 0;
+        statsAvailability.totalShots ||= statsL.totalShots > 0 && statsV.totalShots > 0;
         const areaL = (contextoVivo.ocasionClaraL || 0) + (contextoVivo.tirosAreaL || 0);
         const areaV = (contextoVivo.ocasionClaraV || 0) + (contextoVivo.tirosAreaV || 0);
         const fueraL = contextoVivo.tirosFueraAreaL || 0;
@@ -1983,7 +2019,14 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     // 5Dollar es la única fuente de dangerous_attacks: se pide siempre que
     // ESPN no las traiga, haya o no commentary.
     const faltaPeligroDA = !(((statsL.dangerousAttacks || 0) + (statsV.dangerousAttacks || 0)) > 0);
-    if (esEnVivo && (!telemetriaDisponible || faltaSotConGoles || faltaPeligroDA) && opts?.usarFiveDollar !== false && !opts?.soloFiveDollarCache) {
+    const faltanAtaques = statsL.attacks === null || statsL.attacks === undefined
+        || statsV.attacks === null || statsV.attacks === undefined;
+    let fiveDollarStatsStatus = 'not_requested';
+    let fiveDollarStatsError = null;
+    if (esEnVivo && (!telemetriaDisponible || faltaSotConGoles || faltaPeligroDA || faltanAtaques)
+        && opts?.usarFiveDollar !== false && !opts?.soloFiveDollarCache) {
+        const hasFiveDollarKey = Boolean(FIVE_DOLLAR.obtenerFiveDollarApiKey());
+        fiveDollarStatsStatus = hasFiveDollarKey ? 'no_match_or_stats' : 'no_api_key';
         try {
             const s5 = await FIVE_DOLLAR.obtenerStatsMatch(nombreLocal, nombreVisita, {
                 esEnVivo: true,
@@ -1991,6 +2034,7 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
                 opts: fdOpts
             });
             if (s5?.telemetriaDisponible) {
+                fiveDollarStatsStatus = 'loaded';
                 if (!telemetriaDisponible) {
                     Object.assign(statsL, s5.statsL);
                     Object.assign(statsV, s5.statsV);
@@ -2009,8 +2053,23 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
                     statsL.dangerousAttacks = s5.statsL.dangerousAttacks || 0;
                     statsV.dangerousAttacks = s5.statsV.dangerousAttacks || 0;
                 }
+                statsL.attacks = s5.statsL.attacks ?? statsL.attacks;
+                statsV.attacks = s5.statsV.attacks ?? statsV.attacks;
+                if (!statsAvailability.dangerousAttacks) {
+                    statsL.dangerousAttacks = s5.statsL.dangerousAttacks ?? statsL.dangerousAttacks;
+                    statsV.dangerousAttacks = s5.statsV.dangerousAttacks ?? statsV.dangerousAttacks;
+                }
+                statsAvailability.shotsOnTarget ||= s5.statsAvailability?.shotsOnTarget === true;
+                statsAvailability.totalShots ||= s5.statsAvailability?.totalShots === true;
+                statsAvailability.corners ||= s5.statsAvailability?.corners === true;
+                statsAvailability.possession ||= s5.statsAvailability?.possession === true;
+                statsAvailability.dangerousAttacks ||= s5.statsAvailability?.dangerousAttacks === true;
+                statsAvailability.attacks ||= s5.statsAvailability?.attacks === true;
             }
-        } catch (_) {}
+        } catch (error) {
+            fiveDollarStatsStatus = 'error';
+            fiveDollarStatsError = String(error?.message || error);
+        }
     }
 
     let calidadDatos = !telemetriaDisponible
@@ -2085,7 +2144,14 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         },
         statsL,
         statsV,
+        statsAvailability,
+        fiveDollarStatsStatus,
+        fiveDollarStatsError,
+        fiveDollarOddsStatus,
+        fiveDollarOddsError,
         telemetriaDisponible,
+        scoreAvailable: homeComp?.score !== null && homeComp?.score !== undefined
+            && awayComp?.score !== null && awayComp?.score !== undefined,
         calidadDatos,
         cuotas,
         alineaciones,

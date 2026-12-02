@@ -40,10 +40,18 @@ function verdict(input, hasPick = true, suppliedPicks) {
             score: { home: 1, away: 0 },
             minute: 37,
             stats: {
+                totalShotsHome: 11,
+                totalShotsAway: 5,
                 shotsOnTargetHome: 4,
                 shotsOnTargetAway: 1,
+                possessionHome: 62,
+                possessionAway: 38,
                 dangerousAttacksHome: 29,
                 dangerousAttacksAway: 12,
+                cornersHome: 4,
+                cornersAway: 2,
+                foulsHome: 7,
+                foulsAway: 10,
                 redCardsHome: 0,
                 redCardsAway: 1
             }
@@ -662,9 +670,11 @@ test('live analysis and alert explain current and unavailable match statistics h
     const liveVerdict = verdict({ matchId: '403' });
     const rendered = formatVerdict(liveVerdict);
     const why = rendered.split('<b>Por qué</b>\n')[1].split('\n\n<b>Mejor evitar</b>')[0];
-    assert.equal((why.match(/•/g) || []).length, 3);
-    assert.match(why, /A los 37 minutos, Arsenal va 1-0 frente a Liverpool/);
+    assert.equal((why.match(/•/g) || []).length, 2);
+    assert.match(why, /Al minuto 37, Arsenal va 1-0 frente a Liverpool/);
     assert.match(why, /Tiros al arco: Arsenal 4, Liverpool 1/);
+    assert.match(why, /Tiros totales: Arsenal 11, Liverpool 5/);
+    assert.match(why, /Posesión: Arsenal 62%, Liverpool 38%/);
     assert.match(why, /Ataques peligrosos: Arsenal 29, Liverpool 12/);
     assertHumanText(rendered);
 
@@ -691,6 +701,29 @@ test('live analysis and alert explain current and unavailable match statistics h
     assert.match(alert, /<b>\[Modo prueba\]<\/b>/);
     assert.match(alert, /Ataques peligrosos: Arsenal 29, Liverpool 12/);
     assertHumanText(alert);
+});
+
+test('live quality warning identifies missing data and lists only available facts', () => {
+    const partial = verdict({ matchId: '403' });
+    partial.data_quality = 'partial';
+    partial.missing_data = ['ataques peligrosos', 'ritmo de los últimos 10 min'];
+    partial.match.stats = {
+        shotsOnTargetHome: 4,
+        shotsOnTargetAway: 1,
+        totalShotsHome: 11,
+        totalShotsAway: 5,
+        possessionHome: 62,
+        possessionAway: 38,
+        redCardsHome: 0,
+        redCardsAway: 0,
+        deltas: {}
+    };
+    const rendered = formatVerdict(partial);
+    assert.match(rendered, /⚠️ Sin ataques peligrosos ni ritmo de los últimos 10 min; análisis basado en tiros, posesión y marcador\./);
+    assert.ok(rendered.indexOf('⚠️') < rendered.indexOf('<b>Jugadas recomendadas</b>'));
+    const why = rendered.split('<b>Por qué</b>\n')[1].split('\n\n')[0];
+    assert.doesNotMatch(why, /No hay datos|no disponible/i);
+    assert.doesNotMatch(rendered, /Sin expulsiones/i);
 });
 
 test('formatter and Telegram client keep messages within the 4096-character limit', async () => {

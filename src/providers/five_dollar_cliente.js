@@ -18,9 +18,10 @@ const ODDS = require('./odds_feed');
 
 const BASE_URL = 'https://api.5dollarfootballapi.com/v1';
 const TTL_LISTA_MS = 10 * 60 * 1000;
-const TTL_ODDS_LIVE_MS = 90 * 1000;
+const TTL_ODDS_LIVE_MS = 30 * 1000;
 const TTL_ODDS_PRE_MS = 15 * 60 * 1000;
-const TTL_STATS_LIVE_MS = 60 * 1000;
+const TTL_STATS_LIVE_MS = 30 * 1000;
+const TTL_EVENTS_LIVE_MS = 60 * 1000;
 const MAX_REQ_POR_MIN = 9; // margen de seguridad bajo el tope real de 10/min
 const KICKOFF_TOLERANCE_MS = 4 * 60 * 60 * 1000; // ±4 h: evita cruzar partidos de otro día/hora
 
@@ -628,6 +629,18 @@ function normalizarStatsFiveDollar(statsData, fixture = null) {
 
     const tieneStats = Number.isFinite(sotL) || Number.isFinite(soffL) || Number.isFinite(posL);
     if (!tieneStats) return null;
+    const statsAvailability = {
+        shotsOnTarget: Number.isFinite(sotL) && Number.isFinite(sotV),
+        totalShots: Number.isFinite(sotL) && Number.isFinite(soffL)
+            && Number.isFinite(sotV) && Number.isFinite(soffV),
+        possession: Number.isFinite(posL) && Number.isFinite(posV) && (posL + posV) > 0,
+        dangerousAttacks: Number.isFinite(dAttL) && Number.isFinite(dAttV),
+        attacks: Number.isFinite(attL) && Number.isFinite(attV),
+        corners: fixture?.corners?.home !== null && fixture?.corners?.home !== undefined
+            && fixture?.corners?.away !== null && fixture?.corners?.away !== undefined
+            && Number.isFinite(Number(fixture.corners.home))
+            && Number.isFinite(Number(fixture.corners.away))
+    };
 
     const sotHome = Number.isFinite(sotL) ? sotL : 0;
     const sotAway = Number.isFinite(sotV) ? sotV : 0;
@@ -645,8 +658,8 @@ function normalizarStatsFiveDollar(statsData, fixture = null) {
             possessionPct: tienePosReal ? posL : null,
             yellowCards: Number(fixture?.cards?.home?.yellow) || 0,
             redCards: Number(fixture?.cards?.home?.red) || 0,
-            attacks: Number.isFinite(attL) ? attL : 0,
-            dangerousAttacks: Number.isFinite(dAttL) ? dAttL : 0
+            attacks: Number.isFinite(attL) ? attL : null,
+            dangerousAttacks: Number.isFinite(dAttL) ? dAttL : null
         },
         statsV: {
             shotsOnTarget: sotAway,
@@ -655,9 +668,10 @@ function normalizarStatsFiveDollar(statsData, fixture = null) {
             possessionPct: tienePosReal ? posV : null,
             yellowCards: Number(fixture?.cards?.away?.yellow) || 0,
             redCards: Number(fixture?.cards?.away?.red) || 0,
-            attacks: Number.isFinite(attV) ? attV : 0,
-            dangerousAttacks: Number.isFinite(dAttV) ? dAttV : 0
+            attacks: Number.isFinite(attV) ? attV : null,
+            dangerousAttacks: Number.isFinite(dAttV) ? dAttV : null
         },
+        statsAvailability,
         telemetriaDisponible: (totHome + totAway + sotHome + sotAway + (Number.isFinite(dAttL) ? dAttL + (Number.isFinite(dAttV) ? dAttV : 0) : 0)) > 0 || tienePosReal
     };
 }
@@ -698,7 +712,7 @@ async function obtenerEventosMatch(local, visita, { esEnVivo = true, soloCache =
     if (!fix?.id) return null;
     const id = String(fix.id);
     const cached = cacheEvents.get(id);
-    if (cached && (Date.now() - cached.ts) < TTL_STATS_LIVE_MS) return cached.data;
+    if (cached && (Date.now() - cached.ts) < TTL_EVENTS_LIVE_MS) return cached.data;
     if (soloCache) return null;
 
     const raw = await fetchFiveDollar(`/fixtures/${id}/events`, opts);

@@ -335,8 +335,17 @@ test('persist guarda precio real, bookmaker y edge en predicción y alerta', asy
 });
 
 test('qualityFor usa el esquema complete|partial|missing', () => {
-    assert.equal(collector.qualityFor({ pressure_source: 'espn_fallback_text' }), 'complete');
+    assert.equal(collector.qualityFor({ pressure_source: 'espn_fallback_text' }), 'partial');
     assert.equal(collector.qualityFor({ pressure_source: 'espn_fallback' }), 'partial');
     assert.equal(collector.qualityFor({ pressure_source: 'none' }), 'missing');
     assert.equal(collector.qualityFor({ pressure_source: 'none', sot_home: 1, sot_away: 0 }), 'partial');
+    assert.equal(collector.qualityFor({
+        pressure_source: 'espn_fallback',
+        score_home: 1, score_away: 0, minute: 65,
+        sot_home: 4, sot_away: 2,
+        shots_home: 12, shots_away: 8,
+        possession_home: 58, possession_away: 42,
+        corners_home: 5, corners_away: 3,
+        dangerous_attacks_home: null, dangerous_attacks_away: null
+    }), 'complete');
 });

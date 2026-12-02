@@ -75,6 +75,14 @@ function recentRates(form, splitKey) {
     return { gf: finite(split.gf), ga: finite(split.gc), games: finite(split.pj) };
 }
 
+function overallRecentRates(form, minimumGames = 5) {
+    if (finite(form?.matches) < minimumGames) return null;
+    const gf = finite(form?.goalsFor);
+    const ga = finite(form?.goalsAgainst);
+    if (gf === null || ga === null) return null;
+    return { gf, ga, games: finite(form.matches) };
+}
+
 function weightedLeagueRate(entries, field) {
     let goals = 0;
     let games = 0;
@@ -119,6 +127,10 @@ function estimatePrematch(context = {}) {
         && finite(row?.pointsFor) !== null && finite(row?.pointsAgainst) !== null);
     const formHome = context.forms?.home || {};
     const formAway = context.forms?.away || {};
+    const hRecentHome = (haveTable && recentRates(formHome, 'splitCasa'))
+        || overallRecentRates(formHome);
+    const aRecentAway = (haveTable && recentRates(formAway, 'splitFuera'))
+        || overallRecentRates(formAway);
     let lambdaHome = null;
     let lambdaAway = null;
     let source = 'none';
@@ -128,8 +140,6 @@ function estimatePrematch(context = {}) {
         const hDefenseSeason = finite(home.pointsAgainst) / finite(home.gamesPlayed);
         const aAttackSeason = finite(away.pointsFor) / finite(away.gamesPlayed);
         const aDefenseSeason = finite(away.pointsAgainst) / finite(away.gamesPlayed);
-        const hRecentHome = recentRates(formHome, 'splitCasa');
-        const aRecentAway = recentRates(formAway, 'splitFuera');
         const hAttack = posteriorRate(hAttackSeason, home.gamesPlayed,
             hRecentHome && { value: hRecentHome.gf, games: hRecentHome.games }, attackPrior);
         const aDefense = posteriorRate(aDefenseSeason, away.gamesPlayed,
@@ -141,6 +151,14 @@ function estimatePrematch(context = {}) {
         lambdaHome = clamp(leagueHome * (hAttack / attackPrior) * (aDefense / defensePrior) * 1.04, 0.15, 4.5);
         lambdaAway = clamp(leagueAway * (aAttack / attackPrior) * (hDefense / defensePrior), 0.15, 4.5);
         source = 'standings_and_form';
+    } else if (!haveTable && hRecentHome?.games >= 5 && aRecentAway?.games >= 5) {
+        const hAttack = shrink(hRecentHome.gf, attackPrior, hRecentHome.games);
+        const aDefense = shrink(aRecentAway.ga, defensePrior, aRecentAway.games);
+        const aAttack = shrink(aRecentAway.gf, attackPrior, aRecentAway.games);
+        const hDefense = shrink(hRecentHome.ga, defensePrior, hRecentHome.games);
+        lambdaHome = clamp(leagueHome * (hAttack / attackPrior) * (aDefense / defensePrior) * 1.04, 0.15, 4.5);
+        lambdaAway = clamp(leagueAway * (aAttack / attackPrior) * (hDefense / defensePrior), 0.15, 4.5);
+        source = 'recent_form';
     }
 
     const h2h = context.h2h;
@@ -155,9 +173,12 @@ function estimatePrematch(context = {}) {
     const marketFit = fitOpeningOdds(context.openingOdds, { homeShare });
     if (marketFit) {
         if (lambdaHome !== null && lambdaAway !== null) {
+            const previousSource = source;
             lambdaHome = 0.55 * lambdaHome + 0.45 * marketFit.lambda_home;
             lambdaAway = 0.55 * lambdaAway + 0.45 * marketFit.lambda_away;
-            source = 'standings_form_opening';
+            source = previousSource === 'recent_form'
+                ? 'recent_form_opening'
+                : 'standings_form_opening';
         } else {
             lambdaHome = marketFit.lambda_home;
             lambdaAway = marketFit.lambda_away;
@@ -169,7 +190,8 @@ function estimatePrematch(context = {}) {
         ({ home: lambdaHome, away: lambdaAway } = capExpectedTotal(lambdaHome, lambdaAway));
     }
 
-    const quality = source.startsWith('standings') && context.dataQuality === 'complete'
+    const quality = (source.startsWith('standings') || source.startsWith('recent_form'))
+        && context.dataQuality === 'complete'
         ? 'complete'
         : (lambdaHome !== null ? 'partial' : 'minimal');
     return {
@@ -179,7 +201,7 @@ function estimatePrematch(context = {}) {
         source,
         sourceFlags: {
             standings: haveTable,
-            forms: Boolean(recentRates(formHome, 'splitCasa') && recentRates(formAway, 'splitFuera')),
+            forms: Boolean(hRecentHome && aRecentAway),
             h2h: finite(h2h?.total) >= 3,
             openingOdds: Boolean(marketFit)
         }

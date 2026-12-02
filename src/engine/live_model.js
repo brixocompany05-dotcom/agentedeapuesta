@@ -28,6 +28,8 @@ function estimateLive(context = {}) {
     const pressure = (side, stat) => {
         const deltaSotValue = deltas[`delta_sot_${side}_10`];
         const deltaDangerValue = deltas[`delta_dangerous_attacks_${side}_10`];
+        const deltaShotsValue = deltas[`delta_shots_${side}_10`];
+        const deltaCornersValue = deltas[`delta_corners_${side}_10`];
         const deltaSot = deltaSotValue !== null && deltaSotValue !== undefined && deltaSotValue !== ''
             && Number.isFinite(Number(deltaSotValue))
             ? Number(deltaSotValue)
@@ -36,15 +38,27 @@ function estimateLive(context = {}) {
             && Number.isFinite(Number(deltaDangerValue))
             ? Number(deltaDangerValue)
             : null;
-        const recent = (deltaSot ?? 0) * 0.65 + (deltaDanger ?? 0) * 0.015;
+        const deltaShots = deltaShotsValue !== null && deltaShotsValue !== undefined && deltaShotsValue !== ''
+            && Number.isFinite(Number(deltaShotsValue))
+            ? Number(deltaShotsValue)
+            : null;
+        const deltaCorners = deltaCornersValue !== null && deltaCornersValue !== undefined && deltaCornersValue !== ''
+            && Number.isFinite(Number(deltaCornersValue))
+            ? Number(deltaCornersValue)
+            : null;
+        const recent = (deltaSot ?? 0) * 0.65 + (deltaDanger ?? 0) * 0.015
+            + (deltaShots ?? 0) * 0.04 + (deltaCorners ?? 0) * 0.06;
         const cumulative = number(stats[stat]);
         const dangerousAttacks = number(stats[`dangerousAttacks${side === 'home' ? 'Home' : 'Away'}`]);
+        const totalShots = number(stats[`totalShots${side === 'home' ? 'Home' : 'Away'}`]);
+        const corners = number(stats[`corners${side === 'home' ? 'Home' : 'Away'}`]);
         const possessionValue = stats[`possession${side === 'home' ? 'Home' : 'Away'}`];
         const possession = possessionValue !== null && possessionValue !== undefined && possessionValue !== ''
             && Number.isFinite(Number(possessionValue))
             ? Number(stats[`possession${side === 'home' ? 'Home' : 'Away'}`]) : null;
         const possessionFactor = possession === null ? 1 : clamp(1 + (possession - 50) * 0.001, 0.94, 1.06);
-        const cumulativePressure = Math.log1p(cumulative + dangerousAttacks * 0.1) * 0.06;
+        const cumulativePressure = Math.log1p(cumulative + dangerousAttacks * 0.1
+            + totalShots * 0.04 + corners * 0.2) * 0.06;
         return clamp((1 + Math.tanh(recent + cumulativePressure) * 0.16)
             * possessionFactor, 0.84, 1.18);
     };
@@ -66,7 +80,7 @@ function estimateLive(context = {}) {
         remaining_minutes: remaining,
         dataQuality: prior.dataQuality === 'minimal'
             ? 'minimal'
-            : context.liveStatsAvailable ? prior.dataQuality : 'partial',
+            : context.liveDataQuality || (context.liveStatsAvailable ? prior.dataQuality : 'partial'),
         adjustments: {
             red_cards_home: redHome,
             red_cards_away: redAway,

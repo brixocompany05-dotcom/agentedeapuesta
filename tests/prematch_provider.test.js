@@ -170,6 +170,95 @@ test('ESPN prematch context normalizes standings, recent split, H2H and opening 
     assert.equal(withoutH2H.dataQuality, 'complete');
 });
 
+test('ESPN live boxscore fields, cup form without standings, and 5Dollar team names are recognized', async () => {
+    const now = Date.now();
+    const homeId = '9001';
+    const awayId = '9002';
+    const teamSchedule = (teamId, isHome) => ({
+        events: Array.from({ length: 5 }, (_, index) => {
+            const home = isHome
+                ? team(teamId, 'Bayer 04 Leverkusen', 2, 'home')
+                : team(`opponent-${index}`, 'Opponent', 0, 'home');
+            const away = isHome
+                ? team(`opponent-${index}`, 'Opponent', 0, 'away')
+                : team(teamId, 'RB Leipzig', 1, 'away');
+            return {
+                id: `${teamId}-cup-${index}`,
+                date: new Date(now - (index + 2) * 86400000).toISOString(),
+                statusType: { completed: true, state: 'post' },
+                competitions: [{
+                    status: { type: { completed: true, state: 'post' } },
+                    competitors: [home, away]
+                }]
+            };
+        })
+    });
+    const summary = {
+        header: {
+            league: { slug: 'ger.dfb_pokal', name: 'German Cup' },
+            competitions: [{
+                date: new Date().toISOString(),
+                name: 'Quarterfinal',
+                status: { type: { state: 'in', detail: "65'" } },
+                competitors: [
+                    team(homeId, 'Bayer 04 Leverkusen', 2, 'home'),
+                    team(awayId, 'RB Leipzig', 1, 'away')
+                ]
+            }]
+        },
+        boxscore: {
+            teams: [
+                { team: { id: homeId }, statistics: [
+                    stat('possessionPct', 58), stat('totalShots', 14), stat('shotsOnTarget', 6),
+                    stat('wonCorners', 5), stat('foulsCommitted', 9)
+                ] },
+                { team: { id: awayId }, statistics: [
+                    stat('possessionPct', 42), stat('totalShots', 8), stat('shotsOnTarget', 3),
+                    stat('wonCorners', 2), stat('foulsCommitted', 11)
+                ] }
+            ]
+        }
+    };
+    const fetchImpl = async url => {
+        const address = String(url);
+        const payload = address.includes('/summary?')
+            ? summary
+            : address.includes('/standings')
+                ? { children: [{ standings: { entries: [] } }] }
+                : address.includes(`/teams/${homeId}/`)
+                    ? teamSchedule(homeId, true)
+                    : teamSchedule(awayId, false);
+        return { ok: true, status: 200, json: async () => payload };
+    };
+    const context = await ESPN.fetchPrematchContext({
+        matchId: 'live-cup-1',
+        leagueSlug: 'ger.dfb_pokal'
+    }, { fetchImpl });
+    assert.equal(context.dataQuality, 'complete');
+    assert.equal(context.sourceFlags.cupWithoutStandings, true);
+    assert.equal(context.forms.home.matches, 5);
+    assert.equal(context.forms.away.matches, 5);
+
+    const live = await ESPN.obtenerResumenEnVivoESPN('live-cup-1', {
+        summaryData: summary,
+        usarFiveDollar: false
+    });
+    assert.equal(live.scoreAvailable, true);
+    assert.equal(live.statsL.totalShots, 14);
+    assert.equal(live.statsL.shotsOnTarget, 6);
+    assert.equal(live.statsL.possessionPct, 58);
+    assert.equal(live.statsL.wonCorners, 5);
+    assert.equal(live.statsL.foulsCommitted, 9);
+    assert.equal(live.statsAvailability.totalShots, true);
+    assert.equal(live.statsAvailability.shotsOnTarget, true);
+    assert.equal(live.statsAvailability.corners, true);
+    assert.equal(live.statsAvailability.possession, true);
+
+    assert.equal(FIVE_DOLLAR.coincideEquipo('Bayer 04 Leverkusen', 'Leverkusen'), true);
+    assert.equal(FIVE_DOLLAR.coincideEquipo('RB Leipzig', 'Leipzig'), true);
+    assert.equal(FIVE_DOLLAR.coincideEquipo('Atlético Madrid', 'Atletico Madrid'), true);
+});
+
 test('ESPN resolves a canonical league when the scoreboard supplies a season slug', async () => {
     const requestedUrls = [];
     const fetchImpl = async url => {

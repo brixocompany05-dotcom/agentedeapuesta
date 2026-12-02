@@ -596,15 +596,26 @@ async function enrichSnapshotWithDeltas(dbConn, snapshot) {
 
 /**
  * Calidad dentro del esquema histórico complete|partial|missing.
- * El tier fino vive en pressure_source:
- *  - espn_fallback_text (xG por commentary + área) => complete
- *  - espn_fallback (solo boxscore)               => partial
- *  - none                                         => missing
+ * Para complete exige marcador, minuto, tiros al arco y ataques peligrosos o
+ * el paquete completo de estadísticas ESPN; pressure_source solo conserva
+ * evidencia parcial cuando ese mínimo no se cumple.
  */
 function qualityFor(snapshot) {
     const src = snapshot.pressure_source;
-    if (src === 'espn_fallback_text') return 'complete';
-    if (src === 'espn_fallback') return 'partial';
+    const hasNumber = value => value !== null && value !== undefined
+        && Number.isFinite(Number(value));
+    const hasScoreAndMinute = hasNumber(snapshot.score_home)
+        && hasNumber(snapshot.score_away) && hasNumber(snapshot.minute);
+    const hasSot = hasNumber(snapshot.sot_home) && hasNumber(snapshot.sot_away);
+    const hasDanger = hasNumber(snapshot.dangerous_attacks_home)
+        && hasNumber(snapshot.dangerous_attacks_away);
+    const hasEspnBundle = [
+        snapshot.shots_home, snapshot.shots_away,
+        snapshot.possession_home, snapshot.possession_away,
+        snapshot.corners_home, snapshot.corners_away
+    ].every(hasNumber);
+    if (hasScoreAndMinute && hasSot && (hasDanger || hasEspnBundle)) return 'complete';
+    if (src === 'espn_fallback_text' || src === 'espn_fallback') return 'partial';
     const hasStats = [
         snapshot.shots_home, snapshot.shots_away,
         snapshot.sot_home, snapshot.sot_away,
@@ -622,6 +633,21 @@ function validEvaluation(evaluation) {
     const p = Number(evaluation.p_model);
     return Number.isFinite(p) && p > 0 && p <= 1
         && ['ALERTA', 'NO_ALERTA'].includes(evaluation.verdict);
+}
+
+function missingLiveFields(snapshot) {
+    const missing = [];
+    const has = (a, b) => a !== null && a !== undefined && b !== null && b !== undefined;
+    if (!has(snapshot.sot_home, snapshot.sot_away)) missing.push('tiros al arco');
+    if (!has(snapshot.dangerous_attacks_home, snapshot.dangerous_attacks_away)) {
+        missing.push('ataques peligrosos');
+    }
+    if (![snapshot.delta_sot_home_10, snapshot.delta_sot_away_10,
+        snapshot.delta_dangerous_attacks_home_10, snapshot.delta_dangerous_attacks_away_10]
+        .some(value => value !== null && value !== undefined && Number.isFinite(Number(value)))) {
+        missing.push('ritmo de los últimos 10 min');
+    }
+    return missing;
 }
 
 function marketPriceKey(marketKey, selection, line) {
@@ -987,14 +1013,24 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                 redCardsHome: snapshot.red_home,
                 redCardsAway: snapshot.red_away,
                 stats: {
+                    totalShotsHome: snapshot.shots_home,
+                    totalShotsAway: snapshot.shots_away,
                     shotsOnTargetHome: snapshot.sot_home,
                     shotsOnTargetAway: snapshot.sot_away,
+                    cornersHome: snapshot.corners_home,
+                    cornersAway: snapshot.corners_away,
+                    dangerousAttacksHome: snapshot.dangerous_attacks_home,
+                    dangerousAttacksAway: snapshot.dangerous_attacks_away,
                     possessionHome: snapshot.possession_home,
                     possessionAway: snapshot.possession_away
                 },
                 deltas: {
+                    delta_shots_home_10: snapshot.delta_shots_home_10,
+                    delta_shots_away_10: snapshot.delta_shots_away_10,
                     delta_sot_home_10: snapshot.delta_sot_home_10,
                     delta_sot_away_10: snapshot.delta_sot_away_10,
+                    delta_corners_home_10: snapshot.delta_corners_home_10,
+                    delta_corners_away_10: snapshot.delta_corners_away_10,
                     delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
                     delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10
                 },
@@ -1024,13 +1060,23 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                         scoreAway: snapshot.score_away,
                         redCardsHome: snapshot.red_home,
                         redCardsAway: snapshot.red_away,
+                        totalShotsHome: snapshot.shots_home,
+                        totalShotsAway: snapshot.shots_away,
                         shotsOnTargetHome: snapshot.sot_home,
                         shotsOnTargetAway: snapshot.sot_away,
+                        possessionHome: snapshot.possession_home,
+                        possessionAway: snapshot.possession_away,
                         dangerousAttacksHome: snapshot.dangerous_attacks_home,
                         dangerousAttacksAway: snapshot.dangerous_attacks_away,
+                        cornersHome: snapshot.corners_home,
+                        cornersAway: snapshot.corners_away,
                         deltas: {
+                            delta_shots_home_10: snapshot.delta_shots_home_10,
+                            delta_shots_away_10: snapshot.delta_shots_away_10,
                             delta_sot_home_10: snapshot.delta_sot_home_10,
                             delta_sot_away_10: snapshot.delta_sot_away_10,
+                            delta_corners_home_10: snapshot.delta_corners_home_10,
+                            delta_corners_away_10: snapshot.delta_corners_away_10,
                             delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
                             delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10
                         }
@@ -1050,6 +1096,7 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                 reason_codes: pick.blocked_reason ? [pick.blocked_reason] : [],
                 context: {
                     data_quality: dataQuality,
+                    missing_data: missingLiveFields(snapshot),
                     score_home: snapshot.score_home,
                     score_away: snapshot.score_away,
                     minute: snapshot.minute,
@@ -1057,10 +1104,20 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     red_cards_away: snapshot.red_away,
                     sot_home: snapshot.sot_home,
                     sot_away: snapshot.sot_away,
+                    shots_home: snapshot.shots_home,
+                    shots_away: snapshot.shots_away,
+                    possession_home: snapshot.possession_home,
+                    possession_away: snapshot.possession_away,
+                    corners_home: snapshot.corners_home,
+                    corners_away: snapshot.corners_away,
                     dangerous_attacks_home: snapshot.dangerous_attacks_home,
                     dangerous_attacks_away: snapshot.dangerous_attacks_away,
+                    delta_shots_home_10: snapshot.delta_shots_home_10,
+                    delta_shots_away_10: snapshot.delta_shots_away_10,
                     delta_sot_home_10: snapshot.delta_sot_home_10,
                     delta_sot_away_10: snapshot.delta_sot_away_10,
+                    delta_corners_home_10: snapshot.delta_corners_home_10,
+                    delta_corners_away_10: snapshot.delta_corners_away_10,
                     delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
                     delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10,
                     recent_goal_or_red: recent

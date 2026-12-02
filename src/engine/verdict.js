@@ -104,7 +104,7 @@ function h2hReason(h2h) {
     return `H2H (${h2h.total} cruces): promedio ${round(h2h.goalsAverage)} goles, BTTS ${percent(h2h.bttsPct)}, local ${h2h.homeWins ?? 'N/D'}V/${h2h.draws ?? 'N/D'}E/visita ${h2h.awayWins ?? 'N/D'}V.`;
 }
 
-function liveEvidenceReason(live, match, lambdaHome, lambdaAway) {
+function liveEvidenceReason(live, match) {
     const data = live || {};
     const stats = data.stats || match?.stats || {};
     const minute = finite(data.minute ?? match?.minute);
@@ -116,11 +116,39 @@ function liveEvidenceReason(live, match, lambdaHome, lambdaAway) {
     const sotAway = finite(data.shotsOnTargetAway ?? stats.shotsOnTargetAway);
     const dangerHome = finite(data.dangerousAttacksHome ?? stats.dangerousAttacksHome);
     const dangerAway = finite(data.dangerousAttacksAway ?? stats.dangerousAttacksAway);
+    const shotsHome = finite(data.totalShotsHome ?? stats.totalShotsHome);
+    const shotsAway = finite(data.totalShotsAway ?? stats.totalShotsAway);
+    const possessionHome = finite(data.possessionHome ?? stats.possessionHome);
+    const possessionAway = finite(data.possessionAway ?? stats.possessionAway);
+    const cornersHome = finite(data.cornersHome ?? stats.cornersHome);
+    const cornersAway = finite(data.cornersAway ?? stats.cornersAway);
+    const foulsHome = finite(data.foulsHome ?? stats.foulsHome);
+    const foulsAway = finite(data.foulsAway ?? stats.foulsAway);
     const deltas = data.deltas || {};
+    const statDetails = [
+        sotHome !== null && sotAway !== null ? `tiros al arco ${sotHome}-${sotAway}` : null,
+        shotsHome !== null && shotsAway !== null ? `tiros totales ${shotsHome}-${shotsAway}` : null,
+        possessionHome !== null && possessionAway !== null ? `posesión ${possessionHome}%-${possessionAway}%` : null,
+        dangerHome !== null && dangerAway !== null ? `ataques peligrosos ${dangerHome}-${dangerAway}` : null,
+        cornersHome !== null && cornersAway !== null ? `córners ${cornersHome}-${cornersAway}` : null,
+        foulsHome !== null && foulsAway !== null ? `faltas ${foulsHome}-${foulsAway}` : null
+    ].filter(Boolean);
+    const trendDetails = [
+        finite(deltas.delta_sot_home_10) !== null || finite(deltas.delta_sot_away_10) !== null
+            ? `tiros al arco ${round(deltas.delta_sot_home_10)}-${round(deltas.delta_sot_away_10)}`
+            : null,
+        finite(deltas.delta_shots_home_10) !== null || finite(deltas.delta_shots_away_10) !== null
+            ? `tiros totales ${round(deltas.delta_shots_home_10)}-${round(deltas.delta_shots_away_10)}`
+            : null,
+        finite(deltas.delta_dangerous_attacks_home_10) !== null
+            || finite(deltas.delta_dangerous_attacks_away_10) !== null
+            ? `ataques peligrosos ${round(deltas.delta_dangerous_attacks_home_10)}-${round(deltas.delta_dangerous_attacks_away_10)}`
+            : null
+    ].filter(Boolean);
     return [
-        `En vivo ${minute === null ? 'N/D' : `${minute}'`}: marcador ${scoreHome ?? 'N/D'}-${scoreAway ?? 'N/D'}; rojas local/visita ${redsHome ?? 'N/D'}/${redsAway ?? 'N/D'}.`,
-        `Estadísticas: tiros al arco ${sotHome ?? 'N/D'}-${sotAway ?? 'N/D'}, ataques peligrosos ${dangerHome ?? 'N/D'}-${dangerAway ?? 'N/D'}.`,
-        `Presión últimos 10': SOT ${round(deltas.delta_sot_home_10)}-${round(deltas.delta_sot_away_10)}, ataques peligrosos ${round(deltas.delta_dangerous_attacks_home_10)}-${round(deltas.delta_dangerous_attacks_away_10)}; λ restantes ${round(lambdaHome)}-${round(lambdaAway)}.`
+        `En vivo ${minute === null ? 'N/D' : `${minute}'`}: marcador ${scoreHome ?? 'N/D'}-${scoreAway ?? 'N/D'}${redsHome > 0 || redsAway > 0 ? `; tarjetas rojas ${redsHome ?? 0}-${redsAway ?? 0}` : ''}.`,
+        statDetails.length ? `Datos del partido: ${statDetails.join('; ')}.` : 'Estadísticas del partido no disponibles.',
+        trendDetails.length ? `En los últimos 10 minutos: ${trendDetails.join('; ')}.` : 'Ritmo de los últimos 10 minutos no disponible.'
     ];
 }
 
@@ -164,7 +192,8 @@ function buildVerdict({
     dataQuality = 'minimal',
     match = {},
     sourceFlags = {},
-    analysisContext = {}
+    analysisContext = {},
+    missingData = []
 }) {
     lambdaHome = Number.isFinite(Number(lambdaHome)) ? Number(lambdaHome) : 0;
     lambdaAway = Number.isFinite(Number(lambdaAway)) ? Number(lambdaAway) : 0;
@@ -286,7 +315,7 @@ function buildVerdict({
             || b.probability - a.probability);
 
     const contextReasons = mode === 'live'
-        ? liveEvidenceReason(analysisContext.live, match, lambdaHome, lambdaAway)
+        ? liveEvidenceReason(analysisContext.live, match)
         : prematchEvidenceReasons(analysisContext, match, lambdaHome, lambdaAway);
     if (decided) {
         contextReasons[2] += ` Partido ${scoreHome}-${scoreAway} al minuto ${match.minute}: se descartan nuevas entradas en vivo.`;
@@ -307,6 +336,7 @@ function buildVerdict({
         mode,
         model_version: MODEL_VERSION,
         data_quality: dataQuality,
+        missing_data: Array.isArray(missingData) ? missingData : [],
         source_flags: sourceFlags,
         match,
         expected_goals: {
