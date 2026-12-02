@@ -524,13 +524,54 @@ function formatLiveAlert(alert, { dryRun = false } = {}) {
     return capLines(lines);
 }
 
+/** Hora local del partido (America/Lima por defecto) para las tarjetas de tickets. */
+function localTimeText(kickoff, timeZone = process.env.LA_TIMEZONE || 'America/Lima') {
+    const date = new Date(kickoff);
+    if (!kickoff || Number.isNaN(date.getTime())) return 'hora por confirmar';
+    return new Intl.DateTimeFormat('es-ES', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+        timeZone
+    }).format(date);
+}
+
+/**
+ * Tickets combinados: cada tarjeta lista perfil, cuota total, probabilidad
+ * combinada y sus selecciones en lenguaje claro.
+ */
+function formatTickets(tickets, { timeZone = process.env.LA_TIMEZONE || 'America/Lima' } = {}) {
+    const list = Array.isArray(tickets) ? tickets : [];
+    if (!list.length) {
+        return 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.';
+    }
+    const lines = [
+        '<b>Tickets de hoy</b>',
+        'Cada ticket mezcla partidos distintos y solo usa jugadas con cuota verificada.',
+        ''
+    ];
+    for (const ticket of list) {
+        const legs = Array.isArray(ticket.legs) ? ticket.legs : [];
+        lines.push(`<b>${escapeHtml(ticket.profile_name)}</b> · Cuota total ${Number(ticket.total_odds).toFixed(2)} · Probabilidad combinada ${Math.round(Number(ticket.combined_probability) * 100)}%`);
+        for (const leg of legs) {
+            const match = { home: leg.home, away: leg.away };
+            const title = `${leg.home} vs ${leg.away}`;
+            lines.push(`• ${escapeHtml(localTimeText(leg.kickoff, timeZone))} · <b>${escapeHtml(title)}</b> — ${escapeHtml(selectionName(leg, match))} · cuota ${Number(leg.odds).toFixed(2)}`);
+        }
+        lines.push('');
+    }
+    return capLines(lines);
+}
+
 module.exports = {
     escapeHtml,
     formatVerdict,
     formatLiveAlert,
+    formatTickets,
     flattenMarkets,
     fixtureButtonLabel,
     humanLeagueName,
+    localTimeText,
     marketName,
     selectionName
 };

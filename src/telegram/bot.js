@@ -5,10 +5,12 @@ const FIVE_DOLLAR = require('../providers/five_dollar_cliente');
 const database = require('../db/db');
 const predictionService = require('../engine/service');
 const { compareTopPicks } = predictionService;
+const { buildTickets, legsFromVerdict } = require('../engine/tickets');
 const { createTelegramClient } = require('./client');
 const {
     escapeHtml,
     fixtureButtonLabel,
+    formatTickets,
     formatVerdict,
     flattenMarkets,
     marketName,
@@ -21,11 +23,13 @@ const MAX_FIXTURES_PER_MESSAGE = 12;
 const MAX_TOP_MATCHES = 10;
 const TOP_CONCURRENCY = 4;
 const TOP_TIMEOUT_MS = 30 * 1000;
+const NO_TICKETS_MESSAGE = 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.';
 
 const TELEGRAM_COMMANDS = [
     { command: 'hoy', description: 'Partidos de hoy' },
     { command: 'vivo', description: 'Partidos jugándose ahora' },
     { command: 'top', description: 'Mejores jugadas de hoy' },
+    { command: 'tickets', description: 'Armar tickets combinados de hoy' },
     { command: 'historial', description: 'Cómo vienen los aciertos' },
     { command: 'ayuda', description: 'Cómo usar el bot' }
 ];
@@ -417,34 +421,9 @@ function createBotHandler(dependencies = {}) {
             await telegram.sendMessage(chatId, 'No hay partidos programados hoy en las ligas monitoreadas.');
             return;
         }
-        const verdicts = new Array(fixtures.length);
-        let next = 0;
-        let timedOut = false;
-        let failed = 0;
-        const workers = Array.from({ length: Math.min(topConcurrency, fixtures.length) }, async () => {
-            while (!timedOut && next < fixtures.length) {
-                const index = next++;
-                try {
-                    verdicts[index] = await getAnalysis(fixtures[index]);
-                } catch (error) {
-                    failed++;
-                    logError(logger, 'telegram_top_match_failed', error, { match_id: fixtures[index].id });
-                }
-            }
+        const { analyzed, result, failed } = await analyzeTodayFixtures(fixtures, {
+            event: 'telegram_top_match_failed'
         });
-        let timeout;
-        const result = await Promise.race([
-            Promise.all(workers).then(() => 'complete'),
-            new Promise(resolve => {
-                timeout = setTimeout(() => {
-                    timedOut = true;
-                    resolve('timeout');
-                }, topTimeoutMs);
-            })
-        ]);
-        clearTimeout(timeout);
-        const analyzed = fixtures.map((fixture, index) => ({ fixture, verdict: verdicts[index] }))
-            .filter(item => item.verdict);
         const hasHigh = analyzed.some(item => item.verdict.top_picks?.some(pick => pick.conviction === 'ALTA'));
         const wantedConviction = hasHigh ? 'ALTA' : 'MEDIA';
         const qualifying = analyzed.map(item => ({
@@ -481,6 +460,85 @@ function createBotHandler(dependencies = {}) {
         });
     }
 
+    /**
+     * Analiza los partidos de hoy en paralelo con limite de tiempo.
+     * Lo usan /top y /tickets.
+     */
+    async function analyzeTodayFixtures(fixtures, { event }) {
+        const verdicts = new Array(fixtures.length);
+        let next = 0;
+        let timedOut = false;
+        let failed = 0;
+        const workers = Array.from({ length: Math.min(topConcurrency, fixtures.length) }, async () => {
+            while (!timedOut && next < fixtures.length) {
+                const index = next++;
+                try {
+                    verdicts[index] = await getAnalysis(fixtures[index]);
+                } catch (error) {
+                    failed++;
+                    logError(logger, event, error, { match_id: fixtures[index].id });
+                }
+            }
+        });
+        let timeout;
+        const result = await Promise.race([
+            Promise.all(workers).then(() => 'complete'),
+            new Promise(resolve => {
+                timeout = setTimeout(() => {
+                    timedOut = true;
+                    resolve('timeout');
+                }, topTimeoutMs);
+            })
+        ]);
+        clearTimeout(timeout);
+        return {
+            analyzed: fixtures.map((fixture, index) => ({ fixture, verdict: verdicts[index] }))
+                .filter(item => item.verdict),
+            result,
+            failed
+        };
+    }
+
+    async function showTickets(chatId) {
+        await telegram.sendMessage(chatId, 'Armando tickets con las mejores jugadas de hoy...');
+        const fixtures = (await getFixtures('today')).filter(fixture => !fixture.esFinal);
+        if (!fixtures.length) {
+            await telegram.sendMessage(chatId, NO_TICKETS_MESSAGE);
+            return;
+        }
+        const { analyzed, result, failed } = await analyzeTodayFixtures(fixtures, {
+            event: 'telegram_tickets_match_failed'
+        });
+        const legs = analyzed.flatMap(item => legsFromVerdict(item.verdict));
+        const tickets = buildTickets(legs);
+        if (!tickets.length) {
+            await telegram.sendMessage(chatId, NO_TICKETS_MESSAGE);
+            return;
+        }
+        const text = formatTickets(tickets, { timeZone });
+        const seen = new Set();
+        const keyboard = [];
+        for (const ticket of tickets) {
+            for (const leg of ticket.legs) {
+                if (seen.has(leg.match_id)) continue;
+                seen.add(leg.match_id);
+                const fixture = analyzed.find(item => String(item.fixture.id) === String(leg.match_id))?.fixture;
+                if (!fixture) continue;
+                const button = fixtureButton(fixture, fixtureButtonLabel(fixture, {
+                    timeZone,
+                    parseMinute: espn.parsearMinuto
+                }));
+                if (button) keyboard.push([button]);
+            }
+        }
+        const status = result === 'timeout' || failed
+            ? '\nEl análisis llegó al límite de tiempo; estos son resultados parciales.'
+            : '';
+        await telegram.sendMessage(chatId, `${text}${status}`, {
+            parse_mode: 'HTML',
+            reply_markup: { inline_keyboard: keyboard }
+        });
+    }
     async function showPerformance(chatId) {
         // El historial lee columnas nuevas (conviction): se migra el esquema
         // antes de abrir la conexion en modo solo lectura.
@@ -544,13 +602,14 @@ function createBotHandler(dependencies = {}) {
         const command = commandName(text);
         if (['start', 'ayuda'].includes(command)) {
             await telegram.sendMessage(chatId,
-                '<b>Comandos</b>\n/hoy — Partidos de hoy · /vivo — Partidos en juego\n/top — Mejores jugadas de hoy\n/historial — Cómo vienen los aciertos · /ayuda — Cómo usar el bot\nTambién podés escribir el nombre de un equipo.',
+                '<b>Comandos</b>\n/hoy — Partidos de hoy · /vivo — Partidos en juego · /top — Mejores jugadas de hoy\n/tickets — Tickets combinados de hoy\n/historial — Cómo vienen los aciertos · /ayuda — Cómo usar el bot\nTambién podés escribir el nombre de un equipo.',
                 { parse_mode: 'HTML' });
             return;
         }
         if (['hoy', 'partidos'].includes(command)) return showToday(chatId);
         if (command === 'vivo') return showLive(chatId);
         if (command === 'top') return showTop(chatId);
+        if (command === 'tickets') return showTickets(chatId);
         if (['rendimiento', 'historial'].includes(command)) return showPerformance(chatId);
         if (command) {
             await telegram.sendMessage(chatId, 'Comando no reconocido. Usá /ayuda para ver las opciones.');

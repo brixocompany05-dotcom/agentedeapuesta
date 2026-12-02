@@ -147,7 +147,13 @@ function exactOddsForPick(pick, availableOdds) {
 }
 
 function attachMarketEdges(verdict, availableOdds) {
-    for (const pick of verdict.top_picks || []) {
+    const allPicks = Object.values(verdict.markets || {}).flatMap(group => {
+        if (group === verdict.markets.OVER_UNDER) {
+            return Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER]).filter(Boolean);
+        }
+        return Object.values(group || {});
+    });
+    for (const pick of allPicks.length ? allPicks : (verdict.top_picks || [])) {
         const price = exactOddsForPick(pick, availableOdds);
         if (price === null) continue;
         pick.market_odds = price;

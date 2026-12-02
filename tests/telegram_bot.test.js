@@ -184,7 +184,9 @@ function createHarness({
     return { handler, sent, edited, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
 }
 
-const FORBIDDEN_USER_TEXT = /λ|\bSOT\b|\bSnapshot\b|\bbaseline-v0\b|\bGF\b|\bGA\b|\bH2H\b|\bBTTS\b|\b5PJ\b|\bDNB\b|\bALTA\b|\bMEDIA\b|multimarket-v1|profit_1u|UTC|\[PAPER\]|Datos:|Rendimiento del modelo/i;
+// "Cuota alta" es el nombre humano del tercer perfil de tickets y no es el token
+// interno de conviccion: se exime solo esa frase, el resto sigue bloqueado.
+const FORBIDDEN_USER_TEXT = /λ|\bSOT\b|\bSnapshot\b|\bbaseline-v0\b|\bGF\b|\bGA\b|\bH2H\b|\bBTTS\b|\b5PJ\b|\bDNB\b|(?<!cuota )\bALTA\b|\bMEDIA\b|multimarket-v1|profit_1u|UTC|\[PAPER\]|Datos:|Rendimiento del modelo/i;
 
 function assertHumanText(text) {
     assert.doesNotMatch(text, FORBIDDEN_USER_TEXT);
@@ -395,15 +397,16 @@ test('top falls back to probability without odds and fits at most ten matches', 
     assertHumanText(result.text);
 });
 
-test('menu contains exactly the five requested visible commands', async () => {
+test('menu contains exactly the six requested visible commands', async () => {
     assert.deepEqual(TELEGRAM_COMMANDS, [
         { command: 'hoy', description: 'Partidos de hoy' },
         { command: 'vivo', description: 'Partidos jugándose ahora' },
         { command: 'top', description: 'Mejores jugadas de hoy' },
+        { command: 'tickets', description: 'Armar tickets combinados de hoy' },
         { command: 'historial', description: 'Cómo vienen los aciertos' },
         { command: 'ayuda', description: 'Cómo usar el bot' }
     ]);
-    assert.equal(new Set(TELEGRAM_COMMANDS.map(item => item.command)).size, 5);
+    assert.equal(new Set(TELEGRAM_COMMANDS.map(item => item.command)).size, 6);
 });
 
 test('help and start stay within five clean lines while compatibility aliases still work', async () => {
@@ -411,6 +414,7 @@ test('help and start stay within five clean lines while compatibility aliases st
     await harness.handler({ message: { chat: { id: 99 }, text: '/ayuda' } });
     const help = harness.sent.at(-1).text;
     assert.equal(help.split('\n').length, 5);
+    assert.match(help, /\/tickets — Tickets combinados de hoy/);
     assertHumanText(help);
     await harness.handler({ message: { chat: { id: 99 }, text: '/start' } });
     assert.equal(harness.sent.at(-1).text, help);
@@ -419,6 +423,44 @@ test('help and start stay within five clean lines while compatibility aliases st
     await harness.handler({ message: { chat: { id: 99 }, text: '/rendimiento' } });
     assert.match(harness.sent.at(-1).text, /Aún no hay partidos con resultado confirmado/);
     assertHumanText(harness.sent.at(-1).text);
+});
+
+test('/tickets arma tickets combinados con cuota verificada y botones sin duplicar', async () => {
+    const harness = createHarness({
+        topPickOverrides: {
+            '401': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.85 }],
+            '402': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.10 }],
+            '404': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.90 }]
+        }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    assert.equal(harness.sent[0].text, 'Armando tickets con las mejores jugadas de hoy...');
+    const message = harness.sent.at(-1);
+    assert.match(message.text, /Tickets de hoy/);
+    assert.match(message.text, /Conservador/);
+    assert.match(message.text, /Cuota alta/);
+    assert.match(message.text, /Cuota total \d+\.\d{2}/);
+    assert.match(message.text, /Probabilidad combinada \d+%/);
+    assert.match(message.text, /10:00/);
+    assert.match(message.text, /Gana Chelsea/);
+    assertHumanText(message.text);
+
+    const buttons = message.options.reply_markup.inline_keyboard.flat();
+    assert.ok(buttons.length >= 2);
+    const callbackIds = buttons.map(button => button.callback_data);
+    assert.equal(new Set(callbackIds).size, callbackIds.length, 'botones duplicados');
+    for (const button of buttons) {
+        assert.ok(Array.from(button.text).length <= 42);
+        assert.ok(Buffer.byteLength(button.callback_data, 'utf8') <= 64);
+        assert.match(button.callback_data, /^m:/);
+    }
+});
+
+test('/tickets responde claro cuando no hay jugadas con cuota verificada', async () => {
+    const harness = createHarness();
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    assert.equal(harness.sent[0].text, 'Armando tickets con las mejores jugadas de hoy...');
+    assert.equal(harness.sent.at(-1).text, 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.');
 });
 
 test('empty live scoreboard and unmatched free text get clear responses', async () => {
