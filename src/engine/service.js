@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const ESPN = require('../providers/espn_cliente');
+const FIVE_DOLLAR = require('../providers/five_dollar_cliente');
 const db = require('../db/db');
 const metrics = require('../live/metrics');
 const { estimatePrematch } = require('./prematch_model');
@@ -149,6 +150,83 @@ function availability(info, stats) {
     };
 }
 
+function validNumber(value) {
+    const number = Number(value);
+    return value !== null && value !== undefined && value !== '' && Number.isFinite(number)
+        ? number
+        : null;
+}
+
+function liveInfoProgress(info = {}) {
+    const minute = validNumber(info.minuto);
+    const scoreHome = validNumber(info.local?.goles);
+    const scoreAway = validNumber(info.visitante?.goles);
+    return {
+        minute,
+        goals: scoreHome !== null && scoreAway !== null ? scoreHome + scoreAway : null
+    };
+}
+
+function preferMoreRecentLiveInfo(fiveDollarInfo, espnInfo) {
+    if (!fiveDollarInfo) return espnInfo;
+    if (!espnInfo) return fiveDollarInfo;
+    const fiveDollarProgress = liveInfoProgress(fiveDollarInfo);
+    const espnProgress = liveInfoProgress(espnInfo);
+    if (fiveDollarProgress.minute !== null && espnProgress.minute !== null
+        && fiveDollarProgress.minute !== espnProgress.minute) {
+        return fiveDollarProgress.minute > espnProgress.minute ? fiveDollarInfo : espnInfo;
+    }
+    if (fiveDollarProgress.goals !== null && espnProgress.goals !== null
+        && fiveDollarProgress.goals !== espnProgress.goals) {
+        return fiveDollarProgress.goals > espnProgress.goals ? fiveDollarInfo : espnInfo;
+    }
+    if (fiveDollarProgress.minute !== null && espnProgress.minute === null) return fiveDollarInfo;
+    if (espnProgress.minute !== null && fiveDollarProgress.minute === null) return espnInfo;
+    return fiveDollarInfo;
+}
+
+function mergeLiveInfo(fiveDollarInfo, espnInfo) {
+    const preferred = preferMoreRecentLiveInfo(fiveDollarInfo, espnInfo);
+    const fallback = preferred === fiveDollarInfo ? espnInfo : fiveDollarInfo;
+    if (!preferred) return null;
+    const merged = {
+        ...(fallback || {}),
+        ...preferred,
+        local: { ...(fallback?.local || {}), ...(preferred.local || {}) },
+        visitante: { ...(fallback?.visitante || {}), ...(preferred.visitante || {}) },
+        statsL: { ...(fallback?.statsL || {}), ...(preferred.statsL || {}) },
+        statsV: { ...(fallback?.statsV || {}), ...(preferred.statsV || {}) }
+    };
+    merged.scoreAvailable = merged.local.goles !== null && merged.local.goles !== undefined
+        && merged.visitante.goles !== null && merged.visitante.goles !== undefined;
+    if (!merged.cuotas) merged.cuotas = fallback?.cuotas || null;
+    return merged;
+}
+
+function makeFiveDollarLiveInfo(fixture, statsResult, oddsResult, { statsError = false, oddsError = false } = {}) {
+    const liveData = FIVE_DOLLAR.extraerDatosEnVivoFixture(fixture);
+    const stats = statsResult || {};
+    return {
+        minuto: liveData.minute,
+        scoreAvailable: liveData.scoreAvailable,
+        local: {
+            goles: liveData.scoreHome,
+            rojas: stats.statsL?.redCards ?? liveData.redCardsHome ?? 0
+        },
+        visitante: {
+            goles: liveData.scoreAway,
+            rojas: stats.statsV?.redCards ?? liveData.redCardsAway ?? 0
+        },
+        statsL: stats.statsL || {},
+        statsV: stats.statsV || {},
+        statsAvailability: stats.statsAvailability || {},
+        telemetriaDisponible: Boolean(stats.telemetriaDisponible),
+        cuotas: oddsResult || null,
+        fiveDollarStatsStatus: statsResult ? 'loaded' : statsError ? 'error' : 'no_match_or_stats',
+        fiveDollarOddsStatus: oddsResult ? 'loaded' : oddsError ? 'error' : 'no_match_or_odds'
+    };
+}
+
 function missingLiveData(deltas, available, forms) {
     const missing = [];
     if (!available.shotsOnTarget) missing.push('tiros al arco');
@@ -213,6 +291,7 @@ async function persistVerdict(verdict, dependencies) {
 
 async function analyzeMatch(input = {}, dependencies = {}) {
     const espn = dependencies.espn || ESPN;
+    const fiveDollar = dependencies.fiveDollar || FIVE_DOLLAR;
     const matchId = String(input.matchId || '');
     if (!matchId) throw new Error('matchId is required');
     const context = await espn.fetchPrematchContext({
@@ -222,7 +301,55 @@ async function analyzeMatch(input = {}, dependencies = {}) {
         awayTeamId: input.awayTeamId
     }, dependencies.providerOptions || {});
     const match = context.match || {};
-    const isLive = match.state === 'in';
+    const fiveDollarApiAvailable = Boolean(fiveDollar.obtenerFiveDollarApiKey?.());
+    const bypassCache = Boolean(input.bypassCache || dependencies.providerOptions?.bypassCache);
+    let fiveDollarFixture = null;
+    let fiveDollarLiveInfo = null;
+    if (fiveDollarApiAvailable) {
+        try {
+            const liveFixtures = await fiveDollar.obtenerFixturesHoy({
+                soloEnVivo: true,
+                opts: { ...(dependencies.providerOptions || {}), bypassCache }
+            });
+            const homeName = match.home?.name || match.homeName || input.homeTeamName;
+            const awayName = match.away?.name || match.awayName || input.awayTeamName;
+            if (homeName && awayName) {
+                fiveDollarFixture = fiveDollar.buscarFixtureEnLista(
+                    liveFixtures, homeName, awayName,
+                    { fecha: match.kickoff || null, esEnVivo: true }
+                );
+            }
+            if (fiveDollarFixture) {
+                const fixtureOptions = {
+                    esEnVivo: true,
+                    fecha: match.kickoff || null,
+                    opts: { ...(dependencies.providerOptions || {}), bypassCache },
+                    fixtureOverride: fiveDollarFixture
+                };
+                const [statsOutcome, oddsOutcome] = await Promise.allSettled([
+                    fiveDollar.obtenerStatsMatch(homeName, awayName, fixtureOptions),
+                    fiveDollar.obtenerCuotasMatch(homeName, awayName, fixtureOptions)
+                ]);
+                const fiveDollarStats = statsOutcome.status === 'fulfilled' ? statsOutcome.value : null;
+                const fiveDollarOdds = oddsOutcome.status === 'fulfilled' ? oddsOutcome.value : null;
+                if (statsOutcome.status === 'rejected') {
+                    console.warn(`[multimarket-v1] Falló el respaldo de estadísticas 5Dollar: ${statsOutcome.reason?.message || statsOutcome.reason}`);
+                }
+                if (oddsOutcome.status === 'rejected') {
+                    console.warn(`[multimarket-v1] Falló el respaldo de cuotas 5Dollar: ${oddsOutcome.reason?.message || oddsOutcome.reason}`);
+                }
+                fiveDollarLiveInfo = makeFiveDollarLiveInfo(
+                    fiveDollarFixture, fiveDollarStats, fiveDollarOdds, {
+                        statsError: statsOutcome.status === 'rejected',
+                        oddsError: oddsOutcome.status === 'rejected'
+                    }
+                );
+            }
+        } catch (error) {
+            console.warn(`[multimarket-v1] No se pudo consultar el feed live 5Dollar: ${error.message}`);
+        }
+    }
+    const isLive = Boolean(fiveDollarFixture) || match.state === 'in';
     const prior = estimatePrematch({
         standings: context.standings,
         forms: context.forms,
@@ -259,25 +386,33 @@ async function analyzeMatch(input = {}, dependencies = {}) {
         const snapshotHasOdds = snapshotContext.markets.length > 0;
         const needFiveDollar = !snapshotContext.fresh || !snapshotHasDanger
             || !snapshotHasAttacks || !snapshotHasOdds;
-        const info = await espn.obtenerResumenEnVivoESPN(matchId, {
+        const espnInfo = await espn.obtenerResumenEnVivoESPN(matchId, {
             summaryData: context.rawSummary,
-            usarFiveDollar: needFiveDollar
+            usarFiveDollar: !fiveDollarApiAvailable && needFiveDollar,
+            bypassCache
         });
+        const info = mergeLiveInfo(fiveDollarLiveInfo, espnInfo);
         if (!info) throw new Error(`ESPN live summary unavailable for match ${matchId}`);
         if (info) {
             scoreHome = Number(info.local?.goles) || 0;
             scoreAway = Number(info.visitante?.goles) || 0;
+            const liveStat = (value, availabilityKey, snapshotValue) => {
+                if (info.statsAvailability?.[availabilityKey] === false) {
+                    return snapshotValue ?? null;
+                }
+                return value ?? snapshotValue ?? null;
+            };
             const stats = {
-                totalShotsHome: info.statsL?.totalShots ?? snapshotStats.totalShotsHome ?? null,
-                totalShotsAway: info.statsV?.totalShots ?? snapshotStats.totalShotsAway ?? null,
-                shotsOnTargetHome: info.statsL?.shotsOnTarget ?? snapshotStats.shotsOnTargetHome ?? null,
-                shotsOnTargetAway: info.statsV?.shotsOnTarget ?? snapshotStats.shotsOnTargetAway ?? null,
-                dangerousAttacksHome: info.statsL?.dangerousAttacks ?? snapshotStats.dangerousAttacksHome ?? null,
-                dangerousAttacksAway: info.statsV?.dangerousAttacks ?? snapshotStats.dangerousAttacksAway ?? null,
-                possessionHome: info.statsL?.possessionPct ?? snapshotStats.possessionHome ?? null,
-                possessionAway: info.statsV?.possessionPct ?? snapshotStats.possessionAway ?? null,
-                cornersHome: info.statsL?.wonCorners ?? snapshotStats.cornersHome ?? null,
-                cornersAway: info.statsV?.wonCorners ?? snapshotStats.cornersAway ?? null,
+                totalShotsHome: liveStat(info.statsL?.totalShots, 'totalShots', snapshotStats.totalShotsHome),
+                totalShotsAway: liveStat(info.statsV?.totalShots, 'totalShots', snapshotStats.totalShotsAway),
+                shotsOnTargetHome: liveStat(info.statsL?.shotsOnTarget, 'shotsOnTarget', snapshotStats.shotsOnTargetHome),
+                shotsOnTargetAway: liveStat(info.statsV?.shotsOnTarget, 'shotsOnTarget', snapshotStats.shotsOnTargetAway),
+                dangerousAttacksHome: liveStat(info.statsL?.dangerousAttacks, 'dangerousAttacks', snapshotStats.dangerousAttacksHome),
+                dangerousAttacksAway: liveStat(info.statsV?.dangerousAttacks, 'dangerousAttacks', snapshotStats.dangerousAttacksAway),
+                possessionHome: liveStat(info.statsL?.possessionPct, 'possession', snapshotStats.possessionHome),
+                possessionAway: liveStat(info.statsV?.possessionPct, 'possession', snapshotStats.possessionAway),
+                cornersHome: liveStat(info.statsL?.wonCorners, 'corners', snapshotStats.cornersHome),
+                cornersAway: liveStat(info.statsV?.wonCorners, 'corners', snapshotStats.cornersAway),
                 foulsHome: info.statsL?.foulsCommitted ?? null,
                 foulsAway: info.statsV?.foulsCommitted ?? null,
                 attacksHome: info.statsL?.attacks ?? null,

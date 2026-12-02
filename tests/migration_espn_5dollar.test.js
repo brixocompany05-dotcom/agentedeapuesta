@@ -187,6 +187,55 @@ test('5Dollar rechaza fixture homónimo de otro día/hora', async () => {
     assert.equal(otroDia, null);
 });
 
+test('5Dollar limita caché live a 10 s y bypass fuerza lecturas de fixtures y estadísticas', async () => {
+    let fixtureRequests = 0;
+    let statsRequests = 0;
+    const fetchOverride = async url => {
+        if (url.includes('/fixtures?')) {
+            fixtureRequests++;
+            return {
+                ok: true,
+                json: async () => ({
+                    success: 1,
+                    data: [{ id: 'cache-live-test', status: 'in_play' }],
+                    pagination: { has_more: false }
+                })
+            };
+        }
+        statsRequests++;
+        return {
+            ok: true,
+            json: async () => ({
+                success: 1,
+                data: {
+                    statistics: {
+                        shots_on_target: { home: 3, away: 1 },
+                        shots_off_target: { home: 4, away: 2 },
+                        possession: { home: 60, away: 40 },
+                        dangerous_attacks: { home: 25, away: 13 },
+                        attacks: { home: 55, away: 37 }
+                    }
+                }
+            })
+        };
+    };
+    const opts = { apiKeyOverride: 'test-key', fetchOverride };
+    await fd.obtenerFixturesHoy({ soloEnVivo: true, opts: { ...opts, bypassCache: true } });
+    await fd.obtenerFixturesHoy({ soloEnVivo: true, opts });
+    await fd.obtenerFixturesHoy({ soloEnVivo: true, opts: { ...opts, bypassCache: true } });
+    assert.equal(fixtureRequests, 2);
+
+    const fixture = { id: 'cache-live-test-stats', status: 'in_play' };
+    const statsOptions = { esEnVivo: true, fixtureOverride: fixture, opts };
+    await fd.obtenerStatsMatch('Home', 'Away', statsOptions);
+    await fd.obtenerStatsMatch('Home', 'Away', statsOptions);
+    await fd.obtenerStatsMatch('Home', 'Away', {
+        ...statsOptions,
+        opts: { ...opts, bypassCache: true }
+    });
+    assert.equal(statsRequests, 2);
+});
+
 test('enVentanaKickoff exige ±4 h y descarta kickoff ausente', () => {
     const ref = '2026-12-01T19:30:00.000Z';
     const refMs = Date.parse(ref);

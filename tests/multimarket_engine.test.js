@@ -300,6 +300,168 @@ test('mocked 5Dollar stats and ten-minute snapshots render attacks and match rhy
         dangerous_attacks_home: dangerousHome,
         dangerous_attacks_away: dangerousAway
     });
+
+    await test('5Dollar live feed wins newer score and minute while ESPN enriches missing live data', async () => {
+        const kickoff = '2026-04-04T15:00:00Z';
+        const liveFixture = {
+            id: 'five-dollar-88',
+            kickoff_ts: Date.parse(kickoff) / 1000,
+            status: 'in_play',
+            minute: 82,
+            score: { home: 2, away: 1 },
+            teams: {
+                home: { name: 'Bayer 04 Leverkusen' },
+                away: { name: 'Atletico Madrid' }
+            },
+            cards: { home: { red: 0 }, away: { red: 1 } },
+            corners: { home: 7, away: 4 }
+        };
+        const providerCalls = [];
+        const fiveDollar = {
+            obtenerFiveDollarApiKey: () => 'configured',
+            async obtenerFixturesHoy(options) {
+                providerCalls.push(['fixtures', options]);
+                return [liveFixture];
+            },
+            buscarFixtureEnLista: FIVE_DOLLAR.buscarFixtureEnLista,
+            extraerDatosEnVivoFixture: FIVE_DOLLAR.extraerDatosEnVivoFixture,
+            async obtenerStatsMatch(home, away, options) {
+                providerCalls.push(['stats', home, away, options]);
+                return {
+                    statsL: { shotsOnTarget: 6, totalShots: 13, wonCorners: 7, possessionPct: 61, dangerousAttacks: 48, redCards: 0 },
+                    statsV: { shotsOnTarget: 3, totalShots: 8, wonCorners: 4, possessionPct: 39, dangerousAttacks: 27, redCards: 1 },
+                    statsAvailability: {
+                        shotsOnTarget: true, totalShots: true, corners: true, possession: true,
+                        dangerousAttacks: true, attacks: true
+                    },
+                    telemetriaDisponible: true
+                };
+            },
+            async obtenerCuotasMatch(_home, _away, options) {
+                providerCalls.push(['odds', options]);
+                return {
+                    esPrecioEnVivoVerificado: true,
+                    live: { H: 1.8, D: 3.4, A: 4.5 }
+                };
+            }
+        };
+        const readOnlyDb = {
+            DEFAULT_DB_PATH: 'not-used-by-injected-db',
+            async openDb(options) {
+                assert.deepEqual(options, { readOnly: true });
+                return { close: async () => {} };
+            },
+            async query() { return { rows: [] }; }
+        };
+        const espn = {
+            async fetchPrematchContext() {
+                return {
+                    dataQuality: 'complete',
+                    sourceFlags: { homeSchedule: true, awaySchedule: true },
+                    standings: {
+                        home: { gamesPlayed: 20, pointsFor: 48, pointsAgainst: 24 },
+                        away: { gamesPlayed: 20, pointsFor: 42, pointsAgainst: 28 },
+                        entries: [
+                            { gamesPlayed: 20, pointsFor: 48, pointsAgainst: 24 },
+                            { gamesPlayed: 20, pointsFor: 42, pointsAgainst: 28 }
+                        ]
+                    },
+                    forms: {
+                        home: { matches: 8, goalsFor: 2, goalsAgainst: 1, splitCasa: { pj: 5, gf: 2, gc: 1 } },
+                        away: { matches: 8, goalsFor: 1.6, goalsAgainst: 1, splitFuera: { pj: 5, gf: 1.6, gc: 1 } }
+                    },
+                    h2h: { total: 4 },
+                    match: {
+                        state: 'in', kickoff, leagueSlug: 'ger.1',
+                        home: { id: 'h', name: 'Bayer Leverkusen' },
+                        away: { id: 'a', name: 'Atlético de Madrid' }
+                    }
+                };
+            },
+            async obtenerResumenEnVivoESPN(_matchId, options) {
+                assert.equal(options.usarFiveDollar, false);
+                assert.equal(options.bypassCache, true);
+                return {
+                    minuto: 77,
+                    scoreAvailable: true,
+                    local: { goles: 1, rojas: 0 },
+                    visitante: { goles: 0, rojas: 0 },
+                    statsL: { shotsOnTarget: 4, totalShots: 9, wonCorners: 5, possessionPct: 57 },
+                    statsV: { shotsOnTarget: 2, totalShots: 7, wonCorners: 3, possessionPct: 43 },
+                    statsAvailability: { shotsOnTarget: true, totalShots: true, corners: true, possession: true },
+                    telemetriaDisponible: true
+                };
+            }
+        };
+        const analyzed = await service.analyzeMatch({
+            matchId: 'espn-88', leagueSlug: 'ger.1', bypassCache: true
+        }, { db: readOnlyDb, espn, fiveDollar });
+
+        assert.deepEqual(analyzed.match.score, { home: 2, away: 1 });
+        assert.equal(analyzed.match.minute, 82);
+        assert.equal(analyzed.match.stats.totalShotsHome, 13);
+        assert.equal(analyzed.match.stats.dangerousAttacksHome, 48);
+        assert.equal(analyzed.source_flags.fiveDollarStats, 'loaded');
+        assert.equal(analyzed.source_flags.fiveDollarOdds, 'loaded');
+        assert.equal(analyzed.available_market_odds.live.H, 1.8);
+        assert.equal(providerCalls[0][1].opts.bypassCache, true);
+        assert.ok(providerCalls.some(call => call[0] === 'stats'
+            && call[1] === 'Bayer Leverkusen' && call[2] === 'Atlético de Madrid'
+            && call[3].fixtureOverride === liveFixture));
+    });
+
+    await test('live analysis falls back to ESPN when 5Dollar is unconfigured or has no matching fixture', async () => {
+        const readOnlyDb = {
+            DEFAULT_DB_PATH: 'not-used-by-injected-db',
+            async openDb() { return { close: async () => {} }; },
+            async query() { return { rows: [] }; }
+        };
+        const context = {
+            dataQuality: 'complete',
+            sourceFlags: { homeSchedule: true, awaySchedule: true },
+            standings: { entries: [] },
+            forms: {
+                home: { matches: 6, goalsFor: 1.5, goalsAgainst: 1 },
+                away: { matches: 6, goalsFor: 1.2, goalsAgainst: 1.1 }
+            },
+            match: {
+                state: 'in',
+                home: { name: 'Home' },
+                away: { name: 'Away' }
+            }
+        };
+        for (const configured of [false, true]) {
+            let fixtureRequests = 0;
+            const fiveDollar = {
+                obtenerFiveDollarApiKey: () => configured ? 'configured' : '',
+                async obtenerFixturesHoy() {
+                    fixtureRequests++;
+                    return [];
+                },
+                buscarFixtureEnLista: FIVE_DOLLAR.buscarFixtureEnLista,
+                extraerDatosEnVivoFixture: FIVE_DOLLAR.extraerDatosEnVivoFixture
+            };
+            const result = await service.analyzeMatch({ matchId: `fallback-${configured}` }, {
+                db: readOnlyDb,
+                fiveDollar,
+                espn: {
+                    async fetchPrematchContext() { return context; },
+                    async obtenerResumenEnVivoESPN() {
+                        return {
+                            minuto: 55, scoreAvailable: true,
+                            local: { goles: 1, rojas: 0 }, visitante: { goles: 0, rojas: 0 },
+                            statsL: { shotsOnTarget: 3 }, statsV: { shotsOnTarget: 1 },
+                            statsAvailability: { shotsOnTarget: true },
+                            telemetriaDisponible: true
+                        };
+                    }
+                }
+            });
+            assert.deepEqual(result.match.score, { home: 1, away: 0 });
+            assert.equal(result.match.minute, 55);
+            assert.equal(fixtureRequests, configured ? 1 : 0);
+        }
+    });
     const snapshots = [
         snapshot('past-current', 4, 30, 18),
         snapshot('past-baseline', 14, 14, 8)

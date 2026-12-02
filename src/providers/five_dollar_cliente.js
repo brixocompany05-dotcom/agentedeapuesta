@@ -3,12 +3,10 @@
 /**
  * CLIENTE 5DOLLARFOOTBALLAPI (`api.5dollarfootballapi.com/v1`)
  * ============================================================
- * Complemento de cuotas multi-mercado (pre + live) y estadísticas en vivo
- * cuando ESPN viene vacío o sin precios in-play.
+ * Fuente primaria live y complemento de cuotas multi-mercado para el motor ESPN.
  *
- * Respeta el límite de 10 req/min del plan Pro ($5/mes) mediante:
- *  - Caché de lista diaria de fixtures (10 min) con deduplicación en vuelo
- *  - Caché de cuotas/stats/eventos (60-90s en vivo, 15 min pre-partido)
+ * Respeta el límite de 10 req/min mediante caché live de 10 s y cachés
+ * prepartido más largos, con deduplicación de consultas en vuelo.
  *  - Ventana móvil estricta de máximo 9 peticiones cada 60 segundos
  */
 
@@ -18,9 +16,10 @@ const ODDS = require('./odds_feed');
 
 const BASE_URL = 'https://api.5dollarfootballapi.com/v1';
 const TTL_LISTA_MS = 10 * 60 * 1000;
-const TTL_ODDS_LIVE_MS = 30 * 1000;
+const TTL_LISTA_LIVE_MS = 10 * 1000;
+const TTL_ODDS_LIVE_MS = 10 * 1000;
 const TTL_ODDS_PRE_MS = 15 * 60 * 1000;
-const TTL_STATS_LIVE_MS = 30 * 1000;
+const TTL_STATS_LIVE_MS = 10 * 1000;
 const TTL_EVENTS_LIVE_MS = 60 * 1000;
 const MAX_REQ_POR_MIN = 9; // margen de seguridad bajo el tope real de 10/min
 const KICKOFF_TOLERANCE_MS = 4 * 60 * 60 * 1000; // ±4 h: evita cruzar partidos de otro día/hora
@@ -49,6 +48,7 @@ const ALIAS_5D = {
 };
 
 const cacheLista = { ts: 0, data: null };
+const cacheListaLive = { ts: 0, data: null };
 const cacheOdds = new Map();
 const cacheStats = new Map();
 const cacheEvents = new Map();
@@ -57,6 +57,7 @@ let envKeyCache = undefined;
 // Promesa en curso del barrido de /fixtures: evita cache stampede cuando
 // varios partidos se recolectan en paralelo con la caché fría.
 let fixturesEnVuelo = null;
+let fixturesLiveEnVuelo = null;
 
 function obtenerFiveDollarApiKey() {
     const envVal = String(process.env.FIVE_DOLLAR_API_KEY || '').trim();
@@ -185,7 +186,7 @@ async function fetchFiveDollar(endpoint, {
     return null;
 }
 
-async function cargarFixturesDesdeApi(opts) {
+async function cargarFixturesDesdeApi(opts, targetCache = cacheLista) {
     const todos = [];
     for (let page = 1; page <= 3; page++) {
         const json = await fetchFiveDollar(`/fixtures?per_page=100&page=${page}`, { ...opts, rawResponse: true });
@@ -194,25 +195,111 @@ async function cargarFixturesDesdeApi(opts) {
         if (!json.pagination?.has_more) break;
     }
     if (todos.length) {
-        cacheLista.ts = Date.now();
-        cacheLista.data = todos;
+        targetCache.ts = Date.now();
+        targetCache.data = todos;
     }
     return todos;
 }
 
 async function obtenerFixturesHoy({ soloCache = false, soloEnVivo = false, opts = {} } = {}) {
     const ahora = Date.now();
-    if (cacheLista.data && (ahora - cacheLista.ts) < TTL_LISTA_MS) {
-        return soloEnVivo ? cacheLista.data.filter(f => f.status === 'in_play') : cacheLista.data;
+    const bypassCache = Boolean(opts?.bypassCache);
+    const targetCache = soloEnVivo ? cacheListaLive : cacheLista;
+    const ttl = soloEnVivo ? TTL_LISTA_LIVE_MS : TTL_LISTA_MS;
+    if (!bypassCache && targetCache.data && (ahora - targetCache.ts) < ttl) {
+        return soloEnVivo ? targetCache.data.filter(esFixtureEnVivo) : targetCache.data;
     }
     if (soloCache) return [];
-    if (!fixturesEnVuelo) {
-        fixturesEnVuelo = cargarFixturesDesdeApi(opts).finally(() => {
-            fixturesEnVuelo = null;
-        });
+    if (bypassCache) {
+        const fresh = await cargarFixturesDesdeApi(opts, targetCache);
+        return soloEnVivo ? fresh.filter(esFixtureEnVivo) : fresh;
     }
-    const todos = await fixturesEnVuelo;
-    return soloEnVivo ? todos.filter(f => f.status === 'in_play') : todos;
+    const inFlight = soloEnVivo ? fixturesLiveEnVuelo : fixturesEnVuelo;
+    if (!inFlight) {
+        const pending = cargarFixturesDesdeApi(opts, targetCache).finally(() => {
+            if (soloEnVivo) fixturesLiveEnVuelo = null;
+            else fixturesEnVuelo = null;
+        });
+        if (soloEnVivo) fixturesLiveEnVuelo = pending;
+        else fixturesEnVuelo = pending;
+    }
+    const todos = await (soloEnVivo ? fixturesLiveEnVuelo : fixturesEnVuelo);
+    return soloEnVivo ? todos.filter(esFixtureEnVivo) : todos;
+}
+
+function esFixtureEnVivo(fixture) {
+    const status = typeof fixture?.status === 'object'
+        ? fixture.status.state || fixture.status.short || fixture.status.name
+        : fixture?.status;
+    return /^(?:in_play|live|inplay|1h|2h|ht|extra_time|penalties)$/i.test(String(status || '').trim());
+}
+
+function extraerDatosEnVivoFixture(fixture = {}) {
+    const scoreSources = [fixture.score, fixture.scores, fixture.goals, fixture.result, fixture.teams];
+    const scoreFor = side => {
+        const aliases = side === 'home'
+            ? ['home', 'home_score', 'score_home', 'home_goals', 'goals_home']
+            : ['away', 'away_score', 'score_away', 'away_goals', 'goals_away'];
+        for (const source of scoreSources) {
+            if (!source || typeof source !== 'object') continue;
+            for (const key of aliases) {
+                const raw = source[key];
+                const value = typeof raw === 'object' && raw !== null
+                    ? raw.goals ?? raw.score ?? raw.total
+                    : raw;
+                const parsed = Number(value);
+                if (value !== null && value !== undefined && Number.isFinite(parsed)) return parsed;
+            }
+        }
+        const direct = Number(fixture[`${side}_score`] ?? fixture[`${side}_goals`]);
+        return Number.isFinite(direct) ? direct : null;
+    };
+    const homeScore = scoreFor('home');
+    const awayScore = scoreFor('away');
+    const status = typeof fixture.status === 'object'
+        ? fixture.status.state || fixture.status.short || fixture.status.name || ''
+        : fixture.status || '';
+    const minuteCandidates = [
+        fixture.minute, fixture.elapsed, fixture.elapsed_minutes,
+        fixture.time?.elapsed, fixture.time?.minute,
+        fixture.status?.elapsed, fixture.status?.minute
+    ];
+    let minute = null;
+    for (const value of minuteCandidates) {
+        const parsed = Number(String(value ?? '').match(/\d+/)?.[0]);
+        if (Number.isFinite(parsed)) {
+            minute = parsed;
+            break;
+        }
+    }
+    const cardValue = side => {
+        const red = fixture.cards?.[side]?.red ?? fixture.cards?.red_cards?.[side]
+            ?? fixture.statistics?.red_cards?.[side];
+        const parsed = Number(red);
+        return Number.isFinite(parsed) ? parsed : null;
+    };
+    return {
+        isLive: esFixtureEnVivo(fixture),
+        status: String(status),
+        minute,
+        scoreHome: homeScore,
+        scoreAway: awayScore,
+        scoreAvailable: homeScore !== null && awayScore !== null,
+        redCardsHome: cardValue('home'),
+        redCardsAway: cardValue('away')
+    };
+}
+
+function buscarFixtureEnLista(fixtures, homeName, awayName, { fecha = null, esEnVivo = true } = {}) {
+    const candidates = (fixtures || []).filter(fixture => {
+        const home = fixture?.teams?.home?.name || fixture?.home_team?.name || '';
+        const away = fixture?.teams?.away?.name || fixture?.away_team?.name || '';
+        return (!esEnVivo || esFixtureEnVivo(fixture))
+            && coincideEquipo(home, homeName)
+            && coincideEquipo(away, awayName)
+            && enVentanaKickoff(fixture, { fecha, esEnVivo });
+    });
+    return candidates.sort((a, b) => fixtureKickoffMs(b) - fixtureKickoffMs(a))[0] || null;
 }
 
 /**
@@ -247,7 +334,7 @@ function enVentanaKickoff(f, { fecha = null, esEnVivo = false } = {}) {
 }
 
 async function buscarFixtureMatch(local, visita, { esEnVivo = false, soloCache = false, fecha = null, opts = {} } = {}) {
-    const lista = await obtenerFixturesHoy({ soloCache, soloEnVivo: false, opts });
+    const lista = await obtenerFixturesHoy({ soloCache, soloEnVivo: esEnVivo, opts });
     if (!lista.length) return null;
 
     const candidatos = lista.filter(f => {
@@ -259,7 +346,7 @@ async function buscarFixtureMatch(local, visita, { esEnVivo = false, soloCache =
     });
     if (!candidatos.length) return null;
     if (esEnVivo) {
-        const enVivo = candidatos.find(f => f.status === 'in_play');
+        const enVivo = candidatos.find(esFixtureEnVivo);
         if (enVivo) return enVivo;
         // Un fixture no in_play no sirve para cuotas live.
         return null;
@@ -676,13 +763,16 @@ function normalizarStatsFiveDollar(statsData, fixture = null) {
     };
 }
 
-async function obtenerCuotasMatch(local, visita, { esEnVivo = false, soloCache = false, fecha = null, opts = {} } = {}) {
-    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
+async function obtenerCuotasMatch(local, visita, {
+    esEnVivo = false, soloCache = false, fecha = null, opts = {}, fixtureOverride = null
+} = {}) {
+    const fix = fixtureOverride || await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
     if (!fix?.id) return null;
     const id = String(fix.id);
     const ttl = esEnVivo ? TTL_ODDS_LIVE_MS : TTL_ODDS_PRE_MS;
     const cached = cacheOdds.get(id);
-    if (cached && cached.esEnVivo === Boolean(esEnVivo) && (Date.now() - cached.ts) < ttl) return cached.data;
+    if (!opts?.bypassCache && cached && cached.esEnVivo === Boolean(esEnVivo)
+        && (Date.now() - cached.ts) < ttl) return cached.data;
     if (soloCache) return null;
 
     const raw = await fetchFiveDollar(`/fixtures/${id}/odds`, opts);
@@ -692,12 +782,14 @@ async function obtenerCuotasMatch(local, visita, { esEnVivo = false, soloCache =
     return norm;
 }
 
-async function obtenerStatsMatch(local, visita, { esEnVivo = true, soloCache = false, fecha = null, opts = {} } = {}) {
-    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
+async function obtenerStatsMatch(local, visita, {
+    esEnVivo = true, soloCache = false, fecha = null, opts = {}, fixtureOverride = null
+} = {}) {
+    const fix = fixtureOverride || await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
     if (!fix?.id) return null;
     const id = String(fix.id);
     const cached = cacheStats.get(id);
-    if (cached && (Date.now() - cached.ts) < TTL_STATS_LIVE_MS) return cached.data;
+    if (!opts?.bypassCache && cached && (Date.now() - cached.ts) < TTL_STATS_LIVE_MS) return cached.data;
     if (soloCache) return null;
 
     const raw = await fetchFiveDollar(`/fixtures/${id}/statistics`, opts);
@@ -707,12 +799,14 @@ async function obtenerStatsMatch(local, visita, { esEnVivo = true, soloCache = f
     return norm;
 }
 
-async function obtenerEventosMatch(local, visita, { esEnVivo = true, soloCache = false, fecha = null, opts = {} } = {}) {
-    const fix = await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
+async function obtenerEventosMatch(local, visita, {
+    esEnVivo = true, soloCache = false, fecha = null, opts = {}, fixtureOverride = null
+} = {}) {
+    const fix = fixtureOverride || await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
     if (!fix?.id) return null;
     const id = String(fix.id);
     const cached = cacheEvents.get(id);
-    if (cached && (Date.now() - cached.ts) < TTL_EVENTS_LIVE_MS) return cached.data;
+    if (!opts?.bypassCache && cached && (Date.now() - cached.ts) < TTL_EVENTS_LIVE_MS) return cached.data;
     if (soloCache) return null;
 
     const raw = await fetchFiveDollar(`/fixtures/${id}/events`, opts);
@@ -728,6 +822,8 @@ module.exports = {
     enVentanaKickoff,
     obtenerFixturesHoy,
     buscarFixtureMatch,
+    buscarFixtureEnLista,
+    extraerDatosEnVivoFixture,
     normalizarCuotasFiveDollar,
     normalizarStatsFiveDollar,
     obtenerCuotasMatch,

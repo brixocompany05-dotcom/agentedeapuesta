@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { createTelegramClient, getWebhookSecret, limitMessageLength } = require('../src/telegram/client');
 const { createBotHandler, TELEGRAM_COMMANDS } = require('../src/telegram/bot');
 const { formatVerdict, formatLiveAlert, humanLeagueName } = require('../src/telegram/formatter');
+const FIVE_DOLLAR = require('../src/providers/five_dollar_cliente');
 const { registerTelegramWebhook } = require('../index');
 
 function fixture(id, home, away, overrides = {}) {
@@ -80,7 +81,10 @@ function createHarness({
     topTimeoutMs,
     analysisDelayMs = 0,
     neverResolveAnalysis = false,
-    topPickOverrides = {}
+    topPickOverrides = {},
+    fiveDollarKey = false,
+    fiveDollarFixtures = [],
+    editNotModified = false
 } = {}) {
     const fixtures = suppliedFixtures || [
         fixture(401, 'Chelsea', 'Crystal Palace'),
@@ -110,13 +114,14 @@ function createHarness({
         },
         async editMessageText(chatId, messageId, text, options) {
             events.push('editMessageText');
+            if (editNotModified) throw new Error('Bad Request: message is not modified');
             edited.push({ chatId, messageId, text, options });
             return { ok: true };
         },
         async sendChatAction() { events.push('chatAction'); },
-        async answerCallbackQuery(id) {
+        async answerCallbackQuery(id, options) {
             events.push('callbackAck');
-            dbCalls.push(['callback', id]);
+            dbCalls.push(['callback', id, options]);
         }
     };
     const handler = createBotHandler({
@@ -125,11 +130,20 @@ function createHarness({
         telegram,
         espn: {
             norm: value => String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
-            async obtenerPartidosPorFecha(date) {
+            async obtenerPartidosPorFecha(date, options) {
                 events.push('scoreboard');
-                scoreboardCalls.push(date);
+                scoreboardCalls.push({ date, options });
                 return fixtures;
             }
+        },
+        fiveDollar: {
+            obtenerFiveDollarApiKey: () => fiveDollarKey ? 'test-api-key' : '',
+            async obtenerFixturesHoy(options) {
+                fiveDollarCalls.push(options);
+                return fiveDollarFixtures;
+            },
+            buscarFixtureEnLista: FIVE_DOLLAR.buscarFixtureEnLista,
+            extraerDatosEnVivoFixture: FIVE_DOLLAR.extraerDatosEnVivoFixture
         },
         predictor: {
             async analyzeMatch(input) {
@@ -166,7 +180,8 @@ function createHarness({
         },
         topTimeoutMs
     });
-    return { handler, sent, edited, analyzed, scoreboardCalls, dbCalls, events, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
+    const fiveDollarCalls = [];
+    return { handler, sent, edited, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
 }
 
 const FORBIDDEN_USER_TEXT = /λ|\bSOT\b|\bSnapshot\b|\bbaseline-v0\b|\bGF\b|\bGA\b|\bH2H\b|\bBTTS\b|\b5PJ\b|\bDNB\b|\bALTA\b|\bMEDIA\b|multimarket-v1|profit_1u|UTC|\[PAPER\]|Datos:|Rendimiento del modelo/i;
@@ -250,13 +265,14 @@ test('interactive commands, team search, callbacks, and read-only performance fl
     assert.match(harness.sent.at(-1).text, /EN VIVO/);
     const liveAnalysis = harness.sent.at(-1);
     const refresh = liveAnalysis.options.reply_markup.inline_keyboard;
-    assert.deepEqual(refresh, [[{ text: '🔄 Actualizar', callback_data: 'm:eng.1:403' }]]);
+    assert.deepEqual(refresh, [[{ text: '🔄 Actualizar', callback_data: 'r:eng.1:403' }]]);
     assert.ok(Buffer.byteLength(refresh[0][0].callback_data, 'utf8') <= 64);
     assert.equal(harness.analyzed.find(item => item.matchId === '403')?.leagueSlug, 'eng.1');
+    assert.equal(harness.analyzed.find(item => item.matchId === '403')?.bypassCache, false);
     await harness.handler({
         callback_query: {
             id: 'cb-refresh',
-            data: 'm:eng.1:403',
+            data: 'r:eng.1:403',
             message: {
                 chat: { id: 99 },
                 message_id: liveAnalysis.messageId,
@@ -267,11 +283,12 @@ test('interactive commands, team search, callbacks, and read-only performance fl
     });
     assert.equal(harness.edited.at(-1).messageId, liveAnalysis.messageId);
     assert.match(harness.edited.at(-1).text, /EN VIVO/);
-    assert.equal(harness.analyzed.filter(item => item.matchId === '403').length, 1);
+    assert.equal(harness.analyzed.filter(item => item.matchId === '403').length, 2);
+    assert.equal(harness.analyzed.at(-1).bypassCache, true);
     await harness.handler({
         callback_query: {
             id: 'cb-refresh-current',
-            data: 'm:eng.1:403',
+            data: 'r:eng.1:403',
             message: {
                 chat: { id: 99 },
                 message_id: liveAnalysis.messageId,
@@ -281,6 +298,7 @@ test('interactive commands, team search, callbacks, and read-only performance fl
         }
     });
     assert.equal(harness.edited.length, 1);
+    assert.equal(harness.analyzed.filter(item => item.matchId === '403').length, 3);
     for (const message of harness.sent) assertHumanText(message.text);
     assert.ok(allButtons(harness.sent).every(button => button.text !== 'Ver análisis'));
 });
@@ -517,7 +535,8 @@ test('live fixture pagination edits the original message and retains the total c
     const original = harness.sent[0];
     assert.match(original.text, /Partidos en vivo · página 1 de 2 \(13\)/);
     assert.deepEqual(original.options.reply_markup.inline_keyboard.at(-1), [
-        { text: 'Siguiente', callback_data: 'p:live:2' }
+        { text: 'Siguiente', callback_data: 'p:live:2' },
+        { text: '🔄 Actualizar', callback_data: 'v:1' }
     ]);
 
     await harness.handler({
@@ -534,8 +553,81 @@ test('live fixture pagination edits the original message and retains the total c
     assert.equal(harness.edited[0].messageId, original.messageId);
     assert.match(harness.edited[0].text, /Partidos en vivo · página 2 de 2 \(13\)/);
     assert.deepEqual(harness.edited[0].options.reply_markup.inline_keyboard.at(-1), [
-        { text: 'Anterior', callback_data: 'p:live:1' }
+        { text: 'Anterior', callback_data: 'p:live:1' },
+        { text: '🔄 Actualizar', callback_data: 'v:2' }
     ]);
+});
+
+test('/vivo and its refresh button bypass the prematch scoreboard cache', async () => {
+    const harness = createHarness();
+    await harness.handler({ message: { chat: { id: 99 }, text: '/hoy' } });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/vivo' } });
+    assert.equal(harness.scoreboardCalls.length, 2);
+    assert.equal(harness.scoreboardCalls[0].options, undefined);
+    assert.deepEqual(harness.scoreboardCalls[1].options, { bypassCache: true });
+    const liveMessage = harness.sent.at(-1);
+    assert.deepEqual(liveMessage.options.reply_markup.inline_keyboard.at(-1), [
+        { text: '🔄 Actualizar', callback_data: 'v:1' }
+    ]);
+
+    await harness.handler({
+        callback_query: {
+            id: 'refresh-live-list',
+            data: 'v:1',
+            message: {
+                chat: { id: 99 },
+                message_id: liveMessage.messageId,
+                reply_markup: liveMessage.options.reply_markup
+            }
+        }
+    });
+    assert.deepEqual(harness.scoreboardCalls.at(-1).options, { bypassCache: true });
+    assert.equal(harness.edited.at(-1).messageId, liveMessage.messageId);
+});
+
+test('5Dollar live feed overrides stale ESPN score and minute on /vivo', async () => {
+    const kickoff = new Date('2026-04-04T15:00:00Z');
+    const staleEspnFixture = fixture(403, 'Arsenal', 'Liverpool', {
+        esEnVivo: true,
+        estado: '68′',
+        fecha: kickoff,
+        local: { id: 'h-403', nombre: 'Arsenal', goles: 0, rojas: 0 },
+        visitante: { id: 'a-403', nombre: 'Liverpool', goles: 1, rojas: 0 }
+    });
+    const fiveDollarFixture = {
+        id: 'fd-403',
+        kickoff_ts: kickoff.getTime() / 1000,
+        status: 'in_play',
+        minute: 76,
+        score: { home: 1, away: 1 },
+        teams: { home: { name: 'Arsenal' }, away: { name: 'Liverpool' } }
+    };
+    const harness = createHarness({
+        fixtures: [staleEspnFixture],
+        fiveDollarKey: true,
+        fiveDollarFixtures: [fiveDollarFixture]
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/vivo' } });
+    assert.equal(harness.sent.at(-1).options.reply_markup.inline_keyboard[0][0].text,
+        "76' · Arsenal 1-1 Liverpool");
+    assert.deepEqual(harness.fiveDollarCalls[0], { soloEnVivo: true, opts: {} });
+});
+
+test('live analysis refresh bypasses caches and acknowledges unchanged Telegram edits cleanly', async () => {
+    const harness = createHarness({ editNotModified: true });
+    await harness.handler({
+        callback_query: {
+            id: 'refresh-no-change',
+            data: 'r:eng.1:403',
+            message: { chat: { id: 99 }, message_id: 44, text: 'previous rendered text' }
+        }
+    });
+    assert.equal(harness.analyzed.at(-1).bypassCache, true);
+    assert.ok(harness.dbCalls.some(call =>
+        call[0] === 'callback' && call[1] === 'refresh-no-change'
+        && call[2]?.text === 'Sin cambios todavía'));
+    assert.ok(allButtons(harness.sent).every(button =>
+        Buffer.byteLength(button.callback_data, 'utf8') <= 64));
 });
 
 test('free-text search with multiple team matches returns inline choices', async () => {
