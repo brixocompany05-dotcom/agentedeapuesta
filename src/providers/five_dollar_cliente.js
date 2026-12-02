@@ -14,6 +14,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const ODDS = require('./odds_feed');
 
 const BASE_URL = 'https://api.5dollarfootballapi.com/v1';
 const TTL_LISTA_MS = 10 * 60 * 1000;
@@ -336,15 +337,65 @@ function normalizarCuotasFiveDollar(oddsData) {
     const extraerDeBm = (bm) => {
         const bookmaker = String(bm?.slug || bm?.name || '').trim().toLowerCase() || null;
         const o = bm?.odds || {};
+        const markets = [];
+        const addMarket = (market_key, selection, line, price, phase, derived = false) => {
+            const value = numValido(price);
+            if (value === null || value <= 1 || !bookmaker) return;
+            markets.push({
+                market_key,
+                selection,
+                line: Number.isFinite(Number(line)) ? Number(line) : 0,
+                price: value,
+                bookmaker,
+                phase,
+                derived
+            });
+        };
+        const addOneXTwo = (values, phase) => {
+            const odds = {
+                H: numValido(values?.home),
+                D: numValido(values?.draw),
+                A: numValido(values?.away)
+            };
+            addMarket('1X2', 'home', 0, odds.H, phase);
+            addMarket('1X2', 'draw', 0, odds.D, phase);
+            addMarket('1X2', 'away', 0, odds.A, phase);
+            const derived = ODDS.derivarDe1X2(odds);
+            addMarket('DOUBLE_CHANCE', '1x', 0, derived.m1X, phase, true);
+            addMarket('DOUBLE_CHANCE', 'x2', 0, derived.mX2, phase, true);
+            const inverse = [odds.H, odds.D, odds.A].map(value => value > 1 ? 1 / value : 0);
+            const total = inverse.reduce((sum, value) => sum + value, 0);
+            addMarket('DOUBLE_CHANCE', '12', 0,
+                total ? 1 / ((inverse[0] + inverse[2]) / total) : null, phase, true);
+            addMarket('DNB', 'home', 0, derived.dnbL, phase, true);
+            addMarket('DNB', 'away', 0, derived.dnbV, phase, true);
+        };
+        const addBtts = (values, phase) => {
+            addMarket('BTTS', 'yes', 0, values?.yes, phase);
+            addMarket('BTTS', 'no', 0, values?.no, phase);
+        };
         const ox = o['1x2'] || {};
         const open1x2 = ox.opening || {};
         const close1x2 = ox.closing || {};
         const live1x2 = ox.inplay || {};
+        addOneXTwo(open1x2, 'opening');
+        addOneXTwo(close1x2, 'closing');
+        addOneXTwo(live1x2, 'inplay');
+        addBtts(o.btts?.opening, 'opening');
+        addBtts(o.btts?.closing, 'closing');
+        addBtts(o.btts?.inplay, 'inplay');
 
         const gl = o.goal_line || {};
         const glClose = gl.closing || gl.opening || {};
         const glOpen = gl.opening || {};
         const glLive = gl.inplay || {};
+        for (const phase of ['opening', 'closing', 'inplay']) {
+            const block = gl[phase];
+            const line = Number(block?.line);
+            if (!Number.isFinite(line)) continue;
+            addMarket('OVER_UNDER', 'over', line, block?.over, phase);
+            addMarket('OVER_UNDER', 'under', line, block?.under, phase);
+        }
 
         const buildTotalesMapa = (arr, fase) => {
             if (!Array.isArray(arr)) return null;
@@ -357,12 +408,15 @@ function normalizarCuotasFiveDollar(oddsData) {
                 const un = numValido(bloque?.under);
                 if (ov || un) {
                     mapa[String(lin)] = { Over: ov, Under: un, bookmaker };
+                    addMarket('OVER_UNDER', 'over', lin, ov, fase, false);
+                    addMarket('OVER_UNDER', 'under', lin, un, fase, false);
                 }
             }
             return Object.keys(mapa).length ? mapa : null;
         };
 
-        const mapaPre = buildTotalesMapa(o.goal_line_fixed, 'closing') || buildTotalesMapa(o.goal_line_fixed, 'opening') || {};
+        const mapaApertura = buildTotalesMapa(o.goal_line_fixed, 'opening') || {};
+        const mapaPre = buildTotalesMapa(o.goal_line_fixed, 'closing') || mapaApertura;
         const mapaLive = buildTotalesMapa(o.goal_line_fixed, 'inplay') || {};
 
         const glHalf = o.goal_line_half?.inplay || null;
@@ -370,6 +424,13 @@ function normalizarCuotasFiveDollar(oddsData) {
         if (glHalf && Number.isFinite(Number(glHalf.line))) {
             const ov = numValido(glHalf.over);
             const un = numValido(glHalf.under);
+            const halfMarket = Number(glHalf.line) === 0.5 ? 'HT_UNDER_0_5' : 'OVER_UNDER';
+            if (halfMarket === 'HT_UNDER_0_5') {
+                addMarket(halfMarket, 'under', glHalf.line, un, 'inplay');
+            } else {
+                addMarket(halfMarket, 'over', glHalf.line, ov, 'inplay');
+                addMarket(halfMarket, 'under', glHalf.line, un, 'inplay');
+            }
             if (ov || un) {
                 htTotalesPorLinea = {
                     [String(Number(glHalf.line))]: { Over: ov, Under: un, bookmaker }
@@ -432,6 +493,7 @@ function normalizarCuotasFiveDollar(oddsData) {
         return {
             proveedor: `5Dollar (${bm.name || bm.slug || 'bookmaker'})`,
             bookmaker,
+            markets,
             H, D, A,
             Over, Under, lineaTotales,
             Over15: par15?.Over ?? null, Under15: par15?.Under ?? null,
@@ -532,6 +594,7 @@ function normalizarCuotasFiveDollar(oddsData) {
 
     return {
         ...main,
+        markets: extraidos.flatMap(item => item.markets || []),
         lineaOverUnder: main.lineaTotales,
         movimientoPp,
         proveedores: ordenados.map(b => b.name || b.slug).filter(Boolean),

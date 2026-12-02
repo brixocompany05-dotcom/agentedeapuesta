@@ -70,6 +70,20 @@ async function initSchema(conn) {
     // Migraciones aditivas/idempotentes para bases ya creadas (SQLite y Turso).
     await ensureColumn(conn, 'model_predictions', 'reason_codes', 'TEXT');
     await ensureColumn(conn, 'model_predictions', 'bookmaker', 'TEXT');
+    for (const [column, definition] of [
+        ['conviction', 'TEXT'], ['mode', 'TEXT'], ['reasons_json', 'TEXT'],
+        ['status', 'TEXT'], ['settled_at', 'TEXT'],
+        ['settlement_basis', 'TEXT'], ['profit_1u', 'REAL']
+    ]) await ensureColumn(conn, 'model_predictions', column, definition);
+    await query(conn, "UPDATE model_predictions SET status = 'open' WHERE status IS NULL");
+    for (const [column, definition] of [
+        ['conviction', 'TEXT'], ['mode', 'TEXT'], ['reasons_json', 'TEXT']
+    ]) await ensureColumn(conn, 'alerts', column, definition);
+    for (const [column, definition] of [
+        ['derived', 'INTEGER NOT NULL DEFAULT 0'],
+        ['market_phase', 'TEXT'],
+        ['source_bookmaker', 'TEXT']
+    ]) await ensureColumn(conn, 'snapshot_markets', column, definition);
     await ensureColumn(conn, 'collector_runs', 'alerts_total', 'INTEGER DEFAULT 0');
     await ensureColumn(conn, 'collector_runs', 'alerts_open', 'INTEGER DEFAULT 0');
     // Fallback ESPN + escalera de presión (aditivas e idempotentes).
@@ -150,14 +164,16 @@ const ALERTS_COLUMNS = [
     'bookmaker', 'edge_pct', 'verdict', 'confidence', 'context_json',
     'reason_codes', 'model_version', 'data_quality', 'created_at',
     'valid_until', 'status', 'settled_at', 'settlement_basis', 'profit_1u',
-    'sent_at', 'send_attempts', 'send_error'
+    'sent_at', 'send_attempts', 'send_error', 'conviction', 'mode', 'reasons_json'
 ];
 
 const PREDICTIONS_COLUMNS = [
     'prediction_id', 'snapshot_id', 'match_id', 'market_key', 'selection',
     'line', 'minute', 'score_home', 'score_away', 'p_model', 'fair_odds',
     'min_odds', 'market_odds', 'bookmaker', 'edge_pct', 'passes_context', 'passes_price',
-    'verdict', 'model_version', 'reason_codes', 'context_json', 'created_at'
+    'verdict', 'model_version', 'reason_codes', 'context_json', 'created_at',
+    'conviction', 'mode', 'reasons_json', 'status', 'settled_at',
+    'settlement_basis', 'profit_1u'
 ];
 
 function alertsCreateSql(table = 'alerts') {
@@ -186,6 +202,9 @@ function alertsCreateSql(table = 'alerts') {
   reason_codes      TEXT,
   model_version     TEXT NOT NULL,
   data_quality      TEXT NOT NULL,
+  conviction        TEXT,
+  mode              TEXT,
+  reasons_json      TEXT,
   created_at        TEXT NOT NULL,
   valid_until       TEXT NOT NULL,
   status            TEXT NOT NULL DEFAULT 'open',
@@ -220,6 +239,13 @@ function predictionsCreateSql(table = 'model_predictions') {
   verdict         TEXT NOT NULL,
   model_version   TEXT NOT NULL,
   reason_codes    TEXT,
+  conviction      TEXT,
+  mode            TEXT,
+  reasons_json    TEXT,
+  status          TEXT NOT NULL DEFAULT 'open',
+  settled_at      TEXT,
+  settlement_basis TEXT,
+  profit_1u       REAL,
   context_json    TEXT NOT NULL,
   created_at      TEXT NOT NULL
 )`;
@@ -583,53 +609,90 @@ async function settleHTAlerts(conn, matchId, htHome, htAway) {
     ]);
 }
 
+function ftOutcomeSql() {
+    return `CASE
+        WHEN a.market_key = '1X2' AND upper(a.selection) = 'HOME' THEN CASE WHEN s.home > s.away THEN 'won' ELSE 'lost' END
+        WHEN a.market_key = '1X2' AND upper(a.selection) = 'DRAW' THEN CASE WHEN s.home = s.away THEN 'won' ELSE 'lost' END
+        WHEN a.market_key = '1X2' AND upper(a.selection) = 'AWAY' THEN CASE WHEN s.home < s.away THEN 'won' ELSE 'lost' END
+        WHEN a.market_key = 'DOUBLE_CHANCE' AND upper(a.selection) = '1X' THEN CASE WHEN s.home >= s.away THEN 'won' ELSE 'lost' END
+        WHEN a.market_key = 'DOUBLE_CHANCE' AND upper(a.selection) = 'X2' THEN CASE WHEN s.away >= s.home THEN 'won' ELSE 'lost' END
+        WHEN a.market_key = 'DOUBLE_CHANCE' AND upper(a.selection) = '12' THEN CASE WHEN s.home <> s.away THEN 'won' ELSE 'lost' END
+        WHEN a.market_key IN ('DNB', 'DNB_HOME', 'DNB_AWAY') THEN
+            CASE WHEN s.home = s.away THEN 'void'
+                 WHEN upper(a.selection) IN ('HOME', 'DNB_HOME') THEN CASE WHEN s.home > s.away THEN 'won' ELSE 'lost' END
+                 WHEN upper(a.selection) IN ('AWAY', 'DNB_AWAY') THEN CASE WHEN s.away > s.home THEN 'won' ELSE 'lost' END
+                 ELSE 'void' END
+        WHEN a.market_key = 'BTTS' AND upper(a.selection) = 'YES' THEN CASE WHEN s.home > 0 AND s.away > 0 THEN 'won' ELSE 'lost' END
+        WHEN a.market_key = 'BTTS' AND upper(a.selection) = 'NO' THEN CASE WHEN s.home = 0 OR s.away = 0 THEN 'won' ELSE 'lost' END
+        WHEN a.market_key IN ('OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
+             AND upper(a.selection) = 'OVER' AND s.home + s.away > a.line THEN 'won'
+        WHEN a.market_key IN ('OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
+             AND upper(a.selection) = 'UNDER' AND s.home + s.away < a.line THEN 'won'
+        WHEN a.market_key IN ('OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
+             AND s.home + s.away = a.line THEN 'void'
+        WHEN a.market_key IN ('OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5') THEN 'lost'
+        WHEN a.market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' AND lower(a.selection) = 'home'
+             THEN CASE WHEN s.home > a.line THEN 'won' ELSE 'lost' END
+        WHEN a.market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' AND lower(a.selection) = 'away'
+             THEN CASE WHEN s.away > a.line THEN 'won' ELSE 'lost' END
+        ELSE 'void'
+    END`;
+}
+
+async function settleOpenRowsAtFT(conn, table, idColumn, matchId, ft90Home, ft90Away) {
+    const home = Number(ft90Home);
+    const away = Number(ft90Away);
+    const settledAt = nowIso();
+    const outcome = ftOutcomeSql();
+    const cte = `WITH score(home, away) AS (VALUES (?, ?)),
+        outcomes AS (
+            SELECT a.${idColumn} AS row_id, ${outcome} AS result
+            FROM ${table} a CROSS JOIN score s
+            WHERE a.match_id = ? AND a.status = 'open'
+              AND a.market_key <> 'HT_UNDER_0_5'
+        )`;
+    return query(conn, `${cte}
+        UPDATE ${table}
+        SET status = (SELECT result FROM outcomes WHERE row_id = ${table}.${idColumn}),
+            profit_1u = CASE
+                WHEN (SELECT result FROM outcomes WHERE row_id = ${table}.${idColumn}) = 'void' THEN 0
+                WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL
+                WHEN (SELECT result FROM outcomes WHERE row_id = ${table}.${idColumn}) = 'won'
+                    THEN ROUND(market_odds - 1, 4)
+                WHEN (SELECT result FROM outcomes WHERE row_id = ${table}.${idColumn}) = 'lost' THEN -1
+                ELSE 0
+            END,
+            settled_at = ?,
+            settlement_basis = 'FT90_MULTIMARKET'
+        WHERE match_id = ? AND status = 'open'
+          AND market_key <> 'HT_UNDER_0_5'
+          AND EXISTS (SELECT 1 FROM outcomes WHERE row_id = ${table}.${idColumn})
+    `, [home, away, String(matchId), settledAt, String(matchId)]);
+}
+
 async function settleFTAlerts(conn, matchId, ft90Home, ft90Away) {
     if (ft90Home === null || ft90Away === null || ft90Home === undefined || ft90Away === undefined) {
         return voidOpenAlerts(conn, matchId, 'ft90_missing');
     }
-    const h = Number(ft90Home);
-    const a = Number(ft90Away);
+    return settleOpenRowsAtFT(conn, 'alerts', 'alert_id', matchId, ft90Home, ft90Away);
+}
+
+async function settleFTModelPredictions(conn, matchId, ft90Home, ft90Away) {
+    if (ft90Home === null || ft90Away === null || ft90Home === undefined || ft90Away === undefined) {
+        return voidOpenModelPredictions(conn, matchId, 'ft90_missing');
+    }
+    return settleOpenRowsAtFT(conn, 'model_predictions', 'prediction_id', matchId, ft90Home, ft90Away);
+}
+
+async function settleHTModelPredictions(conn, matchId, htHome, htAway) {
     return query(conn, `
-        UPDATE alerts
-        SET status = CASE
-                WHEN market_key = 'OVER_CURRENT_PLUS_0_5'
-                     AND (? + ?) > line THEN 'won'
-                WHEN market_key = 'OVER_CURRENT_PLUS_0_5'
-                     AND (? + ?) <= line THEN 'lost'
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5'
-                     AND selection = 'home' AND ? > line THEN 'won'
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5'
-                     AND selection = 'away' AND ? > line THEN 'won'
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' THEN 'lost'
-                ELSE 'void'
-            END,
-            profit_1u = CASE
-                WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL
-                WHEN market_key = 'OVER_CURRENT_PLUS_0_5'
-                     AND (? + ?) > line THEN ROUND(market_odds - 1, 4)
-                WHEN market_key = 'OVER_CURRENT_PLUS_0_5'
-                     AND (? + ?) <= line THEN -1
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5'
-                     AND selection = 'home' AND ? > line THEN ROUND(market_odds - 1, 4)
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5'
-                     AND selection = 'away' AND ? > line THEN ROUND(market_odds - 1, 4)
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' THEN -1
-                ELSE 0
-            END,
-            settled_at = ?,
-            settlement_basis = CASE
-                WHEN market_key = 'OVER_CURRENT_PLUS_0_5' THEN 'FT90_TOTAL_GT_LINE'
-                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' THEN 'FT90_TEAM_GT_LINE'
-                ELSE settlement_basis
-            END
-        WHERE match_id = ?
-          AND market_key IN ('OVER_CURRENT_PLUS_0_5','TEAM_OVER_CURRENT_PLUS_0_5')
-          AND status = 'open'
-    `, [
-        h, a, h, a, h, a,
-        h, a, h, a, h, a,
-        nowIso(), String(matchId)
-    ]);
+        UPDATE model_predictions
+        SET status = CASE WHEN ? = 0 AND ? = 0 THEN 'won' ELSE 'lost' END,
+            profit_1u = CASE WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL
+                WHEN ? = 0 AND ? = 0 THEN ROUND(market_odds - 1, 4) ELSE -1 END,
+            settled_at = ?, settlement_basis = 'HT_0_0'
+        WHERE match_id = ? AND market_key = 'HT_UNDER_0_5' AND status = 'open'
+    `, [Number(htHome), Number(htAway), Number(htHome), Number(htAway), nowIso(), String(matchId)]);
 }
 
 async function voidOpenAlerts(conn, matchId, reason) {
@@ -656,6 +719,26 @@ async function voidOpenAlertsForMarket(conn, matchId, marketKey, reason) {
             END,
             settled_at = ?,
             settlement_basis = COALESCE(settlement_basis, ?)
+        WHERE match_id = ? AND market_key = ? AND status = 'open'
+    `, [nowIso(), String(reason || 'void_market'), String(matchId), String(marketKey)]);
+}
+
+async function voidOpenModelPredictions(conn, matchId, reason) {
+    return query(conn, `
+        UPDATE model_predictions
+        SET status = 'void',
+            profit_1u = CASE WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL ELSE 0 END,
+            settled_at = ?, settlement_basis = ?
+        WHERE match_id = ? AND status = 'open'
+    `, [nowIso(), String(reason || 'void'), String(matchId)]);
+}
+
+async function voidOpenModelPredictionsForMarket(conn, matchId, marketKey, reason) {
+    return query(conn, `
+        UPDATE model_predictions
+        SET status = 'void',
+            profit_1u = CASE WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL ELSE 0 END,
+            settled_at = ?, settlement_basis = ?
         WHERE match_id = ? AND market_key = ? AND status = 'open'
     `, [nowIso(), String(reason || 'void_market'), String(matchId), String(marketKey)]);
 }
@@ -731,8 +814,12 @@ module.exports = {
     markAbandoned,
     settleHTAlerts,
     settleFTAlerts,
+    settleFTModelPredictions,
+    settleHTModelPredictions,
     voidOpenAlerts,
     voidOpenAlertsForMarket,
+    voidOpenModelPredictions,
+    voidOpenModelPredictionsForMarket,
     summary,
     acquireLock,
     releaseLock,

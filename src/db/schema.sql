@@ -137,6 +137,9 @@ CREATE TABLE IF NOT EXISTS snapshot_markets (
   suspended       INTEGER NOT NULL DEFAULT 0,
   implied_prob    REAL,
   source_ts_utc   TEXT,
+  derived         INTEGER NOT NULL DEFAULT 0,
+  market_phase    TEXT,
+  source_bookmaker TEXT,
   PRIMARY KEY (snapshot_id, market_key, selection, bookmaker)
 );
 
@@ -163,6 +166,13 @@ CREATE TABLE IF NOT EXISTS model_predictions (
   verdict         TEXT NOT NULL,
   model_version   TEXT NOT NULL,
   reason_codes    TEXT,
+  conviction      TEXT,
+  mode            TEXT,
+  reasons_json    TEXT,
+  status          TEXT NOT NULL DEFAULT 'open',
+  settled_at      TEXT,
+  settlement_basis TEXT,
+  profit_1u       REAL,
   context_json    TEXT NOT NULL,
   created_at      TEXT NOT NULL
 );
@@ -193,6 +203,9 @@ CREATE TABLE IF NOT EXISTS alerts (
   reason_codes      TEXT,
   model_version     TEXT NOT NULL,
   data_quality      TEXT NOT NULL,
+  conviction        TEXT,
+  mode              TEXT,
+  reasons_json      TEXT,
   created_at        TEXT NOT NULL,
   valid_until       TEXT NOT NULL,
   status            TEXT NOT NULL DEFAULT 'open',

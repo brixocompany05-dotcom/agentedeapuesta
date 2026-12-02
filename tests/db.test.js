@@ -71,6 +71,26 @@ function alertRow({ id, matchId = id, snapshotId, marketKey, selection, line, ma
     };
 }
 
+function predictionRow({ id, matchId, snapshotId, marketKey, selection, line, marketOdds = null }) {
+    return {
+        prediction_id: `pred-${id}`,
+        snapshot_id: snapshotId,
+        match_id: matchId,
+        market_key: marketKey,
+        selection,
+        line,
+        minute: 30,
+        score_home: 0,
+        score_away: 0,
+        p_model: 0.7,
+        market_odds: marketOdds,
+        verdict: 'ALERTA',
+        model_version: 'multimarket-v1',
+        context_json: '{}',
+        created_at: '2026-01-01T00:10:00.000Z'
+    };
+}
+
 async function insertAlert(conn, row) {
     await db.insertAlertIfAbsent(conn, row);
 }
@@ -242,6 +262,7 @@ test('liquidación SQL calcula profit_1u solo con market_odds > 1', async () => 
                 selection: 'under', line: 0.5, marketOdds: 1.8
             }));
         });
+
         await db.withTransaction(conn, async () => {
             await db.settleFTAlerts(conn, 'mprofit', 2, 0);
             await db.settleHTAlerts(conn, 'mprofit', 0, 0);
@@ -256,6 +277,75 @@ test('liquidación SQL calcula profit_1u solo con market_odds > 1', async () => 
         assert.equal(byId['alert-pn'].profit_1u, null);
         assert.equal(byId['alert-ph'].status, 'won');
         assert.equal(byId['alert-ph'].profit_1u, 0.8);
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('SQL liquida los cinco mercados en alerts y model_predictions', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const matchId = 'm-multimarket';
+        const sid = db.snapshotId(matchId, 'FT', 90);
+        const picks = [
+            ['1X2', 'HOME', 0, 'home'],
+            ['DOUBLE_CHANCE', '1X', 0, 'dc'],
+            ['DNB', 'HOME', 0, 'dnb'],
+            ['BTTS', 'YES', 0, 'btts'],
+            ['OVER_UNDER', 'OVER', 2.5, 'over']
+        ];
+        await db.upsertMatch(conn, matchRow(matchId));
+        await db.upsertSnapshot(conn, snapshotRow(matchId, sid, 90));
+        for (const [marketKey, selection, line, id] of picks) {
+            await insertAlert(conn, alertRow({
+                id, matchId, snapshotId: sid, marketKey, selection, line, marketOdds: 1.8
+            }));
+            await db.upsertPrediction(conn, predictionRow({
+                id, matchId, snapshotId: sid, marketKey, selection, line, marketOdds: 1.8
+            }));
+        }
+        await db.settleFTAlerts(conn, matchId, 2, 1);
+        await db.settleFTModelPredictions(conn, matchId, 2, 1);
+        const alerts = (await db.query(conn,
+            'SELECT market_key, selection, status, profit_1u FROM alerts WHERE match_id = ?', [matchId])).rows;
+        const predictions = (await db.query(conn,
+            'SELECT market_key, selection, status, profit_1u FROM model_predictions WHERE match_id = ?', [matchId])).rows;
+        for (const rows of [alerts, predictions]) {
+            assert.equal(rows.length, 5);
+            assert.ok(rows.every(row => row.status === 'won' && row.profit_1u === 0.8));
+        }
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('SQL DNB en empate liquida void con profit_1u cero incluso sin cuota', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const matchId = 'm-dnb-void';
+        const sid = db.snapshotId(matchId, 'FT', 90);
+        await db.upsertMatch(conn, matchRow(matchId));
+        await db.upsertSnapshot(conn, snapshotRow(matchId, sid, 90));
+        await insertAlert(conn, alertRow({
+            id: 'dnb-void', matchId, snapshotId: sid, marketKey: 'DNB', selection: 'HOME', line: 0
+        }));
+        await db.upsertPrediction(conn, predictionRow({
+            id: 'dnb-void', matchId, snapshotId: sid, marketKey: 'DNB', selection: 'HOME', line: 0
+        }));
+        await db.settleFTAlerts(conn, matchId, 1, 1);
+        await db.settleFTModelPredictions(conn, matchId, 1, 1);
+        const rows = (await db.query(conn,
+            'SELECT status, profit_1u FROM alerts WHERE match_id = ?', [matchId])).rows;
+        const predictions = (await db.query(conn,
+            'SELECT status, profit_1u FROM model_predictions WHERE match_id = ?', [matchId])).rows;
+        for (const row of [...rows, ...predictions]) {
+            assert.equal(row.status, 'void');
+            assert.equal(row.profit_1u, 0);
+        }
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
@@ -315,6 +405,43 @@ test('migración aditiva de columnas es idempotente en SQLite', async () => {
         assert.ok(predCols.includes('reason_codes'));
         assert.ok(runCols.includes('alerts_total'));
         assert.ok(runCols.includes('alerts_open'));
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('migración aditiva multimercado conserva filas existentes', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const matchId = 'migration-match';
+        const sid = db.snapshotId(matchId, '1H', 15);
+        await db.upsertMatch(conn, matchRow(matchId));
+        await db.upsertSnapshot(conn, snapshotRow(matchId, sid, 15));
+        await db.upsertPrediction(conn, predictionRow({
+            id: 'migration-existing', matchId, snapshotId: sid,
+            marketKey: 'OVER_UNDER', selection: 'OVER', line: 2.5
+        }));
+        await conn.query('ALTER TABLE model_predictions DROP COLUMN conviction');
+        await conn.query('ALTER TABLE model_predictions DROP COLUMN mode');
+        await conn.query('ALTER TABLE model_predictions DROP COLUMN reasons_json');
+        await conn.query('ALTER TABLE model_predictions DROP COLUMN status');
+        await conn.query('ALTER TABLE alerts DROP COLUMN conviction');
+        await conn.query('ALTER TABLE alerts DROP COLUMN mode');
+        await conn.query('ALTER TABLE alerts DROP COLUMN reasons_json');
+        await conn.query('ALTER TABLE snapshot_markets DROP COLUMN derived');
+        await conn.query('ALTER TABLE snapshot_markets DROP COLUMN market_phase');
+        await conn.query('ALTER TABLE snapshot_markets DROP COLUMN source_bookmaker');
+        await db.initSchema(conn);
+        const prediction = (await db.query(conn,
+            'SELECT prediction_id, market_key, status FROM model_predictions WHERE prediction_id = ?',
+            ['pred-migration-existing'])).rows[0];
+        const marketColumns = (await db.query(conn, 'PRAGMA table_info(snapshot_markets)')).rows.map(row => row.name);
+        assert.equal(prediction.prediction_id, 'pred-migration-existing');
+        assert.equal(prediction.market_key, 'OVER_UNDER');
+        assert.equal(prediction.status, 'open');
+        assert.ok(marketColumns.includes('source_bookmaker'));
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

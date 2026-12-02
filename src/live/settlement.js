@@ -72,11 +72,59 @@ function settleAbandoned(marketOdds = null) {
 
 function settleByMarket(marketKey, selection, line, scores) {
     const odds = _finite(scores?.marketOdds);
-    if (marketKey === 'OVER_CURRENT_PLUS_0_5') {
-        return settleM1(line, scores?.ft90Home, scores?.ft90Away, odds);
-    }
+    const key = String(marketKey || '').toUpperCase();
+    const pick = String(selection || '').toUpperCase();
+    const home = _finite(scores?.ft90Home);
+    const away = _finite(scores?.ft90Away);
+    const total = home === null || away === null ? null : home + away;
+    const threshold = _finite(line);
+
     if (marketKey === 'HT_UNDER_0_5') {
+        if (pick && pick !== 'UNDER') return _void(odds);
         return settleM2(scores?.htHome, scores?.htAway, odds);
+    }
+    if (home === null || away === null) return _void(odds);
+
+    if (key === '1X2') {
+        const status = pick === 'HOME' ? (home > away ? 'won' : 'lost')
+            : pick === 'DRAW' ? (home === away ? 'won' : 'lost')
+                : pick === 'AWAY' ? (home < away ? 'won' : 'lost') : 'void';
+        return _result(status, odds);
+    }
+    if (key === 'DOUBLE_CHANCE') {
+        const won = pick === '1X' ? home >= away
+            : pick === 'X2' ? away >= home
+                : pick === '12' ? home !== away : null;
+        return won === null ? _void(odds) : (won ? _won(odds) : _loss(odds));
+    }
+    if (key === 'DNB' || key === 'DNB_HOME' || key === 'DNB_AWAY') {
+        const side = key === 'DNB_HOME' ? 'HOME' : key === 'DNB_AWAY' ? 'AWAY' : pick;
+        if (home === away) return { status: 'void', profit_1u: 0 };
+        const won = side === 'HOME' ? home > away : side === 'AWAY' ? away > home : null;
+        return won === null ? _void(odds) : (won ? _won(odds) : _loss(odds));
+    }
+    if (key === 'BTTS') {
+        const bothScored = home > 0 && away > 0;
+        const won = pick === 'YES' ? bothScored : pick === 'NO' ? !bothScored : null;
+        return won === null ? _void(odds) : (won ? _won(odds) : _loss(odds));
+    }
+    if (key === 'OVER_UNDER') {
+        if (threshold === null || total === null) return _void(odds);
+        if (total === threshold) return _void(odds);
+        const won = pick === 'OVER' ? total > threshold
+            : pick === 'UNDER' ? total < threshold : null;
+        return won === null ? _void(odds) : (won ? _won(odds) : _loss(odds));
+    }
+    if (marketKey === 'OVER_CURRENT_PLUS_0_5') {
+        if (pick === 'UNDER') return total < threshold ? _won(odds) : _loss(odds);
+        return settleM1(line, home, away, odds);
+    }
+    if (marketKey === 'OVER_CURRENT_PLUS_1_5') {
+        if (threshold === null || total === null) return _void(odds);
+        if (total === threshold) return _void(odds);
+        return pick === 'UNDER'
+            ? (total < threshold ? _won(odds) : _loss(odds))
+            : (total > threshold ? _won(odds) : _loss(odds));
     }
     if (marketKey === 'TEAM_OVER_CURRENT_PLUS_0_5') {
         return settleM3(selection, line, scores?.ft90Home, scores?.ft90Away, odds);

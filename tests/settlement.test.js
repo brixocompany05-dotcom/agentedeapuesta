@@ -48,3 +48,23 @@ test('profit_1u se calcula con market_odds válido y queda null sin cuota', () =
     assert.equal(S.settleByMarket('OVER_CURRENT_PLUS_0_5', 'over', 1.5, scores).profit_1u, 0.25);
     assert.equal(S.settleByMarket('HT_UNDER_0_5', 'under', 0.5, scores).profit_1u, 0.25);
 });
+
+test('liquida 1X2, doble oportunidad, DNB, BTTS y totales con push correcto', () => {
+    const scores = { ft90Home: 2, ft90Away: 1, marketOdds: 1.8 };
+    assert.deepEqual(S.settleByMarket('1X2', 'HOME', 0, scores), { status: 'won', profit_1u: 0.8 });
+    assert.equal(S.settleByMarket('1X2', 'DRAW', 0, scores).status, 'lost');
+    assert.equal(S.settleByMarket('DOUBLE_CHANCE', '1X', 0, scores).status, 'won');
+    assert.equal(S.settleByMarket('DOUBLE_CHANCE', 'X2', 0, scores).status, 'lost');
+    assert.equal(S.settleByMarket('DNB', 'HOME', 0, scores).status, 'won');
+    assert.equal(S.settleByMarket('BTTS', 'YES', 0, scores).status, 'won');
+    assert.equal(S.settleByMarket('BTTS', 'NO', 0, scores).status, 'lost');
+    assert.equal(S.settleByMarket('OVER_UNDER', 'OVER', 2.5, scores).status, 'won');
+    assert.equal(S.settleByMarket('OVER_UNDER', 'UNDER', 2.5, scores).status, 'lost');
+    assert.deepEqual(S.settleByMarket('OVER_UNDER', 'OVER', 3, scores), { status: 'void', profit_1u: 0 });
+    assert.deepEqual(S.settleByMarket('DNB', 'HOME', 0, { ...scores, ft90Away: 2 }), {
+        status: 'void', profit_1u: 0
+    });
+    assert.deepEqual(S.settleByMarket('DNB', 'HOME', 0, {
+        ft90Home: 1, ft90Away: 1
+    }), { status: 'void', profit_1u: 0 });
+});

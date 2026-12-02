@@ -25,9 +25,11 @@ const crypto = require('crypto');
 
 const db = require('../db/db');
 const metrics = require('./metrics');
-const modelBaseline = require('./model_baseline');
 const alerts = require('./alerts');
 const ESPN = require('../providers/espn_cliente');
+const { estimatePrematch } = require('../engine/prematch_model');
+const { estimateLive } = require('../engine/live_model');
+const { buildVerdict } = require('../engine/verdict');
 
 const P1 = new Set([
     'eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1',
@@ -618,12 +620,12 @@ function validEvaluation(evaluation) {
     // model_predictions en cada tick.
     if (evaluation.is_diagnostic) return false;
     const p = Number(evaluation.p_model);
-    return Number.isFinite(p) && p > 0
+    return Number.isFinite(p) && p > 0 && p <= 1
         && ['ALERTA', 'NO_ALERTA'].includes(evaluation.verdict);
 }
 
 function marketPriceKey(marketKey, selection, line) {
-    return `${marketKey}|${selection}|${Number(line)}`;
+    return `${marketKey}|${String(selection).toLowerCase()}|${Number(line)}`;
 }
 
 function edgePct(price, pModel) {
@@ -642,9 +644,57 @@ function edgePct(price, pModel) {
  */
 function buildMarketRows(snapshot, info) {
     const live = info?.cuotas?.live;
-    if (!live) return [];
     const rows = [];
     const capturedAt = snapshot.captured_at_utc || nowIso();
+    const markets = Array.isArray(info?.cuotas?.markets) ? info.cuotas.markets : [];
+    for (const market of markets) {
+        const sourceBookmaker = String(market.bookmaker || '').trim();
+        if (!sourceBookmaker) continue;
+        const line = num(market.line) ?? 0;
+        const phase = String(market.phase || 'unknown');
+        const uniqueBookmaker = `${sourceBookmaker}@${phase}:${line}`;
+        rows.push({
+            snapshot_id: snapshot.snapshot_id,
+            match_id: snapshot.match_id,
+            market_key: market.market_key,
+            selection: market.selection,
+            line,
+            price: num(market.price),
+            bookmaker: uniqueBookmaker,
+            source_bookmaker: sourceBookmaker,
+            market_phase: phase,
+            derived: market.derived ? 1 : 0,
+            suspended: 0,
+            implied_prob: num(market.price) > 1 ? Number((1 / Number(market.price)).toFixed(6)) : null,
+            source_ts_utc: info?.cuotas?.capturadoEn || capturedAt
+        });
+    }
+
+    const total = (num(snapshot.score_home) ?? 0) + (num(snapshot.score_away) ?? 0);
+    for (const market of markets) {
+        if (market.phase !== 'inplay' || market.market_key !== 'OVER_UNDER') continue;
+        const line = num(market.line);
+        if (line !== total + 1.5) continue;
+        const alias = 'OVER_CURRENT_PLUS_1_5';
+        const sourceBookmaker = String(market.bookmaker || '').trim();
+        if (!sourceBookmaker) continue;
+        rows.push({
+            snapshot_id: snapshot.snapshot_id,
+            match_id: snapshot.match_id,
+            market_key: alias,
+            selection: market.selection,
+            line,
+            price: num(market.price),
+            bookmaker: `${sourceBookmaker}@inplay:${line}`,
+            source_bookmaker: sourceBookmaker,
+            market_phase: 'inplay',
+            derived: 0,
+            suspended: 0,
+            implied_prob: num(market.price) > 1 ? Number((1 / Number(market.price)).toFixed(6)) : null,
+            source_ts_utc: info?.cuotas?.capturadoEn || capturedAt
+        });
+    }
+    if (!live) return rows;
     const pushLine = (marketKey, keyLine, entry) => {
         if (!entry || typeof entry !== 'object') return;
         const bookmaker = String(entry.bookmaker || '').trim();
@@ -661,6 +711,9 @@ function buildMarketRows(snapshot, info) {
                 line: lineNum,
                 price,
                 bookmaker,
+                source_bookmaker: bookmaker,
+                market_phase: 'inplay',
+                derived: 0,
                 suspended: 0,
                 implied_prob: price > 1 ? Number((1 / price).toFixed(6)) : null,
                 source_ts_utc: info?.cuotas?.capturadoEn || capturedAt
@@ -676,7 +729,11 @@ function buildMarketRows(snapshot, info) {
     const mapaM2 = live.fiveDollarHtTotalesPorLinea || null;
     if (mapaM2 && mapaM2['0.5']) pushLine('HT_UNDER_0_5', 0.5, mapaM2['0.5']);
 
-    return rows;
+    const unique = new Map();
+    for (const row of rows) {
+        unique.set([row.market_key, row.selection, row.line, row.bookmaker].join('|'), row);
+    }
+    return [...unique.values()];
 }
 
 async function persist(dbConn, matchRow, snapshot, {
@@ -702,8 +759,17 @@ async function persist(dbConn, matchRow, snapshot, {
         for (const marketRow of marketRows) {
             await db.upsertMarket(dbConn, marketRow);
         }
-        const marketIndex = new Map(marketRows.map(m =>
-            [marketPriceKey(m.market_key, m.selection, m.line), m]));
+        const marketIndex = new Map();
+        for (const row of marketRows) {
+            const key = marketPriceKey(row.market_key, row.selection, row.line);
+            const previous = marketIndex.get(key);
+            if (!previous || row.market_phase === 'inplay' || previous.market_phase !== 'inplay') {
+                marketIndex.set(key, {
+                    ...row,
+                    bookmaker: row.source_bookmaker || row.bookmaker
+                });
+            }
+        }
 
         const createdAlerts = [];
         let predictionsWritten = 0;
@@ -737,7 +803,7 @@ async function persist(dbConn, matchRow, snapshot, {
                         match_id: snapshot.match_id,
                         market_key: evaluation.market_key,
                         selection: evaluation.selection,
-                        line: evaluation.line,
+                        line: num(evaluation.line) ?? 0,
                         minute: snapshot.minute,
                         score_home: snapshot.score_home,
                         score_away: snapshot.score_away,
@@ -747,6 +813,9 @@ async function persist(dbConn, matchRow, snapshot, {
                         edge_pct: edgePct(market?.price, evaluation.p_model),
                         passes_context: evaluation.passes_context ? 1 : 0,
                         verdict: evaluation.verdict,
+                        conviction: evaluation.conviction || null,
+                        mode: evaluation.mode || null,
+                        reasons_json: JSON.stringify(evaluation.reasons || []),
                         model_version: evaluation.model_version,
                         reason_codes: JSON.stringify(evaluation.reason_codes || []),
                         context_json: JSON.stringify(market
@@ -757,7 +826,9 @@ async function persist(dbConn, matchRow, snapshot, {
                     await db.upsertPrediction(dbConn, predictionRow);
 
                     let alertRow = null;
-                    if (evaluation.verdict === 'ALERTA') {
+                    if (evaluation.verdict === 'ALERTA'
+                        && (evaluation.model_version !== 'multimarket-v1'
+                            || (evaluation.conviction === 'ALTA' && Number(market?.price) > 1.10))) {
                         const limit = await alerts.checkRateLimit(dbConn, {
                             matchId: snapshot.match_id,
                             marketKey: evaluation.market_key,
@@ -790,9 +861,11 @@ async function persist(dbConn, matchRow, snapshot, {
         if (abandoned) {
             await db.markAbandoned(dbConn, matchRow.match_id, snapshot.captured_at_utc);
             await db.voidOpenAlerts(dbConn, matchRow.match_id, 'abandoned');
+            await db.voidOpenModelPredictions(dbConn, matchRow.match_id, 'abandoned');
         } else if (settleHT) {
             await db.updateMatchHT(dbConn, matchRow.match_id, settleHT.home, settleHT.away, snapshot.captured_at_utc);
             await db.settleHTAlerts(dbConn, matchRow.match_id, settleHT.home, settleHT.away);
+            await db.settleHTModelPredictions(dbConn, matchRow.match_id, settleHT.home, settleHT.away);
         } else if (settleFT) {
             await db.updateMatchFT(dbConn, matchRow.match_id, {
                 ftHome: settleFT.ftHome,
@@ -809,10 +882,13 @@ async function persist(dbConn, matchRow, snapshot, {
                 // El loop no capturó el HT: M2 no se puede liquidar y no debe
                 // quedar abierta para siempre.
                 await db.voidOpenAlertsForMarket(dbConn, matchRow.match_id, 'HT_UNDER_0_5', 'ht_missing_at_ft90');
+                await db.voidOpenModelPredictionsForMarket(dbConn, matchRow.match_id, 'HT_UNDER_0_5', 'ht_missing_at_ft90');
             } else {
                 await db.settleHTAlerts(dbConn, matchRow.match_id, merged.ht_home, merged.ht_away);
+                await db.settleHTModelPredictions(dbConn, matchRow.match_id, merged.ht_home, merged.ht_away);
             }
             await db.settleFTAlerts(dbConn, matchRow.match_id, settleFT.ft90Home, settleFT.ft90Away);
+            await db.settleFTModelPredictions(dbConn, matchRow.match_id, settleFT.ft90Home, settleFT.ft90Away);
         }
         return {
             alerts: createdAlerts,
@@ -876,9 +952,86 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
     let evaluationError = null;
     if (!warm) {
         try {
-            evaluations = modelBaseline.evaluateSnapshot(snapshot, {
-                recentGoalOrRed: recent
+            const tableHome = info.tabla?.local || null;
+            const tableAway = info.tabla?.visita || null;
+            const standingRow = row => row ? ({
+                gamesPlayed: row.gamesPlayed,
+                pointsFor: row.pointsFor,
+                pointsAgainst: row.pointsAgainst
+            }) : null;
+            const openingOdds = info.cuotas?.apertura || {
+                H: matchRow.open_home, D: matchRow.open_draw, A: matchRow.open_away
+            };
+            const prior = estimatePrematch({
+                standings: {
+                    home: tableHome,
+                    away: tableAway,
+                    entries: [standingRow(tableHome), standingRow(tableAway)].filter(Boolean)
+                },
+                openingOdds,
+                dataQuality: snapshot.data_quality
             });
+            const dataQuality = prior.source !== 'none'
+                ? (snapshot.data_quality === 'complete' && prior.source.startsWith('standings') ? 'complete' : 'partial')
+                : 'minimal';
+            const live = estimateLive({
+                prior,
+                minute: snapshot.minute,
+                scoreHome: snapshot.score_home,
+                scoreAway: snapshot.score_away,
+                redCardsHome: snapshot.red_home,
+                redCardsAway: snapshot.red_away,
+                stats: {
+                    shotsOnTargetHome: snapshot.sot_home,
+                    shotsOnTargetAway: snapshot.sot_away,
+                    possessionHome: snapshot.possession_home,
+                    possessionAway: snapshot.possession_away
+                },
+                deltas: {
+                    delta_sot_home_10: snapshot.delta_sot_home_10,
+                    delta_sot_away_10: snapshot.delta_sot_away_10,
+                    delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
+                    delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10
+                },
+                liveStatsAvailable: snapshot.data_quality !== 'missing'
+            });
+            const verdict = buildVerdict({
+                mode: 'live',
+                lambdaHome: live.lambda_home_remaining ?? 0,
+                lambdaAway: live.lambda_away_remaining ?? 0,
+                scoreHome: snapshot.score_home,
+                scoreAway: snapshot.score_away,
+                dataQuality,
+                match: {
+                    matchId: matchRow.match_id,
+                    leagueSlug: matchRow.league_id,
+                    home: { name: matchRow.home_team },
+                    away: { name: matchRow.away_team },
+                    minute: snapshot.minute,
+                    score: { home: snapshot.score_home, away: snapshot.score_away }
+                },
+                sourceFlags: { prior: prior.source, liveStats: snapshot.data_quality !== 'missing' }
+            });
+            evaluations = Object.values(verdict.markets).flatMap(group => group === verdict.markets.OVER_UNDER
+                ? Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER])
+                : Object.values(group)).map(pick => ({
+                ...pick,
+                line: num(pick.line) ?? 0,
+                p_model: pick.probability,
+                verdict: pick.conviction === 'ALTA' ? 'ALERTA' : 'NO_ALERTA',
+                confidence: pick.conviction,
+                mode: verdict.mode,
+                reasons: verdict.reasons,
+                reason_codes: pick.blocked_reason ? [pick.blocked_reason] : [],
+                context: {
+                    data_quality: dataQuality,
+                    score_home: snapshot.score_home,
+                    score_away: snapshot.score_away,
+                    minute: snapshot.minute,
+                    recent_goal_or_red: recent
+                },
+                model_version: verdict.model_version
+            }));
         } catch (err) {
             evaluationError = err.message;
             evaluations = [];
@@ -1049,7 +1202,14 @@ async function runCycle(dbConn, opts = {}) {
     }
 
     try {
-        await modelBaseline.ensureModel(dbConn);
+        await db.ensureModelRegistry(dbConn, {
+            model_version: 'multimarket-v1',
+            created_at: nowIso(),
+            train_n: null,
+            params_json: JSON.stringify({ engine: 'Poisson-Dixon-Coles', max_goals: 8, rho: -0.1 }),
+            active: 1
+        });
+        await db.query(dbConn, "UPDATE model_registry SET active = CASE WHEN model_version = 'multimarket-v1' THEN 1 ELSE 0 END");
     } catch (err) {
         errors.push(`model_registry: ${err.message}`);
     }

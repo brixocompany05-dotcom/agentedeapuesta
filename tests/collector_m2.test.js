@@ -223,7 +223,7 @@ function infoSinFotmob(minute) {
     };
 }
 
-test('sin FotMob: presión ESPN fallback, M2 alerta y se pasa omitirAlineaciones', async () => {
+test('sin FotMob: presión ESPN fallback, multimercado persiste y no alerta sin cuota', async () => {
     process.env.LA_DRY_RUN = '1';
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);
@@ -254,7 +254,8 @@ test('sin FotMob: presión ESPN fallback, M2 alerta y se pasa omitirAlineaciones
         assert.equal(hot.skipped, false);
         assert.equal(hot.delta_quality, 'exact');
         assert.equal(hot.quality, 'complete');
-        assert.equal(hot.alerts, 1);
+        assert.equal(hot.predictions > 0, true);
+        assert.equal(hot.alerts, 0);
         assert.equal(seenOpts.omitirAlineaciones, true);
 
         const snap = (await db.query(conn,
@@ -268,15 +269,9 @@ test('sin FotMob: presión ESPN fallback, M2 alerta y se pasa omitirAlineaciones
         assert.equal(snap.espn_shots_in_box_home, 1);
 
         const pred = (await db.query(conn,
-            'SELECT verdict, context_json FROM model_predictions WHERE market_key = ? ORDER BY created_at DESC LIMIT 1',
-            ['HT_UNDER_0_5'])).rows[0];
-        assert.equal(pred.verdict, 'ALERTA');
-        assert.equal(JSON.parse(pred.context_json).pressure_source, 'espn_fallback_text');
-
-        const alertRow = (await db.query(conn,
-            'SELECT confidence FROM alerts WHERE market_key = ? ORDER BY created_at DESC LIMIT 1',
-            ['HT_UNDER_0_5'])).rows[0];
-        assert.equal(alertRow.confidence, 'MEDIA');
+            "SELECT model_version, mode FROM model_predictions WHERE model_version = 'multimarket-v1' ORDER BY created_at DESC LIMIT 1")).rows[0];
+        assert.equal(pred.model_version, 'multimarket-v1');
+        assert.equal(pred.mode, 'live');
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

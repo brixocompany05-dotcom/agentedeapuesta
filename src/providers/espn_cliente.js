@@ -749,6 +749,9 @@ async function obtenerTablaLigaESPN(ligaId, idLocal = null, nombreLocal = '', id
             wins: num(statVal('wins')),
             ties: num(statVal('ties')),
             losses: num(statVal('losses')),
+            pointsFor: num(statVal('pointsFor')),
+            pointsAgainst: num(statVal('pointsAgainst')),
+            pointDifferential: num(statVal('pointDifferential')),
             diff: statVal('pointDifferential') || null,
             totalEquipos: entries.length || null
         };
@@ -761,6 +764,235 @@ async function obtenerTablaLigaESPN(ligaId, idLocal = null, nombreLocal = '', id
         visita,
         motivacion: describirMotivacionTabla(local, visita, nombreLocal, nombreVisita)
     };
+}
+
+function statNumber(entry, key) {
+    const stat = entry?.stats?.find(item => item.name === key || item.abbreviation === key);
+    return num(stat?.value ?? stat?.displayValue);
+}
+
+function normalizeStandingEntry(entry) {
+    return {
+        teamId: entry?.team?.id ? String(entry.team.id) : null,
+        teamName: entry?.team?.displayName || entry?.team?.shortDisplayName || null,
+        rank: statNumber(entry, 'rank'),
+        points: statNumber(entry, 'points'),
+        gamesPlayed: statNumber(entry, 'gamesPlayed'),
+        wins: statNumber(entry, 'wins'),
+        ties: statNumber(entry, 'ties'),
+        losses: statNumber(entry, 'losses'),
+        pointsFor: statNumber(entry, 'pointsFor'),
+        pointsAgainst: statNumber(entry, 'pointsAgainst'),
+        pointDifferential: statNumber(entry, 'pointDifferential')
+    };
+}
+
+function completedScheduleMatches(payload, teamId, now = Date.now()) {
+    const events = Array.isArray(payload?.events) ? payload.events : [];
+    let officialFilterDegraded = false;
+    const matches = [];
+    for (const event of events) {
+        const competition = event?.competitions?.[0];
+        const competitors = competition?.competitors || [];
+        const home = competitors.find(item => item.homeAway === 'home');
+        const away = competitors.find(item => item.homeAway === 'away');
+        const status = competition?.status?.type || event?.status?.type || {};
+        const isFinal = Boolean(status.completed || status.state === 'post');
+        const dateMs = Date.parse(event?.date || competition?.date || '');
+        if (!home || !away || !isFinal || !Number.isFinite(dateMs) || dateMs > now) continue;
+
+        const competitionType = competition?.type?.name || competition?.type?.type
+            || (typeof competition?.type === 'string' ? competition.type : '');
+        const competitionName = `${competitionType} ${competition?.name || ''} ${competition?.league?.name || ''} ${competition?.league?.slug || ''} ${event?.name || ''}`;
+        if (/\bfriendly|preseason|exhibition\b/i.test(competitionName)) continue;
+        if (!competitionType) officialFilterDegraded = true;
+
+        const homeId = String(home.team?.id || '');
+        const awayId = String(away.team?.id || '');
+        if (String(teamId) !== homeId && String(teamId) !== awayId) continue;
+        const homeGoals = num(home.score?.value ?? home.score);
+        const awayGoals = num(away.score?.value ?? away.score);
+        if (homeGoals === null || awayGoals === null) continue;
+        const isHome = String(teamId) === homeId;
+        matches.push({
+            date: dateMs,
+            teamIsHome: isHome,
+            goalsFor: isHome ? homeGoals : awayGoals,
+            goalsAgainst: isHome ? awayGoals : homeGoals
+        });
+    }
+    matches.sort((a, b) => a.date - b.date);
+    const recent = matches.slice(-10);
+    const summarize = list => ({
+        games: list.length,
+        goalsFor: list.length ? Number((list.reduce((sum, item) => sum + item.goalsFor, 0) / list.length).toFixed(3)) : null,
+        goalsAgainst: list.length ? Number((list.reduce((sum, item) => sum + item.goalsAgainst, 0) / list.length).toFixed(3)) : null
+    });
+    return {
+        matches: recent,
+        overall: summarize(recent),
+        home: summarize(recent.filter(item => item.teamIsHome)),
+        away: summarize(recent.filter(item => !item.teamIsHome)),
+        officialFilterDegraded
+    };
+}
+
+function extractH2H(summary, homeTeamId, awayTeamId) {
+    const series = Array.isArray(summary?.seasonseries) ? summary.seasonseries : [];
+    const events = series.flatMap(item => Array.isArray(item?.events) ? item.events : []);
+    const matches = [];
+    for (const event of events) {
+        const competition = event?.competitions?.[0];
+        const competitors = competition?.competitors || event?.competitors || [];
+        const home = competitors.find(item => item.homeAway === 'home');
+        const away = competitors.find(item => item.homeAway === 'away');
+        if (!home || !away || !(competition?.status?.type?.completed || event?.status?.type?.completed)) continue;
+        const homeGoals = num(home.score?.value ?? home.score);
+        const awayGoals = num(away.score?.value ?? away.score);
+        if (homeGoals === null || awayGoals === null) continue;
+        const homeId = String(home.team?.id || home.id || '');
+        const awayId = String(away.team?.id || away.id || '');
+        if (homeId === String(homeTeamId) && awayId === String(awayTeamId)) {
+            matches.push({ homeGoals, awayGoals });
+        } else if (homeId === String(awayTeamId) && awayId === String(homeTeamId)) {
+            matches.push({ homeGoals: awayGoals, awayGoals: homeGoals });
+        }
+    }
+    const total = matches.length;
+    const winsHome = matches.filter(item => item.homeGoals > item.awayGoals).length;
+    const draws = matches.filter(item => item.homeGoals === item.awayGoals).length;
+    const winsAway = matches.filter(item => item.homeGoals < item.awayGoals).length;
+    const btts = matches.filter(item => item.homeGoals > 0 && item.awayGoals > 0).length;
+    return {
+        total,
+        goalsAverage: total ? Number((matches.reduce((sum, item) => sum + item.homeGoals + item.awayGoals, 0) / total).toFixed(3)) : null,
+        bttsPct: total ? Number((btts / total).toFixed(4)) : null,
+        homeWins: winsHome,
+        draws,
+        awayWins: winsAway,
+        gfHome: total ? Number((matches.reduce((sum, item) => sum + item.homeGoals, 0) / total).toFixed(3)) : null,
+        gfAway: total ? Number((matches.reduce((sum, item) => sum + item.awayGoals, 0) / total).toFixed(3)) : null
+    };
+}
+
+async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamId } = {}, options = {}) {
+    if (!matchId) throw new Error('matchId is required');
+    const fetchImpl = options.fetchImpl || globalThis.fetch;
+    const getJson = async url => {
+        const response = await fetchImpl(url);
+        if (!response?.ok) throw new Error(`ESPN HTTP ${response?.status || 'no_response'}`);
+        return response.json();
+    };
+    const summaryUrl = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(matchId)}`;
+    const [summaryResult, homeScheduleResult, awayScheduleResult, standingsResult] = await Promise.allSettled([
+        getJson(summaryUrl),
+        homeTeamId ? getJson(`https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(homeTeamId)}/schedule`) : Promise.resolve(null),
+        awayTeamId ? getJson(`https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(awayTeamId)}/schedule`) : Promise.resolve(null),
+        leagueSlug ? getJson(`https://site.web.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(leagueSlug)}/standings`) : Promise.resolve(null)
+    ]);
+    const summary = summaryResult.status === 'fulfilled' ? summaryResult.value : null;
+    const competition = summary?.header?.competitions?.[0];
+    const competitors = competition?.competitors || [];
+    const home = competitors.find(item => item.homeAway === 'home') || null;
+    const away = competitors.find(item => item.homeAway === 'away') || null;
+    const resolvedHomeId = String(homeTeamId || home?.id || home?.team?.id || '');
+    const resolvedAwayId = String(awayTeamId || away?.id || away?.team?.id || '');
+    const resolvedLeague = leagueSlug || summary?.header?.league?.slug || null;
+    const standingPayload = standingsResult.status === 'fulfilled' ? standingsResult.value : null;
+    const rawEntries = standingPayload?.children?.[0]?.standings?.entries
+        || standingPayload?.standings?.entries || [];
+    const entries = rawEntries.map(normalizeStandingEntry);
+    const findTeam = id => entries.find(entry => String(entry.teamId) === String(id)) || null;
+    const homeForm = homeScheduleResult.status === 'fulfilled' && homeScheduleResult.value
+        ? completedScheduleMatches(homeScheduleResult.value, resolvedHomeId) : null;
+    const awayForm = awayScheduleResult.status === 'fulfilled' && awayScheduleResult.value
+        ? completedScheduleMatches(awayScheduleResult.value, resolvedAwayId) : null;
+    let openingOdds = null;
+    try {
+        const extracted = ODDS.extraerCuotas(summary || {}, { eventId: matchId, ligaId: resolvedLeague });
+        if (extracted) {
+            const rawOdds = (summary?.odds || summary?.pickcenter || [])[0];
+            const opening = extracted.apertura || {};
+            const line = num(rawOdds?.total?.over?.open?.line ?? rawOdds?.overUnder);
+            if (['H', 'D', 'A'].some(key => num(opening[key]) !== null)
+                || ['Over', 'Under'].some(key => num(opening[key]) !== null)) {
+                openingOdds = { ...opening, line };
+            }
+        }
+    } catch (_) {}
+    const h2h = extractH2H(summary, resolvedHomeId, resolvedAwayId);
+    const flags = {
+        summary: Boolean(summary),
+        standings: entries.length > 0,
+        homeSchedule: Boolean(homeForm?.matches.length),
+        awaySchedule: Boolean(awayForm?.matches.length),
+        h2h: h2h.total > 0,
+        openingOdds: Boolean(openingOdds),
+        officialCompetitionFilterDegraded: Boolean(homeForm?.officialFilterDegraded || awayForm?.officialFilterDegraded)
+    };
+    const bothStandings = Boolean(findTeam(resolvedHomeId) && findTeam(resolvedAwayId));
+    const bothForms = Boolean(homeForm?.matches.length >= 5 && awayForm?.matches.length >= 5);
+    const complete = flags.summary && bothStandings && bothForms && !flags.officialCompetitionFilterDegraded;
+    const hasData = bothStandings || homeForm?.matches.length || awayForm?.matches.length || openingOdds;
+    const result = {
+        match: {
+            matchId: String(matchId),
+            leagueSlug: resolvedLeague,
+            kickoff: competition?.date || null,
+            state: competition?.status?.type?.state || null,
+            minute: parsearMinuto(competition?.status?.type?.detail || '').minuto,
+            scoreHome: num(home?.score?.value ?? home?.score) ?? 0,
+            scoreAway: num(away?.score?.value ?? away?.score) ?? 0,
+            home: { id: resolvedHomeId || null, name: home?.team?.displayName || null },
+            away: { id: resolvedAwayId || null, name: away?.team?.displayName || null }
+        },
+        standings: {
+            home: findTeam(resolvedHomeId),
+            away: findTeam(resolvedAwayId),
+            entries,
+            leagueAverage: {
+                goalsFor: entries.length ? Number((entries.reduce((sum, entry) => sum + (entry.pointsFor || 0), 0)
+                    / Math.max(1, entries.reduce((sum, entry) => sum + (entry.gamesPlayed || 0), 0))).toFixed(3)) : null,
+                goalsAgainst: entries.length ? Number((entries.reduce((sum, entry) => sum + (entry.pointsAgainst || 0), 0)
+                    / Math.max(1, entries.reduce((sum, entry) => sum + (entry.gamesPlayed || 0), 0))).toFixed(3)) : null
+            }
+        },
+        forms: {
+            home: homeForm ? {
+                matches: homeForm.matches.length,
+                goalsFor: homeForm.overall.goalsFor,
+                goalsAgainst: homeForm.overall.goalsAgainst,
+                splitCasa: { pj: homeForm.home.games, gf: homeForm.home.goalsFor, gc: homeForm.home.goalsAgainst },
+                splitFuera: { pj: homeForm.away.games, gf: homeForm.away.goalsFor, gc: homeForm.away.goalsAgainst },
+                officialFilterDegraded: homeForm.officialFilterDegraded
+            } : null,
+            away: awayForm ? {
+                matches: awayForm.matches.length,
+                goalsFor: awayForm.overall.goalsFor,
+                goalsAgainst: awayForm.overall.goalsAgainst,
+                splitCasa: { pj: awayForm.home.games, gf: awayForm.home.goalsFor, gc: awayForm.home.goalsAgainst },
+                splitFuera: { pj: awayForm.away.games, gf: awayForm.away.goalsFor, gc: awayForm.away.goalsAgainst },
+                officialFilterDegraded: awayForm.officialFilterDegraded
+            } : null
+        },
+        h2h,
+        openingOdds,
+        dataQuality: complete ? 'complete' : (hasData ? 'partial' : 'minimal'),
+        sourceFlags: flags
+    };
+    Object.defineProperty(result, 'rawSummary', { value: summary, enumerable: false });
+    return result;
+}
+
+async function obtenerPartidosPorFecha(date, options = {}) {
+    const digits = String(date || new Date().toISOString().slice(0, 10)).replace(/\D/g, '').slice(0, 8);
+    if (digits.length !== 8) throw new Error('date must be YYYY-MM-DD or YYYYMMDD');
+    const fetchImpl = options.fetchImpl || globalThis.fetch;
+    const url = `${ESPN_ALL_SCOREBOARD}?dates=${digits}`;
+    const response = await fetchImpl(url);
+    if (!response?.ok) throw new Error(`ESPN scoreboard HTTP ${response?.status || 'no_response'}`);
+    const data = await response.json();
+    return (data.events || []).map(mapearEventoScoreboard).filter(Boolean);
 }
 
 function calcularH2HDesdeFormas(formaL, formaV, idL = null, idV = null, nombreL = '', nombreV = '') {
@@ -1351,10 +1583,13 @@ function combinarCuotasConFiveDollar(base, c5) {
  * desde `soccer/all/summary?event=...`.
  */
 async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
-    const url = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(eventId)}`;
-    const res = await fetchConTimeout(url, {}, 10000);
-    if (!res.ok) throw new Error(`ESPN summary HTTP ${res.status}`);
-    const data = await res.json();
+    let data = opts.summaryData || null;
+    if (!data) {
+        const url = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(eventId)}`;
+        const res = await fetchConTimeout(url, {}, 10000);
+        if (!res.ok) throw new Error(`ESPN summary HTTP ${res.status}`);
+        data = await res.json();
+    }
 
     const comp = data.header?.competitions?.[0];
     const comps = comp?.competitors || [];
@@ -1531,6 +1766,9 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
                     wins: num(statVal('wins')),
                     ties: num(statVal('ties')),
                     losses: num(statVal('losses')),
+                    pointsFor: num(statVal('pointsFor')),
+                    pointsAgainst: num(statVal('pointsAgainst')),
+                    pointDifferential: num(statVal('pointDifferential')),
                     diff: statVal('pointDifferential') || null,
                     totalEquipos: entries.length || null
                 };
@@ -1830,6 +2068,7 @@ module.exports = {
     parsearMinuto,
     mapearEventoScoreboard,
     obtenerPartidosGlobal,
+    obtenerPartidosPorFecha,
     buscarEquipoEnESPNSearch,
     obtenerAgendaEquipoESPN,
     limpiarConsultaPartido,
@@ -1842,6 +2081,7 @@ module.exports = {
     extraerContextoEliminatoriaESPN,
     obtenerResumenEnVivoESPN,
     obtenerTablaLigaESPN,
+    fetchPrematchContext,
     describirMotivacionTabla,
     combinarCuotasConFiveDollar,
     etiquetaLigaVisible,

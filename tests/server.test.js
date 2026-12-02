@@ -4,8 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createServer } = require('../src/server');
 
-async function withServer(tickHandler, run) {
-    const server = createServer(tickHandler ? { tickHandler } : undefined);
+async function withServer(tickHandler, run, predictor) {
+    const server = createServer({ ...(tickHandler ? { tickHandler } : {}), ...(predictor ? { predictor } : {}) });
     await new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(0, '127.0.0.1', resolve);
@@ -88,4 +88,44 @@ test('legacy and unknown routes return 404', async () => {
             assert.deepEqual(await response.json(), { ok: false, error: 'not_found' });
         }
     });
+
+});
+
+test('prediction endpoints require x-la-token and route match/today queries', async () => {
+    const previous = process.env.LA_TICK_TOKEN;
+    process.env.LA_TICK_TOKEN = 'prediction-test-token';
+    const calls = [];
+    const predictor = {
+        async analyzeMatch(input) {
+            calls.push(['match', input]);
+            return { model_version: 'multimarket-v1', match_id: input.matchId };
+        },
+        async analyzeTodayMatches(input) {
+            calls.push(['today', input]);
+            return { model_version: 'multimarket-v1', date: input.date };
+        }
+    };
+    try {
+        await withServer(null, async baseUrl => {
+            for (const route of ['/internal/predict/match/401?league=eng.1', '/internal/predict/today?date=2026-11-28']) {
+                const unauthorized = await fetch(`${baseUrl}${route}`);
+                assert.equal(unauthorized.status, 401);
+            }
+            const matchResponse = await fetch(`${baseUrl}/internal/predict/match/401?league=eng.1`, {
+                headers: { 'x-la-token': process.env.LA_TICK_TOKEN }
+            });
+            assert.deepEqual(await matchResponse.json(), { model_version: 'multimarket-v1', match_id: '401' });
+            const todayResponse = await fetch(`${baseUrl}/internal/predict/today?date=2026-11-28`, {
+                headers: { 'x-la-token': process.env.LA_TICK_TOKEN }
+            });
+            assert.deepEqual(await todayResponse.json(), { model_version: 'multimarket-v1', date: '2026-11-28' });
+        }, predictor);
+    } finally {
+        if (previous === undefined) delete process.env.LA_TICK_TOKEN;
+        else process.env.LA_TICK_TOKEN = previous;
+    }
+    assert.deepEqual(calls, [
+        ['match', { matchId: '401', leagueSlug: 'eng.1' }],
+        ['today', { date: '2026-11-28' }]
+    ]);
 });
