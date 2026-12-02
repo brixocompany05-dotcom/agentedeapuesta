@@ -136,12 +136,13 @@ function kickoffText(kickoff) {
     const date = new Date(kickoff);
     if (!kickoff || Number.isNaN(date.getTime())) return 'horario n/d';
     return `${new Intl.DateTimeFormat('es-ES', {
-        day: '2-digit',
-        month: '2-digit',
+        day: 'numeric',
+        month: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
-        timeZone: 'UTC'
-    }).format(date)} UTC`;
+        hourCycle: 'h23',
+        timeZone: process.env.LA_TIMEZONE || 'America/Lima'
+    }).format(date)}`;
 }
 
 function redCardsText(stats = {}) {
@@ -207,14 +208,18 @@ function formatVerdict(verdict, { dryRun = false } = {}) {
     }
     lines.push('', '<b>Fundamentos reales</b>');
     const reasons = (Array.isArray(verdict.reasons) ? verdict.reasons : [])
-        .map(reason => short(reason, 240))
+        .map(reason => short(String(reason).replace(/\s*Goles esperados:\s*λ.*$/i, ''), 240))
         .filter(Boolean)
         .slice(0, 3);
     for (const reason of reasons) lines.push(`• ${escapeHtml(reason)}`);
     const expected = verdict.expected_goals || {};
     const lambdaHome = number(expected.home);
     const lambdaAway = number(expected.away);
-    lines.push(`• Goles esperados (λ): ${lambdaHome ?? 'n/d'}-${lambdaAway ?? 'n/d'}`);
+    const lambdaTotal = expected.home === null || expected.home === undefined
+        || expected.away === null || expected.away === undefined
+        ? null
+        : number(Number(expected.home) + Number(expected.away));
+    lines.push(`• Goles esperados (λ): ${lambdaHome ?? 'n/d'}-${lambdaAway ?? 'n/d'} (total ${lambdaTotal ?? 'n/d'})`);
     if (live && match.stats) {
         const stats = match.stats;
         const shots = `${stats.shotsOnTargetHome ?? 'n/d'}-${stats.shotsOnTargetAway ?? 'n/d'}`;

@@ -242,6 +242,33 @@ test('formatter displays real opening prices and discarded market warnings', () 
     assert.match(text, /1X2: Empate/);
 });
 
+test('formatter uses LA_TIMEZONE and renders expected goals once with the total', () => {
+    const previousTimezone = process.env.LA_TIMEZONE;
+    process.env.LA_TIMEZONE = 'America/Lima';
+    try {
+        const text = formatVerdict({
+            mode: 'prematch',
+            data_quality: 'complete',
+            match: {
+                home: 'Chelsea',
+                away: 'Crystal Palace',
+                league: 'Premier League',
+                kickoff: '2026-12-02T19:30:00Z'
+            },
+            expected_goals: { home: 2.2, away: 1.3 },
+            top_picks: [],
+            reasons: ['H2H (5 cruces). Goles esperados: λ 2.20-1.30 (total 3.50).']
+        });
+        assert.match(text, /PREVIA · 2\/12, 14:30/);
+        assert.doesNotMatch(text, /UTC/);
+        assert.match(text, /Goles esperados \(λ\): 2\.20-1\.30 \(total 3\.50\)/);
+        assert.equal((text.match(/Goles esperados/g) || []).length, 1);
+    } finally {
+        if (previousTimezone === undefined) delete process.env.LA_TIMEZONE;
+        else process.env.LA_TIMEZONE = previousTimezone;
+    }
+});
+
 test('formatter and Telegram client keep messages within the 4096-character limit', async () => {
     const longVerdict = {
         mode: 'prematch',

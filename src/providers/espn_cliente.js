@@ -893,24 +893,26 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
     const requestedLeague = String(leagueSlug || '');
     const canonicalLeague = /^[a-z0-9-]+\.[a-z0-9.-]+$/i.test(requestedLeague) ? requestedLeague : null;
     const summaryUrl = `https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(canonicalLeague || 'all')}/summary?event=${encodeURIComponent(matchId)}`;
-    const [summaryResult, homeScheduleResult, awayScheduleResult] = await Promise.allSettled([
-        getJson(summaryUrl),
-        homeTeamId ? getJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(homeTeamId)}/schedule`) : Promise.resolve(null),
-        awayTeamId ? getJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(awayTeamId)}/schedule`) : Promise.resolve(null)
-    ]);
+    const [summaryResult] = await Promise.allSettled([getJson(summaryUrl)]);
     const summary = summaryResult.status === 'fulfilled' ? summaryResult.value : null;
     const resolvedLeague = canonicalLeague || summary?.header?.league?.slug || null;
-    const [standingsResult] = await Promise.allSettled([
-        resolvedLeague
-            ? getJson(`https://site.web.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(resolvedLeague)}/standings`)
-            : Promise.resolve(null)
-    ]);
     const competition = summary?.header?.competitions?.[0];
     const competitors = competition?.competitors || [];
     const home = competitors.find(item => item.homeAway === 'home') || null;
     const away = competitors.find(item => item.homeAway === 'away') || null;
     const resolvedHomeId = String(homeTeamId || home?.id || home?.team?.id || '');
     const resolvedAwayId = String(awayTeamId || away?.id || away?.team?.id || '');
+    const [homeScheduleResult, awayScheduleResult, standingsResult] = await Promise.allSettled([
+        resolvedHomeId
+            ? getJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(resolvedHomeId)}/schedule`)
+            : Promise.resolve(null),
+        resolvedAwayId
+            ? getJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(resolvedAwayId)}/schedule`)
+            : Promise.resolve(null),
+        resolvedLeague
+            ? getJson(`https://site.web.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(resolvedLeague)}/standings`)
+            : Promise.resolve(null)
+    ]);
     const standingPayload = standingsResult.status === 'fulfilled' ? standingsResult.value : null;
     const rawEntries = standingPayload?.children?.[0]?.standings?.entries
         || standingPayload?.standings?.entries || [];

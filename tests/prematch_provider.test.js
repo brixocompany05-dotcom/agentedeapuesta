@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const ESPN = require('../src/providers/espn_cliente');
 const FIVE_DOLLAR = require('../src/providers/five_dollar_cliente');
 const collector = require('../src/live/collector');
+const service = require('../src/engine/service');
 
 function stat(name, value) {
     return { name, value, displayValue: String(value) };
@@ -109,7 +110,9 @@ test('ESPN prematch context normalizes standings, recent split, H2H and opening 
             }
         }]
     };
+    const requestedUrls = [];
     const fetchImpl = async url => {
+        requestedUrls.push(String(url));
         const value = String(url).includes('/summary?')
             ? summary
             : String(url).includes('/standings') ? standings
@@ -139,6 +142,21 @@ test('ESPN prematch context normalizes standings, recent split, H2H and opening 
     assert.equal(context.openingOdds.line, 2.5);
     assert.equal(context.dataQuality, 'complete');
     assert.equal(context.sourceFlags.officialCompetitionFilterDegraded, false);
+
+    requestedUrls.length = 0;
+    const analysisWithoutTeamIds = await service.analyzeMatch({
+        matchId: '401879222',
+        leagueSlug: 'eng.1'
+    }, {
+        espn: ESPN,
+        providerOptions: { fetchImpl }
+    });
+    assert.equal(analysisWithoutTeamIds.data_quality, 'complete');
+    assert.equal(analysisWithoutTeamIds.source_flags.homeSchedule, true);
+    assert.equal(analysisWithoutTeamIds.source_flags.awaySchedule, true);
+    assert.ok(analysisWithoutTeamIds.reasons.some(reason => /Forma reciente \([1-9]\d*\/[1-9]\d* partidos\)/.test(reason)));
+    assert.ok(requestedUrls.some(url => url.includes('/teams/363/schedule')));
+    assert.ok(requestedUrls.some(url => url.includes('/teams/384/schedule')));
 
     summary.seasonseries = [];
     const withoutH2H = await ESPN.fetchPrematchContext({
