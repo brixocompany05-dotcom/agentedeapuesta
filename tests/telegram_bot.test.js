@@ -22,7 +22,7 @@ function fixture(id, home, away, overrides = {}) {
     };
 }
 
-function verdict(input, hasPick = true) {
+function verdict(input, hasPick = true, suppliedPicks) {
     const match = input.matchId === '402'
         ? { home: 'Manchester City', away: 'Manchester United' }
         : input.matchId === '403'
@@ -49,12 +49,12 @@ function verdict(input, hasPick = true) {
             }
         },
         expected_goals: { home: 1.7, away: 0.9 },
-        top_picks: hasPick ? [{
+        top_picks: suppliedPicks || (hasPick ? [{
             market_key: '1X2',
             selection: 'HOME',
             probability: 0.67,
             conviction: 'ALTA'
-        }] : [],
+        }] : []),
         reasons: input.matchId === '403'
             ? ['Local: 4 tiros al arco y 29 ataques peligrosos; visita: 1 tiro al arco.']
             : [
@@ -71,7 +71,8 @@ function createHarness({
     historyRows,
     topTimeoutMs,
     analysisDelayMs = 0,
-    neverResolveAnalysis = false
+    neverResolveAnalysis = false,
+    topPickOverrides = {}
 } = {}) {
     const fixtures = suppliedFixtures || [
         fixture(401, 'Chelsea', 'Crystal Palace'),
@@ -124,7 +125,7 @@ function createHarness({
                 try {
                     if (neverResolveAnalysis) await new Promise(() => {});
                     if (analysisDelayMs) await new Promise(resolve => setTimeout(resolve, analysisDelayMs));
-                    return verdict(input, hasPick);
+                    return verdict(input, hasPick, topPickOverrides[String(input.matchId)]);
                 } finally {
                     activeAnalysis--;
                 }
@@ -280,6 +281,35 @@ test('top stays bounded by four concurrent analyses and returns on its timeout',
     assertHumanText(timed.sent.at(-1).text);
 });
 
+test('top shows local times, prioritizes main markets, and fits at most ten matches', async () => {
+    const fixtures = Array.from({ length: 12 }, (_, index) =>
+        fixture(600 + index, `Home ${index}`, `Away ${index}`));
+    fixtures[2] = {
+        ...fixtures[2],
+        esEnVivo: true,
+        estado: '37′',
+        local: { ...fixtures[2].local, goles: 1 },
+        visitante: { ...fixtures[2].visitante, goles: 0 }
+    };
+    const harness = createHarness({
+        fixtures,
+        topPickOverrides: {
+            '600': [{ market_key: 'OVER_UNDER', selection: 'OVER', line: 1.5, probability: 0.99, conviction: 'ALTA' }],
+            '601': [{ market_key: 'OVER_UNDER', selection: 'OVER', line: 2.5, probability: 0.7, conviction: 'ALTA' }]
+        }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/top' } });
+    const result = harness.sent.at(-1);
+    const rows = result.text.split('\n').slice(1);
+    assert.equal(rows.length, 10);
+    assert.match(rows[0], /^• 10:00 · <b>Home 1 vs Away 1<\/b>/);
+    assert.match(rows[0], /Más de 2\.5 goles/);
+    assert.match(result.text, /En vivo · minuto 37 · marcador 1-0/);
+    assert.doesNotMatch(result.text, /Más de 1\.5 goles/);
+    assert.equal(result.options.reply_markup.inline_keyboard.length, 10);
+    assertHumanText(result.text);
+});
+
 test('menu contains exactly the five requested visible commands', async () => {
     assert.deepEqual(TELEGRAM_COMMANDS, [
         { command: 'hoy', description: 'Partidos de hoy' },
@@ -331,6 +361,35 @@ test('today list orders local kickoff times and labels missing times honestly', 
     assert.match(text, /hora por confirmar/);
 });
 
+test('fixture lists use canonical competition names and callback slugs, hiding zero red cards', async () => {
+    const fixtures = [
+        fixture(801, 'Bayer Leverkusen', 'RB Leipzig', {
+            ligaId: 'ger.dfb_pokal',
+            ligaNombre: 'German Cup',
+            esEnVivo: true,
+            estado: '45′'
+        }),
+        fixture(802, 'Ceuta', 'Cádiz', {
+            ligaId: 'esp.copa_del_rey',
+            ligaNombre: 'Spanish Copa del Rey',
+            esEnVivo: true,
+            estado: '30′'
+        })
+    ];
+    const harness = createHarness({ fixtures });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/hoy' } });
+    const todayText = harness.sent.at(-1).text;
+    assert.match(todayText, /German Cup/);
+    assert.match(todayText, /Spanish Copa del Rey/);
+    assert.doesNotMatch(todayText, /Round Of 16|Second Round/);
+    assert.equal(harness.sent.at(-1).options.reply_markup.inline_keyboard[0][0].callback_data, 'm:ger.dfb_pokal:801');
+
+    await harness.handler({ message: { chat: { id: 99 }, text: '/vivo' } });
+    const liveMessage = harness.sent.at(-1);
+    assert.doesNotMatch(liveMessage.text, /Sin expulsiones/i);
+    assert.equal(liveMessage.options.reply_markup.inline_keyboard[0][0].callback_data, 'm:ger.dfb_pokal:801');
+});
+
 test('fixture lists paginate at 12 and omit oversized callback payloads', async () => {
     const manyFixtures = Array.from({ length: 25 }, (_, index) =>
         fixture(500 + index, `Local ${index}`, `Visita ${index}`));
@@ -377,6 +436,21 @@ test('formatter escapes HTML and explicitly advises when there is no clear pick'
     assertHumanText(text);
     assert.ok(!text.includes('<Chelsea'));
     assert.ok(text.length <= 4096);
+});
+
+test('data warnings precede recommendations and empty avoid sections are omitted', () => {
+    const partial = verdict({ matchId: '401' });
+    partial.data_quality = 'partial';
+    partial.markets = {};
+    partial.reasons = ['No hay datos de enfrentamientos directos.', 'Faltan datos recientes de la tabla.'];
+    const text = formatVerdict(partial);
+    assert.ok(text.indexOf('⚠️') < text.indexOf('<b>Jugadas recomendadas</b>'));
+    assert.doesNotMatch(text, /<b>Mejor evitar<\/b>|<b>Por qué<\/b>|No hay datos/i);
+
+    const noRedCards = verdict({ matchId: '403' });
+    noRedCards.match.stats.redCardsHome = 0;
+    noRedCards.match.stats.redCardsAway = 0;
+    assert.doesNotMatch(formatVerdict(noRedCards), /sin expulsiones/i);
 });
 
 test('formatter displays real opening prices and discarded market warnings', () => {

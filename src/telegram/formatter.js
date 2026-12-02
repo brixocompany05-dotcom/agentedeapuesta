@@ -169,14 +169,13 @@ function kickoffText(kickoff) {
 }
 
 function redCardsText(stats = {}, home = 'el local', away = 'la visita') {
-    if (stats.redCardsHome === null || stats.redCardsHome === undefined
-        || stats.redCardsAway === null || stats.redCardsAway === undefined) {
-        return ' · expulsiones sin datos';
-    }
-    const homeCards = Number(stats.redCardsHome) || 0;
-    const awayCards = Number(stats.redCardsAway) || 0;
-    if (!homeCards && !awayCards) return ' · sin expulsiones';
-    return ` · expulsiones: ${home} ${homeCards}, ${away} ${awayCards}`;
+    const parseCards = value => value === null || value === undefined || value === ''
+        ? null
+        : Number.isFinite(Number(value)) ? Number(value) : null;
+    const homeCards = parseCards(stats.redCardsHome);
+    const awayCards = parseCards(stats.redCardsAway);
+    if (!(homeCards > 0) && !(awayCards > 0)) return '';
+    return ` · expulsiones: ${home} ${homeCards ?? 'sin dato'}, ${away} ${awayCards ?? 'sin dato'}`;
 }
 
 function avoidPicks(picks, match) {
@@ -191,15 +190,14 @@ function avoidPicks(picks, match) {
         if (result.length === 2) break;
     }
     if (result.length) return result;
-    const oneXTwo = picks.filter(pick => pick.market_key === '1X2' && pick.conviction !== 'ALTA');
-    if (oneXTwo.length) result.push('El resultado del partido no tiene respaldo suficiente');
-    const btts = picks.filter(pick => pick.market_key === 'BTTS' && pick.conviction === 'DESCARTAR');
-    if (btts.length && result.length < 2) result.push('No hay base suficiente para esperar goles de ambos equipos');
     return result;
 }
 
 function humanizeReason(reason) {
     const text = String(reason ?? '').trim();
+    if (/\b(?:no hay datos|faltan datos|datos insuficientes|no se dispone de|estad[ií]sticas? no disponibles|sin datos(?: recientes| suficientes| disponibles)?)\b/i.test(text)) {
+        return '';
+    }
     let match = text.match(/^Tabla: Local (.+): posición (\d+), ([\d.,]+) GF, ([\d.,]+) GA, ([\d.,]+) puntos\. Visita (.+): posición (\d+), ([\d.,]+) GF, ([\d.,]+) GA, ([\d.,]+) puntos\.?$/i);
     if (match) {
         return `En la tabla, ${match[1]} está en el puesto ${match[2]} (${match[3]} goles a favor y ${match[4]} en contra); ${match[6]} está en el puesto ${match[7]} (${match[8]} a favor y ${match[9]} en contra).`;
@@ -262,19 +260,16 @@ function liveFacts(stats = {}, home = 'El local', away = 'El visitante', context
     }
     const shotsHome = stats.shotsOnTargetHome;
     const shotsAway = stats.shotsOnTargetAway;
-    if (shotsHome !== null && shotsHome !== undefined || shotsAway !== null && shotsAway !== undefined) {
-        facts.push(`Tiros al arco: ${home} ${shotsHome ?? 'sin datos'}, ${away} ${shotsAway ?? 'sin datos'}.`);
-    } else {
-        facts.push('No hay datos de tiros al arco en este momento.');
-    }
+    const shots = [];
+    if (shotsHome !== null && shotsHome !== undefined) shots.push(`${home} ${shotsHome}`);
+    if (shotsAway !== null && shotsAway !== undefined) shots.push(`${away} ${shotsAway}`);
+    if (shots.length) facts.push(`Tiros al arco: ${shots.join(', ')}.`);
     const attacksHome = stats.dangerousAttacksHome;
     const attacksAway = stats.dangerousAttacksAway;
-    if (attacksHome !== null && attacksHome !== undefined || attacksAway !== null && attacksAway !== undefined) {
-        facts.push(`Ataques peligrosos: ${home} ${attacksHome ?? 'sin datos'}, ${away} ${attacksAway ?? 'sin datos'}.`);
-    } else {
-        facts.push('No hay datos de ataques peligrosos en este momento.');
-    }
-    if (facts.length < 3) facts.push('No hay más estadísticas disponibles para este partido.');
+    const attacks = [];
+    if (attacksHome !== null && attacksHome !== undefined) attacks.push(`${home} ${attacksHome}`);
+    if (attacksAway !== null && attacksAway !== undefined) attacks.push(`${away} ${attacksAway}`);
+    if (attacks.length) facts.push(`Ataques peligrosos: ${attacks.join(', ')}.`);
     return facts.slice(0, 3);
 }
 
@@ -312,9 +307,11 @@ function formatVerdict(verdict, { dryRun = false } = {}) {
         ? `EN VIVO · minuto ${minute} · marcador ${scoreText}${redCardsText(match.stats, home, away)}`
         : `PREVIA · ${kickoffText(match.kickoff)}`);
     const league = humanLeagueName(match.leagueName || match.league);
+    const warning = qualityWarning(verdict.data_quality, verdict.source_flags);
     const lines = [
         `${dryRun ? '<b>[Modo prueba]</b> ' : ''}<b>${escapeHtml(home)} vs ${escapeHtml(away)}</b>`,
         `<b>${escapeHtml(short(league, 100))}</b> · ${status}`,
+        ...(warning ? ['', escapeHtml(warning)] : []),
         '',
         '<b>Jugadas recomendadas</b>'
     ];
@@ -341,9 +338,6 @@ function formatVerdict(verdict, { dryRun = false } = {}) {
             }
         }
     }
-    const warning = qualityWarning(verdict.data_quality, verdict.source_flags);
-    if (warning) lines.push('', escapeHtml(warning));
-    lines.push('', '<b>Por qué</b>');
     let reasons;
     if (live) {
         reasons = liveFacts(match.stats || {}, home, away, {
@@ -357,16 +351,16 @@ function formatVerdict(verdict, { dryRun = false } = {}) {
             .filter(Boolean)
             .slice(0, 3);
     }
-    if (!reasons.length) reasons.push('Aún no hay datos recientes suficientes para explicar este pronóstico.');
-    for (const reason of reasons.slice(0, 3)) {
-        lines.push(`• ${escapeHtml(short(reason, 240))}`);
+    if (reasons.length) {
+        lines.push('', '<b>Por qué</b>');
+        for (const reason of reasons.slice(0, 3)) {
+            lines.push(`• ${escapeHtml(short(reason, 240))}`);
+        }
     }
-    lines.push('', '<b>Mejor evitar</b>');
     const avoid = avoidPicks(allPicks, match);
     if (avoid.length) {
+        lines.push('', '<b>Mejor evitar</b>');
         for (const item of avoid) lines.push(`• ${escapeHtml(short(item, 180))}`);
-    } else {
-        lines.push('• No hay otro mercado que convenga descartar.');
     }
     return capLines(lines);
 }
@@ -400,17 +394,17 @@ function formatLiveAlert(alert, { dryRun = false } = {}) {
         ...(warning ? ['', escapeHtml(warning)] : []),
         '',
         '<b>🔥 Jugada fuerte</b>',
-        `• ${escapeHtml(selectionName(pick, { home, away }))} · ${escapeHtml(percent(alert.p_model))}${Number(alert.market_odds) > 1 ? ` · cuota ${escapeHtml(Number(alert.market_odds).toFixed(2))}` : ''}`,
-        '',
-        '<b>Por qué</b>'
+        `• ${escapeHtml(selectionName(pick, { home, away }))} · ${escapeHtml(percent(alert.p_model))}${Number(alert.market_odds) > 1 ? ` · cuota ${escapeHtml(Number(alert.market_odds).toFixed(2))}` : ''}`
     ];
     const facts = liveFacts(stats, home, away, {
         minute,
         scoreHome,
         scoreAway
     });
-    for (const fact of facts.slice(0, 3)) lines.push(`• ${escapeHtml(short(fact, 220))}`);
-    lines.push('', '<b>Mejor evitar</b>', '• No agregues otras jugadas sin respaldo.');
+    if (facts.length) {
+        lines.push('', '<b>Por qué</b>');
+        for (const fact of facts.slice(0, 3)) lines.push(`• ${escapeHtml(short(fact, 220))}`);
+    }
     return capLines(lines);
 }
 

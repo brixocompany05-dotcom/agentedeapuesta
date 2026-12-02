@@ -129,8 +129,26 @@ test('formatAlert comparte el formato limpio de Telegram y no expone cuotas', ()
     assert.ok(text.includes('Ataques peligrosos'));
     assert.ok(text.includes('En los últimos 10 minutos'));
     assert.ok(!/cuota|stake|edge|bookmaker|entrar/i.test(text));
+    assert.doesNotMatch(text, /Mejor evitar|No hay datos/i);
     assert.doesNotMatch(text, /λ|\bSOT\b|\bSnapshot\b|\bbaseline-v0\b|\bGF\b|\bGA\b|\bH2H\b|\bBTTS\b|\b5PJ\b|\bDNB\b|\bALTA\b|\bMEDIA\b|Datos:|multimarket-v1|profit_1u|UTC/i);
     assert.ok(text.length <= 4096);
+});
+
+test('alert warning precedes the recommendation and missing statistics are omitted', () => {
+    const row = buildAlertRow({});
+    const context = JSON.parse(row.context_json);
+    context.data_quality = 'partial';
+    context.sot_home = null;
+    context.sot_away = null;
+    context.dangerous_attacks_home = null;
+    context.dangerous_attacks_away = null;
+    context.red_cards_home = 0;
+    context.red_cards_away = 0;
+    row.context_json = JSON.stringify(context);
+
+    const text = alerts.formatAlert(row);
+    assert.ok(text.indexOf('⚠️') < text.indexOf('<b>🔥 Jugada fuerte</b>'));
+    assert.doesNotMatch(text, /No hay datos|Mejor evitar|sin expulsiones/i);
 });
 
 test('dedupe: máximo 1 alerta por partido+mercado+selección+línea', async () => {

@@ -49,6 +49,8 @@ const cacheForma = new Map();
 const TTL_FORMA_MS = 10 * 60 * 1000;
 const cacheTablaLiga = new Map();
 const TTL_TABLA_MS = 6 * 3600 * 1000;
+const cacheScoreboardLeagues = new Map();
+const TTL_SCOREBOARD_LEAGUE_MS = 6 * 3600 * 1000;
 
 // Barrido simple: evita crecimiento sin límite en procesos 24/7 (Render).
 function purgeExpiredCache(map, isExpired) {
@@ -159,8 +161,8 @@ function mapearEventoScoreboard(ev) {
     const esPenalesOFinal = /\b(AET-pens|FT-Pens|Pens|Penalties|Shootout|Final)\b/i.test(estadoDetalle);
     const esFinal = !!(ev.status?.type?.completed || comp.status?.type?.completed || state === 'post' || esPenalesOFinal);
     const esEnVivo = state === 'in' && !esFinal;
-    const ligaId = ev.league?.slug || comp.league?.slug || ev.season?.slug || 'soccer';
-    const ligaNombre = ev.league?.name || comp.league?.name || ev.season?.slug || 'Fútbol';
+    const ligaId = ev.league?.slug || comp.league?.slug || null;
+    const ligaNombre = ev.league?.name || comp.league?.name || null;
 
     const lsL = loc.linescores?.[0]?.value ?? loc.linescores?.[0]?.displayValue;
     const lsV = vis.linescores?.[0]?.value ?? vis.linescores?.[0]?.displayValue;
@@ -192,6 +194,101 @@ function mapearEventoScoreboard(ev) {
     };
 }
 
+function isCanonicalLeagueSlug(value) {
+    return /^[a-z0-9_-]+\.[a-z0-9._-]+$/i.test(String(value || ''));
+}
+
+function scoreboardLeagueKey(event) {
+    const uid = String(event?.uid || event?.competitions?.[0]?.uid || '');
+    return uid.match(/(?:^|~)l:(\d+)(?:~|$)/)?.[1] || null;
+}
+
+function isRoundOrStageName(value) {
+    return /^(?:round of \d+|first phase|second round|play in|final|finals|semi-?finals?|quarter-?finals?|group stage|league stage|playoffs?)(?:\b|$)/i.test(String(value || '').trim());
+}
+
+async function resolveScoreboardLeague(event, fetchImpl, options = {}) {
+    const leagueKey = scoreboardLeagueKey(event);
+    if (!leagueKey) return null;
+    const cached = cacheScoreboardLeagues.get(leagueKey);
+    if (cached && cached.expiresAt > Date.now()) return cached.promise || cached.value;
+
+    const logger = options.logger || console;
+    const timeoutMs = options.leagueMetadataTimeoutMs || 5000;
+    const promise = (async () => {
+        const url = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(event.id)}`;
+        const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+        if (!response?.ok) throw new Error(`ESPN league summary HTTP ${response?.status || 'no_response'}`);
+        const summary = await response.json();
+        const league = summary?.header?.league;
+        if (!isCanonicalLeagueSlug(league?.slug) || !league?.name || isRoundOrStageName(league.name)) {
+            throw new Error('ESPN summary omitted canonical league metadata');
+        }
+        return { slug: league.slug, name: league.name };
+    })();
+    cacheScoreboardLeagues.set(leagueKey, {
+        expiresAt: Date.now() + TTL_SCOREBOARD_LEAGUE_MS,
+        promise
+    });
+    try {
+        const league = await promise;
+        cacheScoreboardLeagues.set(leagueKey, {
+            expiresAt: Date.now() + TTL_SCOREBOARD_LEAGUE_MS,
+            value: league
+        });
+        return league;
+    } catch (error) {
+        cacheScoreboardLeagues.delete(leagueKey);
+        logger.error(JSON.stringify({
+            event: 'espn_scoreboard_league_metadata_failed',
+            league_id: leagueKey,
+            event_id: String(event?.id || ''),
+            error: String(error?.message || error)
+        }));
+        return null;
+    }
+}
+
+async function mapScoreboardEvents(events, fetchImpl, options = {}) {
+    const mapped = events.map(mapearEventoScoreboard);
+    const lookupEvents = new Map();
+    events.forEach((event, index) => {
+        const fixture = mapped[index];
+        if (!fixture) return;
+        const directSlug = event?.league?.slug || event?.competitions?.[0]?.league?.slug;
+        const directName = event?.league?.name || event?.competitions?.[0]?.league?.name;
+        if (isCanonicalLeagueSlug(directSlug) && directName && !isRoundOrStageName(directName)) return;
+        const key = scoreboardLeagueKey(event) || `event:${event.id}`;
+        if (!lookupEvents.has(key)) lookupEvents.set(key, event);
+    });
+
+    const entries = [...lookupEvents.entries()];
+    const resolved = new Map();
+    let next = 0;
+    const concurrency = Math.max(1, Math.min(8, Number(options.leagueMetadataConcurrency) || 8));
+    await Promise.all(Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
+        while (next < entries.length) {
+            const [key, event] = entries[next++];
+            resolved.set(key, await resolveScoreboardLeague(event, fetchImpl, options));
+        }
+    }));
+
+    return events.map((event, index) => {
+        const fixture = mapped[index];
+        if (!fixture) return null;
+        const key = scoreboardLeagueKey(event) || `event:${event.id}`;
+        const league = resolved.get(key);
+        if (league) return { ...fixture, ligaId: league.slug, ligaNombre: league.name };
+
+        const directSlug = event?.league?.slug || event?.competitions?.[0]?.league?.slug;
+        const directName = event?.league?.name || event?.competitions?.[0]?.league?.name;
+        if (isCanonicalLeagueSlug(directSlug) && directName && !isRoundOrStageName(directName)) {
+            return { ...fixture, ligaId: directSlug, ligaNombre: directName };
+        }
+        return { ...fixture, ligaId: null, ligaNombre: 'Competencia no disponible' };
+    }).filter(Boolean);
+}
+
 /**
  * Obtiene los partidos del día en TODAS las ligas disponibles en ESPN.
  * Por defecto devuelve solo los EN VIVO si `soloEnVivo=true`.
@@ -212,14 +309,16 @@ async function obtenerPartidosGlobal({ soloEnVivo = false, incluirProximas24h = 
     const data = await res.json();
     const lista = [];
     const vistos = new Set();
+    const eventosHoy = [];
 
     for (const ev of data.events || []) {
         const mapped = mapearEventoScoreboard(ev);
         if (!mapped || vistos.has(mapped.id)) continue;
         vistos.add(mapped.id);
         if (soloEnVivo && !mapped.esEnVivo) continue;
-        lista.push(mapped);
+        eventosHoy.push(ev);
     }
+    lista.push(...await mapScoreboardEvents(eventosHoy, globalThis.fetch));
 
     if (!soloEnVivo && incluirProximas24h) {
         const pendientesHoy = lista.filter(p => !p.esEnVivo && !p.esFinal).length;
@@ -234,14 +333,16 @@ async function obtenerPartidosGlobal({ soloEnVivo = false, incluirProximas24h = 
                     const dataM = await resM.json().catch(() => null);
                     const ahoraMs = Date.now();
                     const lim24h = ahoraMs + 24 * 60 * 60 * 1000;
+                    const eventosManana = [];
                     for (const ev of dataM?.events || []) {
                         const mapped = mapearEventoScoreboard(ev);
                         if (!mapped || vistos.has(mapped.id)) continue;
                         const tMs = mapped.fecha instanceof Date ? mapped.fecha.getTime() : 0;
                         if (tMs && (tMs > lim24h || tMs < ahoraMs - 2 * 3600 * 1000)) continue;
                         vistos.add(mapped.id);
-                        lista.push(mapped);
+                        eventosManana.push(ev);
                     }
+                    lista.push(...await mapScoreboardEvents(eventosManana, globalThis.fetch));
                 }
             } catch (_) {}
         }
@@ -1011,7 +1112,7 @@ async function obtenerPartidosPorFecha(date, options = {}) {
     const response = await fetchImpl(url, { signal: AbortSignal.timeout(10000) });
     if (!response?.ok) throw new Error(`ESPN scoreboard HTTP ${response?.status || 'no_response'}`);
     const data = await response.json();
-    return (data.events || []).map(mapearEventoScoreboard).filter(Boolean);
+    return mapScoreboardEvents(data.events || [], fetchImpl, options);
 }
 
 function calcularH2HDesdeFormas(formaL, formaV, idL = null, idV = null, nombreL = '', nombreV = '') {

@@ -9,6 +9,7 @@ const { escapeHtml, formatVerdict, flattenMarkets, humanLeagueName, marketName, 
 const PREMATCH_CACHE_MS = 4 * 60 * 1000;
 const LIVE_CACHE_MS = 30 * 1000;
 const MAX_FIXTURES_PER_MESSAGE = 12;
+const MAX_TOP_MATCHES = 10;
 const TOP_CONCURRENCY = 4;
 const TOP_TIMEOUT_MS = 30 * 1000;
 
@@ -71,6 +72,7 @@ function fixtureTime(fixture, timeZone = process.env.LA_TIMEZONE || 'America/Lim
 }
 
 function fixtureButton(fixture, label = 'Ver análisis') {
+    if (!/^[a-z0-9_-]+\.[a-z0-9._-]+$/i.test(String(fixture.ligaId || ''))) return null;
     const callbackData = `m:${fixture.ligaId}:${fixture.id}`;
     if (Buffer.byteLength(callbackData, 'utf8') > 64) return null;
     return { text: label, callback_data: callbackData };
@@ -94,10 +96,8 @@ function buildFixturePage(fixtures, { live = false, page = 1, pageCount = 1, tit
         }
         const homeReds = Number(fixture.local?.rojas) || 0;
         const awayReds = Number(fixture.visitante?.rojas) || 0;
-        const reds = live
-            ? ` · ${homeReds || awayReds
-                ? `Expulsiones: ${fixture.local?.nombre || 'local'} ${homeReds}, ${fixture.visitante?.nombre || 'visita'} ${awayReds}`
-                : 'Sin expulsiones'}`
+        const reds = live && (homeReds > 0 || awayReds > 0)
+            ? ` · Expulsiones: ${fixture.local?.nombre || 'local'} ${homeReds}, ${fixture.visitante?.nombre || 'visita'} ${awayReds}`
             : '';
         lines.push(`• ${escapeHtml(fixtureTitle(fixture))} · ${escapeHtml(fixtureTime(fixture, timeZone, parseMinute))}${reds}`);
         const button = fixtureButton(fixture);
@@ -135,11 +135,15 @@ function matchesTeam(fixture, query, normalizer) {
         });
 }
 
-function convictionSummary(verdict) {
-    const picks = Array.isArray(verdict?.top_picks) ? verdict.top_picks : [];
-    const high = picks.filter(pick => pick.conviction === 'ALTA');
-    const medium = picks.filter(pick => pick.conviction === 'MEDIA');
-    return high.length ? high : medium;
+function isPrimaryTopMarket(pick) {
+    return ['1X2', 'DNB', 'BTTS'].includes(pick.market_key)
+        || (pick.market_key === 'OVER_UNDER' && Number(pick.line) === 2.5);
+}
+
+function compareTopPicks(left, right) {
+    const primaryDifference = Number(isPrimaryTopMarket(right)) - Number(isPrimaryTopMarket(left));
+    if (primaryDifference) return primaryDifference;
+    return Number(right.probability) - Number(left.probability);
 }
 
 function sortFixturesByKickoff(fixtures) {
@@ -293,7 +297,14 @@ function createBotHandler(dependencies = {}) {
             .filter(item => item.verdict);
         const hasHigh = analyzed.some(item => item.verdict.top_picks?.some(pick => pick.conviction === 'ALTA'));
         const wantedConviction = hasHigh ? 'ALTA' : 'MEDIA';
-        const qualifying = analyzed.filter(item => item.verdict.top_picks?.some(pick => pick.conviction === wantedConviction));
+        const qualifying = analyzed.map(item => ({
+            ...item,
+            pick: (item.verdict.top_picks || [])
+                .filter(pick => pick.conviction === wantedConviction)
+                .sort(compareTopPicks)[0]
+        })).filter(item => item.pick)
+            .sort((left, right) => compareTopPicks(left.pick, right.pick))
+            .slice(0, MAX_TOP_MATCHES);
         if (!qualifying.length) {
             const suffix = result === 'timeout'
                 ? '\nSe alcanzó el límite de tiempo; no pude revisar todos los partidos.'
@@ -301,23 +312,20 @@ function createBotHandler(dependencies = {}) {
             await telegram.sendMessage(chatId, `No encontré jugadas fuertes ni posibles en los partidos de hoy.${suffix}`);
             return;
         }
-        const pages = chunk(qualifying, MAX_FIXTURES_PER_MESSAGE);
-        for (const [index, page] of pages.entries()) {
-            const lines = page.map(({ fixture, verdict }) => {
-                const pick = convictionSummary(verdict).find(item => item.conviction === wantedConviction);
-                return `• <b>${escapeHtml(fixtureTitle(fixture))}</b>${pick
-                    ? ` · ${escapeHtml(convictionName(wantedConviction))} · ${escapeHtml(selectionName(pick, verdict.match))} · ${Math.round(pick.probability * 100)}%`
-                    : ''}`;
-            });
-            const keyboard = page.map(({ fixture }) => fixtureButton(fixture)).filter(Boolean).map(button => [button]);
-            const status = result === 'timeout' || failed
-                ? `\n${result === 'timeout' ? 'El análisis llegó al límite de tiempo' : `No se pudieron revisar ${failed} partidos`}; estos son resultados parciales.`
-                : '';
-            await telegram.sendMessage(chatId, `<b>Mejores jugadas · página ${index + 1} de ${pages.length}</b>\n${lines.join('\n')}${status}`, {
-                parse_mode: 'HTML',
-                reply_markup: { inline_keyboard: keyboard }
-            });
-        }
+        const lines = qualifying.map(({ fixture, verdict, pick }) => {
+            const time = fixtureIsLive(fixture)
+                ? `En vivo · ${fixtureTime(fixture, timeZone, espn.parsearMinuto)}`
+                : fixtureTime(fixture, timeZone, espn.parsearMinuto);
+            return `• ${escapeHtml(time)} · <b>${escapeHtml(fixtureTitle(fixture))}</b> · ${escapeHtml(convictionName(wantedConviction))} · ${escapeHtml(selectionName(pick, verdict.match))} · ${Math.round(pick.probability * 100)}%`;
+        });
+        const keyboard = qualifying.map(({ fixture }) => fixtureButton(fixture)).filter(Boolean).map(button => [button]);
+        const status = result === 'timeout' || failed
+            ? '\nEl análisis llegó al límite de tiempo; estos son resultados parciales.'
+            : '';
+        await telegram.sendMessage(chatId, `<b>Mejores jugadas de hoy</b>\n${lines.join('\n')}${status}`, {
+            parse_mode: 'HTML',
+            reply_markup: { inline_keyboard: keyboard }
+        });
     }
 
     async function showPerformance(chatId) {

@@ -222,6 +222,78 @@ test('ESPN scoreboard requests have a bounded timeout', async () => {
     assert.equal(requestOptions.signal.aborted, false);
 });
 
+test('global scoreboard resolves real competition metadata instead of round names', async () => {
+    const events = [
+        {
+            id: '991201',
+            uid: 's:600~l:991~e:991201~c:991201',
+            date: '2026-12-02T18:00:00Z',
+            season: { slug: 'round-of-16' },
+            status: { type: { state: 'pre', completed: false } },
+            competitions: [{
+                competitors: [
+                    { homeAway: 'home', team: { id: '10', displayName: 'Leverkusen' } },
+                    { homeAway: 'away', team: { id: '11', displayName: 'Leipzig' } }
+                ]
+            }]
+        },
+        {
+            id: '991202',
+            uid: 's:600~l:992~e:991202~c:991202',
+            date: '2026-12-02T19:00:00Z',
+            season: { slug: 'second-round' },
+            status: { type: { state: 'pre', completed: false } },
+            competitions: [{
+                competitors: [
+                    { homeAway: 'home', team: { id: '12', displayName: 'Ceuta' } },
+                    { homeAway: 'away', team: { id: '13', displayName: 'Cádiz' } }
+                ]
+            }]
+        },
+        {
+            id: '991203',
+            uid: 's:600~l:993~e:991203~c:991203',
+            date: '2026-12-02T20:00:00Z',
+            season: { slug: 'final' },
+            status: { type: { state: 'pre', completed: false } },
+            competitions: [{
+                competitors: [
+                    { homeAway: 'home', team: { id: '14', displayName: 'Home' } },
+                    { homeAway: 'away', team: { id: '15', displayName: 'Away' } }
+                ]
+            }]
+        }
+    ];
+    const summaries = {
+        '991201': { slug: 'ger.dfb_pokal', name: 'German Cup' },
+        '991202': { slug: 'esp.copa_del_rey', name: 'Spanish Copa del Rey' },
+        '991203': { slug: 'cup.final', name: 'Final' }
+    };
+    const fetchImpl = async url => {
+        const requestUrl = String(url);
+        if (requestUrl.includes('/scoreboard?')) {
+            return { ok: true, json: async () => ({ events }) };
+        }
+        const eventId = new URL(requestUrl).searchParams.get('event');
+        const league = summaries[eventId];
+        return {
+            ok: true,
+            json: async () => ({ header: { league } })
+        };
+    };
+    const fixtures = await ESPN.obtenerPartidosPorFecha('2026-12-02', {
+        fetchImpl,
+        logger: { error() {} }
+    });
+
+    assert.deepEqual(fixtures.map(({ ligaId, ligaNombre }) => [ligaId, ligaNombre]), [
+        ['ger.dfb_pokal', 'German Cup'],
+        ['esp.copa_del_rey', 'Spanish Copa del Rey'],
+        [null, 'Competencia no disponible']
+    ]);
+    assert.ok(fixtures.every(item => !/round|phase|play in|final/i.test(item.ligaNombre)));
+});
+
 test('FiveDollar odds response exposes all published and derived markets without extra requests', () => {
     const normalized = FIVE_DOLLAR.normalizarCuotasFiveDollar({
         bookmakers: [{
