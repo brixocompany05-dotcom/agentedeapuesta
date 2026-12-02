@@ -146,6 +146,20 @@ function exactOddsForPick(pick, availableOdds) {
     return Number.isFinite(price) && price > 1 ? price : null;
 }
 
+function mergePrematchMarketOdds(espnOdds, fiveDollarOdds) {
+    const fiveDollarMarkets = (fiveDollarOdds?.markets || [])
+        .filter(item => item && item.derived !== true
+            && ['opening', 'closing'].includes(item.phase)
+            && Number(item.price) > 1)
+        .sort((left, right) => (right.phase === 'closing' ? 1 : 0)
+            - (left.phase === 'closing' ? 1 : 0));
+    if (!fiveDollarMarkets.length) return espnOdds || null;
+    return {
+        ...(espnOdds || {}),
+        markets: [...fiveDollarMarkets, ...(espnOdds?.markets || [])]
+    };
+}
+
 function attachMarketEdges(verdict, availableOdds) {
     const allPicks = Object.values(verdict.markets || {}).flatMap(group => {
         if (group === verdict.markets.OVER_UNDER) {
@@ -376,30 +390,35 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     const bypassCache = Boolean(input.bypassCache || dependencies.providerOptions?.bypassCache);
     let fiveDollarFixture = null;
     let fiveDollarLiveInfo = null;
-    if (fiveDollarApiAvailable) {
+    let fiveDollarPrematchOdds = null;
+    const isPrematchFixture = match.state !== 'in' && match.state !== 'post';
+    if (fiveDollarApiAvailable && (isPrematchFixture || match.state === 'in')) {
         try {
-            const liveFixtures = await fiveDollar.obtenerFixturesHoy({
-                soloEnVivo: true,
-                opts: { ...(dependencies.providerOptions || {}), bypassCache }
+            const fixtureOptions = { ...(dependencies.providerOptions || {}), bypassCache };
+            const fixtures = await fiveDollar.obtenerFixturesHoy({
+                soloEnVivo: match.state === 'in',
+                opts: fixtureOptions
             });
             const homeName = match.home?.name || match.homeName || input.homeTeamName;
             const awayName = match.away?.name || match.awayName || input.awayTeamName;
+            let matchedFixture = null;
             if (homeName && awayName) {
-                fiveDollarFixture = fiveDollar.buscarFixtureEnLista(
-                    liveFixtures, homeName, awayName,
-                    { fecha: match.kickoff || null, esEnVivo: true }
+                matchedFixture = fiveDollar.buscarFixtureEnLista(
+                    fixtures, homeName, awayName,
+                    { fecha: match.kickoff || null, esEnVivo: match.state === 'in' }
                 );
             }
-            if (fiveDollarFixture) {
-                const fixtureOptions = {
+            if (matchedFixture && match.state === 'in') {
+                fiveDollarFixture = matchedFixture;
+                const liveOptions = {
                     esEnVivo: true,
                     fecha: match.kickoff || null,
-                    opts: { ...(dependencies.providerOptions || {}), bypassCache },
-                    fixtureOverride: fiveDollarFixture
+                    opts: fixtureOptions,
+                    fixtureOverride: matchedFixture
                 };
                 const [statsOutcome, oddsOutcome] = await Promise.allSettled([
-                    fiveDollar.obtenerStatsMatch(homeName, awayName, fixtureOptions),
-                    fiveDollar.obtenerCuotasMatch(homeName, awayName, fixtureOptions)
+                    fiveDollar.obtenerStatsMatch(homeName, awayName, liveOptions),
+                    fiveDollar.obtenerCuotasMatch(homeName, awayName, liveOptions)
                 ]);
                 const fiveDollarStats = statsOutcome.status === 'fulfilled' ? statsOutcome.value : null;
                 const fiveDollarOdds = oddsOutcome.status === 'fulfilled' ? oddsOutcome.value : null;
@@ -415,9 +434,18 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                         oddsError: oddsOutcome.status === 'rejected'
                     }
                 );
+            } else if (matchedFixture && isPrematchFixture) {
+                fiveDollarPrematchOdds = await fiveDollar.obtenerCuotasMatch(homeName, awayName, {
+                    esEnVivo: false,
+                    fecha: match.kickoff || null,
+                    opts: fixtureOptions,
+                    fixtureOverride: matchedFixture
+                });
             }
         } catch (error) {
-            console.warn(`[multimarket-v1] No se pudo consultar el feed live 5Dollar: ${error.message}`);
+            if (match.state === 'in') {
+                console.warn(`[multimarket-v1] No se pudo consultar el feed live 5Dollar: ${error.message}`);
+            }
         }
     }
     const isLive = Boolean(fiveDollarFixture) || match.state === 'in';
@@ -436,7 +464,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     let live = null;
     let liveEvidence = null;
     let missingData = [];
-    let availableMarketOdds = isLive ? null : context.openingOdds || null;
+    let availableMarketOdds = isLive ? null : mergePrematchMarketOdds(context.openingOdds, fiveDollarPrematchOdds);
     let sourceFlags = { ...context.sourceFlags, prior: prior.source };
     if (isLive) {
         let snapshotData;
@@ -633,6 +661,7 @@ module.exports = {
     persistVerdict,
     readLiveSnapshots,
     exactOddsForPick,
+    mergePrematchMarketOdds,
     attachMarketEdges,
     compareTopPicks
 };

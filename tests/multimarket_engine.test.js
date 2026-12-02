@@ -10,6 +10,7 @@ const service = require('../src/engine/service');
 const { formatVerdict } = require('../src/telegram/formatter');
 const ESPN = require('../src/providers/espn_cliente');
 const FIVE_DOLLAR = require('../src/providers/five_dollar_cliente');
+const { buildTickets, legsFromVerdict } = require('../src/engine/tickets');
 
 const tableContext = (homeFor, homeAgainst, awayFor, awayAgainst, h2h = null) => ({
     dataQuality: 'complete',
@@ -24,6 +25,141 @@ const tableContext = (homeFor, homeAgainst, awayFor, awayAgainst, h2h = null) =>
     },
     forms: { home: { splitCasa: { pj: 7, gf: 1.8, gc: 0.7 } }, away: { splitFuera: { pj: 7, gf: 0.8, gc: 1.6 } } },
     h2h
+});
+
+test('prematch 5Dollar enriches exact markets and still combines real-price selections', async () => {
+    const fixture = {
+        id: 'prematch-five-dollar-test',
+        kickoff_ts: Date.parse('2026-12-20T15:00:00Z') / 1000,
+        status: 'scheduled',
+        teams: { home: { name: 'Local FC' }, away: { name: 'Visitante FC' } }
+    };
+    let listOptions;
+    let oddsOptions;
+    const context = {
+        ...tableContext(45, 20, 31, 28),
+        dataQuality: 'complete',
+        sourceFlags: { homeSchedule: true, awaySchedule: true },
+        openingOdds: { H: 2.1, D: 3.2, A: 3.5, Over: 1.9, Under: 1.9, line: 2.5 },
+        match: {
+            matchId: 'espn-prematch-five-dollar', state: 'pre',
+            kickoff: '2026-12-20T15:00:00Z',
+            home: { name: 'Local FC' }, away: { name: 'Visitante FC' }
+        }
+    };
+    const analyzed = await service.analyzeMatch({ matchId: context.match.matchId }, {
+        espn: { async fetchPrematchContext() { return context; } },
+        fiveDollar: {
+            obtenerFiveDollarApiKey: () => 'configured',
+            async obtenerFixturesHoy(options) { listOptions = options; return [fixture]; },
+            buscarFixtureEnLista: FIVE_DOLLAR.buscarFixtureEnLista,
+            async obtenerCuotasMatch(_home, _away, options) {
+                oddsOptions = options;
+                return { markets: [
+                    { market_key: '1X2', selection: 'home', line: 0, price: 2.25, phase: 'closing', derived: false },
+                    { market_key: 'DNB', selection: 'home', line: 0, price: 1.62, phase: 'closing', derived: false },
+                    { market_key: 'BTTS', selection: 'yes', line: 0, price: 1.88, phase: 'closing', derived: false },
+                    { market_key: 'OVER_UNDER', selection: 'over', line: 2.5, price: 2.02, phase: 'closing', derived: false },
+                    { market_key: 'DNB', selection: 'home', line: 0, price: 1.99, phase: 'closing', derived: true },
+                    { market_key: 'BTTS', selection: 'no', line: 0, price: 2.04, phase: 'inplay', derived: false }
+                ] };
+            }
+        }
+    });
+    assert.equal(listOptions.soloEnVivo, false);
+    assert.equal(oddsOptions.esEnVivo, false);
+    assert.equal(oddsOptions.fixtureOverride, fixture);
+    assert.equal(analyzed.mode, 'prematch');
+    assert.equal(service.exactOddsForPick({ market_key: '1X2', selection: 'HOME' }, analyzed.available_market_odds), 2.25);
+    assert.equal(service.exactOddsForPick({ market_key: 'DNB', selection: 'HOME' }, analyzed.available_market_odds), 1.62);
+    assert.equal(service.exactOddsForPick({ market_key: 'BTTS', selection: 'YES' }, analyzed.available_market_odds), 1.88);
+    assert.equal(service.exactOddsForPick({ market_key: 'OVER_UNDER', selection: 'OVER', line: 2.5 }, analyzed.available_market_odds), 2.02);
+    assert.equal(service.exactOddsForPick({ market_key: 'BTTS', selection: 'NO' }, analyzed.available_market_odds), null);
+
+    const makeVerdict = (matchId, marketKey, selection, probability, price) => ({
+        mode: 'prematch', data_quality: 'complete', match: { matchId, home: 'Local', away: 'Visita' },
+        markets: { [marketKey]: { [selection]: {
+            market_key: marketKey, selection, line: marketKey === 'OVER_UNDER' ? 2.5 : 0,
+            probability, market_odds: price, conviction: 'ALTA'
+        } } }
+    });
+    const legs = [
+        ...legsFromVerdict(makeVerdict('dnb-match', 'DNB', 'HOME', 0.80, 1.62)),
+        ...legsFromVerdict(makeVerdict('btts-match', 'BTTS', 'YES', 0.72, 1.88)),
+        ...legsFromVerdict(makeVerdict('totals-match', 'OVER_UNDER', 'OVER', 0.69, 2.02))
+    ];
+    const tickets = buildTickets(legs);
+    assert.ok(tickets.length > 0);
+    assert.ok(tickets.some(ticket => ticket.legs.some(leg => leg.market_key === 'DNB')
+        && ticket.legs.some(leg => leg.market_key === 'BTTS')));
+});
+
+test('5Dollar prematch fixtures and event odds use the ten-minute cache', async () => {
+    let fixtureRequests = 0;
+    let oddsRequests = 0;
+    const fixture = { id: 'pre-cache-fixture-2030', status: 'scheduled' };
+    const fetchOverride = async url => {
+        if (url.includes('/fixtures?')) {
+            fixtureRequests++;
+            return { ok: true, json: async () => ({ success: 1, data: [fixture], pagination: { has_more: false } }) };
+        }
+        oddsRequests++;
+        return { ok: true, json: async () => ({ success: 1, data: { bookmakers: [{
+            slug: 'pinnacle', name: 'Pinnacle', odds: {
+                '1x2': { opening: { home: 2.1, draw: 3.2, away: 3.4 }, closing: { home: 2, draw: 3.3, away: 3.5 } },
+                dnb: { opening: { home: 1.62, away: 2.15 } },
+                double_chance: { opening: { '1x': 1.28, x2: 1.72, '12': 1.36 } },
+                btts: { opening: { yes: 1.85, no: 1.95 } },
+                goal_line: { opening: { line: 2.5, over: 1.9, under: 1.9 } }
+            }
+        }] } }) };
+    };
+    const opts = { apiKeyOverride: 'cache-test-key', fetchOverride };
+    await FIVE_DOLLAR.obtenerFixturesHoy({ soloEnVivo: false, opts });
+    await FIVE_DOLLAR.obtenerFixturesHoy({ soloEnVivo: false, opts });
+    const quoteOptions = { esEnVivo: false, fixtureOverride: fixture, opts };
+    const [first, second] = await Promise.all([
+        FIVE_DOLLAR.obtenerCuotasMatch('Local', 'Visita', quoteOptions),
+        FIVE_DOLLAR.obtenerCuotasMatch('Local', 'Visita', quoteOptions)
+    ]);
+    const third = await FIVE_DOLLAR.obtenerCuotasMatch('Local', 'Visita', quoteOptions);
+    assert.equal(fixtureRequests, 1);
+    assert.equal(oddsRequests, 1);
+    assert.equal(first, second);
+    assert.equal(first, third);
+    assert.ok(first.markets.some(item => item.market_key === 'BTTS' && item.phase === 'opening' && item.derived === false));
+    assert.ok(first.markets.some(item => item.market_key === 'DNB' && item.selection === 'home'
+        && item.phase === 'opening' && item.derived === false && item.price === 1.62));
+    assert.ok(first.markets.some(item => item.market_key === 'DOUBLE_CHANCE' && item.selection === '1x'
+        && item.phase === 'opening' && item.derived === false && item.price === 1.28));
+});
+
+test('prematch 5Dollar fallback keeps ESPN odds when key or matching fixture is absent', async () => {
+    for (const scenario of ['no-key', 'no-match', 'provider-error']) {
+        const configured = scenario !== 'no-key';
+        let listRequests = 0;
+        const context = {
+            ...tableContext(45, 20, 31, 28), dataQuality: 'complete',
+            sourceFlags: { homeSchedule: true, awaySchedule: true },
+            openingOdds: { H: 1.82, D: 3.4, A: 4.7, Over: 1.9, Under: 2, line: 2.5 },
+            match: { state: 'pre', kickoff: '2026-12-20T15:00:00Z', home: { name: 'Local' }, away: { name: 'Visita' } }
+        };
+        const analyzed = await service.analyzeMatch({ matchId: `fallback-pre-${configured}` }, {
+            espn: { async fetchPrematchContext() { return context; } },
+            fiveDollar: {
+                obtenerFiveDollarApiKey: () => configured ? 'configured' : '',
+                async obtenerFixturesHoy() {
+                    listRequests++;
+                    if (scenario === 'provider-error') throw new Error('temporary 5Dollar outage');
+                    return [];
+                },
+                buscarFixtureEnLista: FIVE_DOLLAR.buscarFixtureEnLista
+            }
+        });
+        assert.equal(listRequests, configured ? 1 : 0);
+        assert.equal(analyzed.available_market_odds.H, 1.82);
+        assert.equal(service.exactOddsForPick({ market_key: '1X2', selection: 'HOME' }, analyzed.available_market_odds), 1.82);
+    }
 });
 
 test('prematch model separates a strong favorite from a low-scoring balanced fixture', () => {

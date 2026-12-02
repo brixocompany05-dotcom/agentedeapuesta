@@ -184,3 +184,29 @@ test('legsFromVerdict cubre todos los mercados con cuota real y acepta MEDIA des
     ]);
     assert.equal(legs[1].conviction, 'MEDIA');
 });
+
+test('DNB, ambos equipos anotan y goles con cuotas verificadas pueden formar una combinada', () => {
+    const verdictFor = (matchId, market_key, selection, probability, market_odds, extra = {}) => ({
+        mode: 'prematch',
+        data_quality: 'complete',
+        match: { matchId, home: `Local ${matchId}`, away: `Visita ${matchId}` },
+        markets: {
+            [market_key]: {
+                [selection]: {
+                    market_key, selection,
+                    line: market_key === 'OVER_UNDER' ? 2.5 : 0,
+                    probability, market_odds, conviction: 'ALTA', ...extra
+                }
+            }
+        }
+    });
+    const candidates = [
+        ...legsFromVerdict(verdictFor('dnb', 'DNB', 'HOME', 0.80, 1.62)),
+        ...legsFromVerdict(verdictFor('btts', 'BTTS', 'YES', 0.72, 1.88)),
+        ...legsFromVerdict(verdictFor('totals', 'OVER_UNDER', 'OVER', 0.69, 2.02))
+    ];
+    const tickets = buildTickets(candidates);
+    assert.ok(tickets.some(ticket => ticket.legs.some(item => item.market_key === 'DNB')
+        && ticket.legs.some(item => item.market_key === 'BTTS')));
+    assert.deepEqual(legsFromVerdict(verdictFor('missing', 'DNB', 'HOME', 0.80, null)), []);
+});

@@ -18,7 +18,7 @@ const BASE_URL = 'https://api.5dollarfootballapi.com/v1';
 const TTL_LISTA_MS = 10 * 60 * 1000;
 const TTL_LISTA_LIVE_MS = 10 * 1000;
 const TTL_ODDS_LIVE_MS = 10 * 1000;
-const TTL_ODDS_PRE_MS = 15 * 60 * 1000;
+const TTL_ODDS_PRE_MS = 10 * 60 * 1000;
 const TTL_STATS_LIVE_MS = 10 * 1000;
 const TTL_EVENTS_LIVE_MS = 60 * 1000;
 const MAX_REQ_POR_MIN = 9; // margen de seguridad bajo el tope real de 10/min
@@ -50,6 +50,7 @@ const ALIAS_5D = {
 const cacheLista = { ts: 0, data: null };
 const cacheListaLive = { ts: 0, data: null };
 const cacheOdds = new Map();
+const oddsEnVuelo = new Map();
 const cacheStats = new Map();
 const cacheEvents = new Map();
 const timestampsReq = [];
@@ -188,13 +189,15 @@ async function fetchFiveDollar(endpoint, {
 
 async function cargarFixturesDesdeApi(opts, targetCache = cacheLista) {
     const todos = [];
+    let receivedPage = false;
     for (let page = 1; page <= 3; page++) {
         const json = await fetchFiveDollar(`/fixtures?per_page=100&page=${page}`, { ...opts, rawResponse: true });
         if (!json || !Array.isArray(json.data)) break;
+        receivedPage = true;
         todos.push(...json.data);
         if (!json.pagination?.has_more) break;
     }
-    if (todos.length) {
+    if (receivedPage) {
         targetCache.ts = Date.now();
         targetCache.data = todos;
     }
@@ -462,6 +465,27 @@ function normalizarCuotasFiveDollar(oddsData) {
             addMarket('BTTS', 'yes', 0, values?.yes, phase);
             addMarket('BTTS', 'no', 0, values?.no, phase);
         };
+        const marketBlock = (source, phase) => source?.[phase] || source?.[phase === 'opening' ? 'open' : 'close'] || null;
+        const sidePrice = (block, ...keys) => {
+            for (const key of keys) {
+                const value = block?.[key];
+                const price = value && typeof value === 'object' ? (value.price ?? value.odds) : value;
+                if (numValido(price) !== null) return price;
+            }
+            return null;
+        };
+        const addDirectOutcomeMarket = (marketKey, source, phase) => {
+            const block = marketBlock(source, phase);
+            if (!block) return;
+            if (marketKey === 'DNB') {
+                addMarket(marketKey, 'home', 0, sidePrice(block, 'home', 'local'), phase);
+                addMarket(marketKey, 'away', 0, sidePrice(block, 'away', 'visitor', 'visita'), phase);
+            } else {
+                addMarket(marketKey, '1x', 0, sidePrice(block, '1x', '1X', 'home_draw', 'homeOrDraw'), phase);
+                addMarket(marketKey, 'x2', 0, sidePrice(block, 'x2', 'X2', 'draw_away', 'drawOrAway'), phase);
+                addMarket(marketKey, '12', 0, sidePrice(block, '12', 'home_away', 'homeOrAway'), phase);
+            }
+        };
         const ox = o['1x2'] || {};
         const open1x2 = ox.opening || {};
         const close1x2 = ox.closing || {};
@@ -472,6 +496,10 @@ function normalizarCuotasFiveDollar(oddsData) {
         addBtts(o.btts?.opening, 'opening');
         addBtts(o.btts?.closing, 'closing');
         addBtts(o.btts?.inplay, 'inplay');
+        for (const phase of ['opening', 'closing', 'inplay']) {
+            addDirectOutcomeMarket('DNB', o.dnb || o.draw_no_bet || o.drawNoBet, phase);
+            addDirectOutcomeMarket('DOUBLE_CHANCE', o.double_chance || o.doubleChance || o.double_chance_result, phase);
+        }
 
         const gl = o.goal_line || {};
         const glClose = gl.closing || gl.opening || {};
@@ -643,11 +671,18 @@ function normalizarCuotasFiveDollar(oddsData) {
 
     const extraidos = ordenados.map(extraerDeBm);
     const main = extraidos.find(x => x.H && x.D && x.A) || extraidos[0];
-    if (!main || (!main.H && !main.Over && !main.bttsSi && !main.live)) return null;
+    if (!main || (!main.H && !main.Over && !main.bttsSi && !main.live
+        && !main.markets.some(item => !item.derived && ['DNB', 'DOUBLE_CHANCE'].includes(item.market_key)))) return null;
 
     // Completar mercados faltantes (ej. BTTS o totales) desde casas secundarias
     for (const alt of extraidos) {
         if (alt === main) continue;
+        for (const market of alt.markets || []) {
+            const exists = main.markets.some(item => item.market_key === market.market_key
+                && item.selection === market.selection && Number(item.line) === Number(market.line)
+                && item.phase === market.phase && item.derived === market.derived);
+            if (!exists) main.markets.push(market);
+        }
         if (!main.H && alt.H) { main.H = alt.H; main.D = alt.D; main.A = alt.A; }
         if (!main.Over && alt.Over) { main.Over = alt.Over; main.Under = alt.Under; main.lineaTotales = alt.lineaTotales; }
         if (!main.Over15 && alt.Over15) { main.Over15 = alt.Over15; main.Under15 = alt.Under15; }
@@ -770,16 +805,23 @@ async function obtenerCuotasMatch(local, visita, {
     if (!fix?.id) return null;
     const id = String(fix.id);
     const ttl = esEnVivo ? TTL_ODDS_LIVE_MS : TTL_ODDS_PRE_MS;
-    const cached = cacheOdds.get(id);
-    if (!opts?.bypassCache && cached && cached.esEnVivo === Boolean(esEnVivo)
+    const cacheKey = `${esEnVivo ? 'live' : 'prematch'}:${id}`;
+    const cached = cacheOdds.get(cacheKey);
+    if (!opts?.bypassCache && cached
         && (Date.now() - cached.ts) < ttl) return cached.data;
     if (soloCache) return null;
-
-    const raw = await fetchFiveDollar(`/fixtures/${id}/odds`, opts);
-    if (!raw) return null;
-    const norm = normalizarCuotasFiveDollar(raw);
-    if (norm) cacheOdds.set(id, { ts: Date.now(), esEnVivo: Boolean(esEnVivo), data: norm });
-    return norm;
+    if (!opts?.bypassCache && oddsEnVuelo.has(cacheKey)) return oddsEnVuelo.get(cacheKey);
+    const pending = (async () => {
+        const raw = await fetchFiveDollar(`/fixtures/${id}/odds`, opts);
+        if (!raw) return null;
+        const norm = normalizarCuotasFiveDollar(raw);
+        cacheOdds.set(cacheKey, { ts: Date.now(), data: norm });
+        return norm;
+    })().finally(() => {
+        if (oddsEnVuelo.get(cacheKey) === pending) oddsEnVuelo.delete(cacheKey);
+    });
+    if (!opts?.bypassCache) oddsEnVuelo.set(cacheKey, pending);
+    return pending;
 }
 
 async function obtenerStatsMatch(local, visita, {
