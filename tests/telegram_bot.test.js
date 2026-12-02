@@ -86,6 +86,7 @@ function createHarness({
         })
     ];
     const sent = [];
+    const edited = [];
     const analyzed = [];
     const scoreboardCalls = [];
     const dbCalls = [];
@@ -95,7 +96,13 @@ function createHarness({
     const telegram = {
         async sendMessage(chatId, text, options) {
             events.push('sendMessage');
-            sent.push({ chatId, text, options });
+            const messageId = sent.length + 1;
+            sent.push({ chatId, text, options, messageId });
+            return { ok: true, result: { message_id: messageId } };
+        },
+        async editMessageText(chatId, messageId, text, options) {
+            events.push('editMessageText');
+            edited.push({ chatId, messageId, text, options });
             return { ok: true };
         },
         async sendChatAction() { events.push('chatAction'); },
@@ -151,13 +158,18 @@ function createHarness({
         },
         topTimeoutMs
     });
-    return { handler, sent, analyzed, scoreboardCalls, dbCalls, events, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
+    return { handler, sent, edited, analyzed, scoreboardCalls, dbCalls, events, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
 }
 
 const FORBIDDEN_USER_TEXT = /λ|\bSOT\b|\bSnapshot\b|\bbaseline-v0\b|\bGF\b|\bGA\b|\bH2H\b|\bBTTS\b|\b5PJ\b|\bDNB\b|\bALTA\b|\bMEDIA\b|multimarket-v1|profit_1u|UTC|\[PAPER\]|Datos:|Rendimiento del modelo/i;
 
 function assertHumanText(text) {
     assert.doesNotMatch(text, FORBIDDEN_USER_TEXT);
+}
+
+function allButtons(messages) {
+    return messages.flatMap(message => message.options?.reply_markup?.inline_keyboard || [])
+        .flat();
 }
 
 test('whitelist silently ignores messages and callbacks from another chat', async () => {
@@ -179,22 +191,25 @@ test('whitelist silently ignores messages and callbacks from another chat', asyn
 test('interactive commands, team search, callbacks, and read-only performance flow', async () => {
     const harness = createHarness();
     await harness.handler({ message: { chat: { id: 99 }, text: '/hoy' } });
-    assert.match(harness.sent.at(-1).text, /Chelsea vs Crystal Palace/);
-    assert.match(harness.sent.at(-1).text, /10:00/);
+    assert.match(harness.sent.at(-1).text, /Tocá un partido para ver el análisis/);
+    assert.doesNotMatch(harness.sent.at(-1).text, /Chelsea|Crystal Palace/);
+    assert.equal(harness.sent.at(-1).options.reply_markup.inline_keyboard[0][0].text, '10:00 · Chelsea vs Crystal Palace');
     assert.equal(harness.sent.at(-1).options.reply_markup.inline_keyboard[0][0].callback_data, 'm:eng.1:401');
 
     await harness.handler({ message: { chat: { id: 99 }, text: '/partidos' } });
-    assert.match(harness.sent.at(-1).text, /Premier League/);
+    assert.match(harness.sent.at(-1).text, /Partidos de hoy/);
+    assert.doesNotMatch(harness.sent.at(-1).text, /Premier League|Chelsea vs Crystal Palace/);
 
     await harness.handler({ message: { chat: { id: 99 }, text: '/vivo' } });
-    assert.match(harness.sent.at(-1).text, /Arsenal vs Liverpool/);
-    assert.match(harness.sent.at(-1).text, /minuto 37 · marcador 1-0/);
-    assert.match(harness.sent.at(-1).text, /Expulsiones: Arsenal 0, Liverpool 1/);
+    assert.match(harness.sent.at(-1).text, /Tocá un partido para ver el análisis/);
+    assert.doesNotMatch(harness.sent.at(-1).text, /Arsenal|Liverpool|marcador|Expulsiones/);
+    assert.equal(harness.sent.at(-1).options.reply_markup.inline_keyboard[0][0].text, "37' · Arsenal 1-0 Liverpool");
 
     await harness.handler({ message: { chat: { id: 99 }, text: '/top' } });
     assert.match(harness.sent.at(-2).text, /Estoy analizando los partidos de hoy/);
     assert.match(harness.sent.at(-1).text, /Fuerte/);
     assert.ok(harness.sent.at(-1).options.reply_markup.inline_keyboard.length > 0);
+    assert.equal(harness.sent.at(-1).options.reply_markup.inline_keyboard[0][0].text, 'Chelsea vs Crystal Palace');
 
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     assert.match(harness.sent.at(-1).text, /Historial de aciertos/);
@@ -221,12 +236,45 @@ test('interactive commands, team search, callbacks, and read-only performance fl
         callback_query: {
             id: 'cb-live',
             data: 'm:eng.1:403',
-            message: { chat: { id: 99 } }
+            message: { chat: { id: 99 }, message_id: 44 }
         }
     });
     assert.match(harness.sent.at(-1).text, /EN VIVO/);
+    const liveAnalysis = harness.sent.at(-1);
+    const refresh = liveAnalysis.options.reply_markup.inline_keyboard;
+    assert.deepEqual(refresh, [[{ text: '🔄 Actualizar', callback_data: 'm:eng.1:403' }]]);
+    assert.ok(Buffer.byteLength(refresh[0][0].callback_data, 'utf8') <= 64);
     assert.equal(harness.analyzed.find(item => item.matchId === '403')?.leagueSlug, 'eng.1');
+    await harness.handler({
+        callback_query: {
+            id: 'cb-refresh',
+            data: 'm:eng.1:403',
+            message: {
+                chat: { id: 99 },
+                message_id: liveAnalysis.messageId,
+                text: `${liveAnalysis.text}\nInformación anterior`,
+                reply_markup: liveAnalysis.options.reply_markup
+            }
+        }
+    });
+    assert.equal(harness.edited.at(-1).messageId, liveAnalysis.messageId);
+    assert.match(harness.edited.at(-1).text, /EN VIVO/);
+    assert.equal(harness.analyzed.filter(item => item.matchId === '403').length, 1);
+    await harness.handler({
+        callback_query: {
+            id: 'cb-refresh-current',
+            data: 'm:eng.1:403',
+            message: {
+                chat: { id: 99 },
+                message_id: liveAnalysis.messageId,
+                text: harness.edited.at(-1).text,
+                reply_markup: liveAnalysis.options.reply_markup
+            }
+        }
+    });
+    assert.equal(harness.edited.length, 1);
     for (const message of harness.sent) assertHumanText(message.text);
+    assert.ok(allButtons(harness.sent).every(button => button.text !== 'Ver análisis'));
 });
 
 test('history formats singular counts correctly and handles zero rows without percentages', async () => {
@@ -307,6 +355,17 @@ test('top shows local times, prioritizes main markets, and fits at most ten matc
     assert.match(result.text, /En vivo · minuto 37 · marcador 1-0/);
     assert.doesNotMatch(result.text, /Más de 1\.5 goles/);
     assert.equal(result.options.reply_markup.inline_keyboard.length, 10);
+    assert.deepEqual(result.options.reply_markup.inline_keyboard[0][0], {
+        text: 'Home 1 vs Away 1',
+        callback_data: 'm:eng.1:601'
+    });
+    for (const [index, [button]] of result.options.reply_markup.inline_keyboard.entries()) {
+        assert.match(button.text, /Home \d+ vs Away \d+/);
+        assert.ok(Array.from(button.text).length <= 42);
+        assert.ok(Buffer.byteLength(button.callback_data, 'utf8') <= 64);
+        assert.match(result.text.split('\n')[index + 1], new RegExp(button.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+        assert.notEqual(button.text, 'Ver análisis');
+    }
     assertHumanText(result.text);
 });
 
@@ -353,12 +412,14 @@ test('today list orders local kickoff times and labels missing times honestly', 
     ];
     const harness = createHarness({ fixtures });
     await harness.handler({ message: { chat: { id: 99 }, text: '/hoy' } });
-    const text = harness.sent[0].text;
-    assert.ok(text.indexOf('Earlier vs Away') < text.indexOf('Later vs Away'));
-    assert.ok(text.indexOf('Later vs Away') < text.indexOf('No time vs Away'));
-    assert.match(text, /10:00/);
-    assert.match(text, /15:00/);
-    assert.match(text, /hora por confirmar/);
+    const buttons = harness.sent[0].options.reply_markup.inline_keyboard.flat()
+        .map(button => button.text);
+    assert.deepEqual(buttons, [
+        '10:00 · Earlier vs Away',
+        '15:00 · Later vs Away',
+        '— · No time vs Away'
+    ]);
+    assert.doesNotMatch(harness.sent[0].text, /Earlier|Later|No time/);
 });
 
 test('fixture lists use canonical competition names and callback slugs, hiding zero red cards', async () => {
@@ -378,46 +439,105 @@ test('fixture lists use canonical competition names and callback slugs, hiding z
     ];
     const harness = createHarness({ fixtures });
     await harness.handler({ message: { chat: { id: 99 }, text: '/hoy' } });
-    const todayText = harness.sent.at(-1).text;
-    assert.match(todayText, /German Cup/);
-    assert.match(todayText, /Spanish Copa del Rey/);
-    assert.doesNotMatch(todayText, /Round Of 16|Second Round/);
-    assert.equal(harness.sent.at(-1).options.reply_markup.inline_keyboard[0][0].callback_data, 'm:ger.dfb_pokal:801');
+    const todayMessage = harness.sent.at(-1);
+    assert.match(todayMessage.text, /Partidos de hoy/);
+    assert.doesNotMatch(todayMessage.text, /Bayer|Leverkusen|German Cup|Round Of 16|Second Round/);
+    assert.equal(todayMessage.options.reply_markup.inline_keyboard[0][0].text, "45' · Bayer Leverkusen 0-0 RB Leipzig");
+    assert.equal(todayMessage.options.reply_markup.inline_keyboard[0][0].callback_data, 'm:ger.dfb_pokal:801');
 
     await harness.handler({ message: { chat: { id: 99 }, text: '/vivo' } });
     const liveMessage = harness.sent.at(-1);
-    assert.doesNotMatch(liveMessage.text, /Sin expulsiones/i);
+    assert.doesNotMatch(liveMessage.text, /Bayer|Leverkusen|German Cup|Sin expulsiones/i);
     assert.equal(liveMessage.options.reply_markup.inline_keyboard[0][0].callback_data, 'm:ger.dfb_pokal:801');
 });
 
-test('fixture lists paginate at 12 and omit oversized callback payloads', async () => {
+test('fixture lists paginate by editing one message and omit oversized callback payloads', async () => {
     const manyFixtures = Array.from({ length: 25 }, (_, index) =>
         fixture(500 + index, `Local ${index}`, `Visita ${index}`));
     manyFixtures[0].ligaId = `eng.${'x'.repeat(70)}`;
     manyFixtures[0].ligaNombre = '2026-27-english-premier-league';
     const harness = createHarness({ fixtures: manyFixtures });
     await harness.handler({ message: { chat: { id: 99 }, text: '/hoy' } });
-    assert.equal(harness.sent.length, 3);
+    assert.equal(harness.sent.length, 1);
     assert.match(harness.sent[0].text, /página 1 de 3/);
-    assert.match(harness.sent[0].text, /English Premier League/);
-    assert.match(harness.sent[2].text, /página 3 de 3/);
-    for (const message of harness.sent) {
+    assert.doesNotMatch(harness.sent[0].text, /Local 1|English Premier League/);
+    assert.deepEqual(harness.sent[0].options.reply_markup.inline_keyboard.at(-1), [
+        { text: 'Siguiente', callback_data: 'p:today:2' }
+    ]);
+    const firstPageId = harness.sent[0].messageId;
+    await harness.handler({
+        callback_query: {
+            id: 'next-page',
+            data: 'p:today:2',
+            message: {
+                chat: { id: 99 },
+                message_id: firstPageId,
+                reply_markup: harness.sent[0].options.reply_markup
+            }
+        }
+    });
+    assert.equal(harness.edited.length, 1);
+    assert.equal(harness.edited[0].messageId, firstPageId);
+    assert.match(harness.edited[0].text, /página 2 de 3/);
+    assert.deepEqual(harness.edited[0].options.reply_markup.inline_keyboard.at(-1), [
+        { text: 'Anterior', callback_data: 'p:today:1' },
+        { text: 'Siguiente', callback_data: 'p:today:3' }
+    ]);
+    for (const message of [...harness.sent, ...harness.edited]) {
         assert.ok(message.text.length <= 4096);
-        assert.ok(message.options.reply_markup.inline_keyboard.length <= 12);
-        for (const [button] of message.options.reply_markup.inline_keyboard) {
+        assert.ok(message.options.reply_markup.inline_keyboard.length <= 13);
+        for (const button of allButtons([message])) {
             assert.ok(Buffer.byteLength(button.callback_data, 'utf8') <= 64);
+            assert.ok(Array.from(button.text).length <= 42);
+            assert.notEqual(button.text, 'Ver análisis');
         }
         assertHumanText(message.text);
     }
-    assert.equal(harness.sent[0].options.reply_markup.inline_keyboard.length, 11);
+    assert.equal(harness.sent[0].options.reply_markup.inline_keyboard.length, 12);
+});
+
+test('live fixture pagination edits the original message and retains the total count', async () => {
+    const fixtures = Array.from({ length: 13 }, (_, index) =>
+        fixture(900 + index, `Home ${index}`, `Away ${index}`, {
+            esEnVivo: true,
+            estado: '42′',
+            local: { id: `h-${index}`, nombre: `Home ${index}`, goles: 1, rojas: 0 },
+            visitante: { id: `a-${index}`, nombre: `Away ${index}`, goles: 0, rojas: 0 }
+        }));
+    const harness = createHarness({ fixtures });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/vivo' } });
+    const original = harness.sent[0];
+    assert.match(original.text, /Partidos en vivo · página 1 de 2 \(13\)/);
+    assert.deepEqual(original.options.reply_markup.inline_keyboard.at(-1), [
+        { text: 'Siguiente', callback_data: 'p:live:2' }
+    ]);
+
+    await harness.handler({
+        callback_query: {
+            id: 'next-live-page',
+            data: 'p:live:2',
+            message: {
+                chat: { id: 99 },
+                message_id: original.messageId,
+                reply_markup: original.options.reply_markup
+            }
+        }
+    });
+    assert.equal(harness.edited[0].messageId, original.messageId);
+    assert.match(harness.edited[0].text, /Partidos en vivo · página 2 de 2 \(13\)/);
+    assert.deepEqual(harness.edited[0].options.reply_markup.inline_keyboard.at(-1), [
+        { text: 'Anterior', callback_data: 'p:live:1' }
+    ]);
 });
 
 test('free-text search with multiple team matches returns inline choices', async () => {
     const harness = createHarness();
     await harness.handler({ message: { chat: { id: 99 }, text: 'Manchester' } });
     const sent = harness.sent.at(-1);
-    assert.match(sent.text, /Manchester City vs Manchester United/);
-    assert.ok(sent.options.reply_markup.inline_keyboard.length > 0);
+    assert.match(sent.text, /Encontré varios partidos/);
+    assert.doesNotMatch(sent.text, /Manchester|Chelsea/);
+    assert.match(sent.options.reply_markup.inline_keyboard[0][0].text, /^10:00 · Manchester City vs Manchester Uni…$/);
+    assert.equal(sent.options.reply_markup.inline_keyboard[1][0].text, '10:00 · Manchester United vs Everton');
     assert.deepEqual(harness.analyzed, []);
 });
 

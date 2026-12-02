@@ -4,7 +4,14 @@ const ESPN = require('../providers/espn_cliente');
 const database = require('../db/db');
 const predictionService = require('../engine/service');
 const { createTelegramClient } = require('./client');
-const { escapeHtml, formatVerdict, flattenMarkets, humanLeagueName, marketName, selectionName } = require('./formatter');
+const {
+    escapeHtml,
+    fixtureButtonLabel,
+    formatVerdict,
+    flattenMarkets,
+    marketName,
+    selectionName
+} = require('./formatter');
 
 const PREMATCH_CACHE_MS = 4 * 60 * 1000;
 const LIVE_CACHE_MS = 30 * 1000;
@@ -71,9 +78,15 @@ function fixtureTime(fixture, timeZone = process.env.LA_TIMEZONE || 'America/Lim
     }).format(date);
 }
 
-function fixtureButton(fixture, label = 'Ver análisis') {
+function fixtureButton(fixture, label) {
     if (!/^[a-z0-9_-]+\.[a-z0-9._-]+$/i.test(String(fixture.ligaId || ''))) return null;
     const callbackData = `m:${fixture.ligaId}:${fixture.id}`;
+    if (!label || Array.from(label).length > 42 || Buffer.byteLength(callbackData, 'utf8') > 64) return null;
+    return { text: label, callback_data: callbackData };
+}
+
+function paginationButton(kind, page, label) {
+    const callbackData = `p:${kind}:${page}`;
     if (Buffer.byteLength(callbackData, 'utf8') > 64) return null;
     return { text: label, callback_data: callbackData };
 }
@@ -84,24 +97,30 @@ function chunk(items, size) {
     return pages;
 }
 
-function buildFixturePage(fixtures, { live = false, page = 1, pageCount = 1, title = 'Partidos de hoy', timeZone, parseMinute } = {}) {
-    const lines = [`<b>${escapeHtml(title)} · página ${page} de ${pageCount}</b>`];
+function buildFixturePage(fixtures, {
+    live = false,
+    page = 1,
+    pageCount = 1,
+    totalCount = fixtures.length,
+    title,
+    kind = live ? 'live' : 'today',
+    timeZone,
+    parseMinute
+} = {}) {
+    const heading = title || (live ? 'Partidos en vivo' : 'Partidos de hoy');
+    const pageTitle = `${heading} · página ${page} de ${pageCount}${live ? ` (${totalCount})` : ''}`;
+    const lines = [`<b>${escapeHtml(pageTitle)}</b>`, 'Tocá un partido para ver el análisis:'];
     const keyboard = [];
-    let activeLeague = null;
     for (const fixture of fixtures) {
-        const league = humanLeagueName(fixture.ligaNombre);
-        if (league !== activeLeague) {
-            lines.push(`<b>${escapeHtml(league.slice(0, 100))}</b>`);
-            activeLeague = league;
-        }
-        const homeReds = Number(fixture.local?.rojas) || 0;
-        const awayReds = Number(fixture.visitante?.rojas) || 0;
-        const reds = live && (homeReds > 0 || awayReds > 0)
-            ? ` · Expulsiones: ${fixture.local?.nombre || 'local'} ${homeReds}, ${fixture.visitante?.nombre || 'visita'} ${awayReds}`
-            : '';
-        lines.push(`• ${escapeHtml(fixtureTitle(fixture))} · ${escapeHtml(fixtureTime(fixture, timeZone, parseMinute))}${reds}`);
-        const button = fixtureButton(fixture);
+        const label = fixtureButtonLabel(fixture, { timeZone, parseMinute });
+        const button = fixtureButton(fixture, label);
         if (button) keyboard.push([button]);
+    }
+    if (page > 1 || page < pageCount) {
+        const navigation = [];
+        if (page > 1) navigation.push(paginationButton(kind, page - 1, 'Anterior'));
+        if (page < pageCount) navigation.push(paginationButton(kind, page + 1, 'Siguiente'));
+        keyboard.push(navigation.filter(Boolean));
     }
     return { text: lines.join('\n'), reply_markup: { inline_keyboard: keyboard } };
 }
@@ -213,12 +232,23 @@ function createBotHandler(dependencies = {}) {
             () => predictor.analyzeMatch(input));
     }
 
-    async function sendAnalysis(chatId, fixture) {
+    async function sendAnalysis(chatId, fixture, { editMessageId, currentText } = {}) {
         if (typeof telegram.sendChatAction === 'function') {
             await telegram.sendChatAction(chatId, 'typing');
         }
         const verdict = await getAnalysis(fixture);
-        await telegram.sendMessage(chatId, formatVerdict(verdict), { parse_mode: 'HTML' });
+        const text = formatVerdict(verdict);
+        const options = { parse_mode: 'HTML' };
+        if (fixtureIsLive(fixture)) {
+            const refreshButton = fixtureButton(fixture, '🔄 Actualizar');
+            options.reply_markup = { inline_keyboard: refreshButton ? [[refreshButton]] : [] };
+        }
+        if (editMessageId !== undefined && typeof telegram.editMessageText === 'function') {
+            if (text === currentText) return;
+            await telegram.editMessageText(chatId, editMessageId, text, options);
+        } else {
+            await telegram.sendMessage(chatId, text, options);
+        }
     }
 
     async function sendFixtureList(chatId, fixtures, options = {}) {
@@ -227,20 +257,50 @@ function createBotHandler(dependencies = {}) {
             return;
         }
         const pages = chunk(fixtures, MAX_FIXTURES_PER_MESSAGE);
-        for (const [index, page] of pages.entries()) {
-            const payload = buildFixturePage(page, {
-                ...options,
-                page: index + 1,
-                pageCount: pages.length,
-                title: options.title || (options.live ? 'Partidos en vivo' : 'Partidos de hoy'),
-                timeZone,
-                parseMinute: espn.parsearMinuto
+        const payload = buildFixturePage(pages[0], {
+            ...options,
+            page: 1,
+            pageCount: pages.length,
+            totalCount: fixtures.length,
+            kind: options.live ? 'live' : 'today',
+            timeZone,
+            parseMinute: espn.parsearMinuto
+        });
+        await telegram.sendMessage(chatId, payload.text, {
+            parse_mode: 'HTML',
+            reply_markup: payload.reply_markup
+        });
+    }
+
+    async function editFixturePage(chatId, messageId, kind, requestedPage) {
+        const live = kind === 'live';
+        const fixtures = (await getFixtures(kind)).filter(fixture => live
+            ? fixtureIsLive(fixture)
+            : !fixture.esFinal);
+        if (!fixtures.length) {
+            const text = live
+                ? 'No hay partidos en vivo ahora mismo.'
+                : 'No hay partidos programados hoy en las ligas monitoreadas.';
+            await telegram.editMessageText(chatId, messageId, text, {
+                reply_markup: { inline_keyboard: [] }
             });
-            await telegram.sendMessage(chatId, payload.text, {
-                parse_mode: 'HTML',
-                reply_markup: payload.reply_markup
-            });
+            return;
         }
+        const pages = chunk(fixtures, MAX_FIXTURES_PER_MESSAGE);
+        const page = Math.min(Math.max(1, requestedPage), pages.length);
+        const payload = buildFixturePage(pages[page - 1], {
+            live,
+            page,
+            pageCount: pages.length,
+            totalCount: fixtures.length,
+            kind,
+            timeZone,
+            parseMinute: espn.parsearMinuto
+        });
+        await telegram.editMessageText(chatId, messageId, payload.text, {
+            parse_mode: 'HTML',
+            reply_markup: payload.reply_markup
+        });
     }
 
     async function showToday(chatId) {
@@ -318,7 +378,10 @@ function createBotHandler(dependencies = {}) {
                 : fixtureTime(fixture, timeZone, espn.parsearMinuto);
             return `• ${escapeHtml(time)} · <b>${escapeHtml(fixtureTitle(fixture))}</b> · ${escapeHtml(convictionName(wantedConviction))} · ${escapeHtml(selectionName(pick, verdict.match))} · ${Math.round(pick.probability * 100)}%`;
         });
-        const keyboard = qualifying.map(({ fixture }) => fixtureButton(fixture)).filter(Boolean).map(button => [button]);
+        const keyboard = qualifying.map(({ fixture }) => fixtureButton(
+            fixture,
+            fixtureButtonLabel(fixture, { includeTime: false })
+        )).filter(Boolean).map(button => [button]);
         const status = result === 'timeout' || failed
             ? '\nEl análisis llegó al límite de tiempo; estos son resultados parciales.'
             : '';
@@ -411,7 +474,11 @@ function createBotHandler(dependencies = {}) {
         if (matches.length === 1) {
             await sendAnalysis(chatId, matches[0]);
         } else if (matches.length > 1) {
-            const payload = buildFixturePage(matches.slice(0, MAX_FIXTURES_PER_MESSAGE));
+            const payload = buildFixturePage(matches.slice(0, MAX_FIXTURES_PER_MESSAGE), {
+                title: 'Encontré varios partidos',
+                timeZone,
+                parseMinute: espn.parsearMinuto
+            });
             await telegram.sendMessage(chatId, payload.text, {
                 parse_mode: 'HTML',
                 reply_markup: payload.reply_markup
@@ -431,6 +498,11 @@ function createBotHandler(dependencies = {}) {
                 logError(logger, 'telegram_callback_ack_failed', error, { callback_query_id: callback.id });
             }
         }
+        const pageMatch = String(callback.data || '').match(/^p:(today|live):([1-9]\d*)$/);
+        if (pageMatch) {
+            await editFixturePage(chatId, callback.message.message_id, pageMatch[1], Number(pageMatch[2]));
+            return;
+        }
         const match = String(callback.data || '').match(/^m:([^:]+):([0-9]+)$/);
         if (!match) {
             await telegram.sendMessage(chatId, 'No pude abrir ese partido. Volvé a consultar la lista de hoy.');
@@ -446,7 +518,13 @@ function createBotHandler(dependencies = {}) {
             await telegram.sendMessage(chatId, 'No pude encontrar ese partido en el marcador de hoy.');
             return;
         }
-        await sendAnalysis(chatId, fixture);
+        const isRefresh = callback.message?.reply_markup?.inline_keyboard
+            ?.some(row => row.some(button => button.text === '🔄 Actualizar'
+                && button.callback_data === callback.data));
+        await sendAnalysis(chatId, fixture, {
+            editMessageId: isRefresh ? callback.message.message_id : undefined,
+            currentText: callback.message?.text
+        });
     }
 
     return async function handleTelegramUpdate(update) {

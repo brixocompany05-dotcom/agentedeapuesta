@@ -14,6 +14,54 @@ function short(value, maxLength = 220) {
     return text.length > maxLength ? `${text.slice(0, maxLength - 1)}…` : text;
 }
 
+function fixtureButtonLabel(fixture, {
+    timeZone = process.env.LA_TIMEZONE || 'America/Lima',
+    parseMinute,
+    includeTime = true
+} = {}) {
+    const home = String(fixture?.local?.nombre || 'Local').replace(/\s+/g, ' ').trim();
+    const away = String(fixture?.visitante?.nombre || 'Visitante').replace(/\s+/g, ' ').trim();
+    if (!includeTime) return short(`${home} vs ${away}`, 42);
+
+    let prefix;
+    let separator = ' vs ';
+    if (fixture?.esEnVivo) {
+        const minute = Number(fixture.minuto)
+            || Number(parseMinute?.(fixture.estado)?.minuto)
+            || Number(String(fixture.estado || '').match(/\d+/)?.[0])
+            || 0;
+        const halftime = /half.?time|descanso|entretiempo/i.test(String(fixture.estado || ''));
+        prefix = halftime ? 'MT · ' : `${minute ? `${minute}'` : '?'} · `;
+        separator = ` ${fixture.local?.goles ?? 0}-${fixture.visitante?.goles ?? 0} `;
+    } else {
+        const date = new Date(fixture?.fecha);
+        prefix = Number.isNaN(date.getTime())
+            ? '— · '
+            : `${new Intl.DateTimeFormat('es-ES', {
+                hour: '2-digit',
+                minute: '2-digit',
+                hourCycle: 'h23',
+                timeZone
+            }).format(date)} · `;
+    }
+
+    const remaining = Math.max(2, 42 - Array.from(`${prefix}${separator}`).length);
+    const homeLength = Array.from(home).length;
+    const awayLength = Array.from(away).length;
+    let homeLimit = Math.min(homeLength, Math.ceil(remaining / 2));
+    let awayLimit = Math.min(awayLength, Math.floor(remaining / 2));
+    let unused = remaining - homeLimit - awayLimit;
+    if (unused && homeLength > homeLimit) {
+        const extra = Math.min(unused, homeLength - homeLimit);
+        homeLimit += extra;
+        unused -= extra;
+    }
+    if (unused && awayLength > awayLimit) {
+        awayLimit += Math.min(unused, awayLength - awayLimit);
+    }
+    return `${prefix}${short(home, homeLimit)}${separator}${short(away, awayLimit)}`;
+}
+
 function number(value, digits = 2) {
     if (value === null || value === undefined || value === '') return null;
     const parsed = Number(value);
@@ -413,6 +461,7 @@ module.exports = {
     formatVerdict,
     formatLiveAlert,
     flattenMarkets,
+    fixtureButtonLabel,
     humanLeagueName,
     marketName,
     selectionName
