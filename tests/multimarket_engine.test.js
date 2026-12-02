@@ -32,6 +32,23 @@ test('prematch model separates a strong favorite from a low-scoring balanced fix
     assert.ok(open.lambda_home + open.lambda_away > balanced.lambda_home + balanced.lambda_away);
 });
 
+test('prematch shrinkage and opening odds keep expected goals calibrated', () => {
+    const context = tableContext(52, 16, 14, 38, { total: 5, gfHome: 1.6, gfAway: 0.8 });
+    context.openingOdds = {
+        H: 1.55,
+        D: 4.2,
+        A: 6.5,
+        Over: 1.95,
+        Under: 1.85,
+        line: 2.5
+    };
+    const calibrated = estimatePrematch(context);
+    const total = calibrated.lambda_home + calibrated.lambda_away;
+    assert.ok(total > 2.2 && total <= 3.6, `unexpected expected-goals total ${total}`);
+    assert.equal(calibrated.source, 'standings_form_opening');
+    assert.equal(calibrated.sourceFlags.openingOdds, true);
+});
+
 test('live model adjusts for red cards, pressure, and late trailing urgency', () => {
     const prior = { lambda_home: 1.7, lambda_away: 1.2, dataQuality: 'complete' };
     const red = estimateLive({ prior, minute: 70, redCardsHome: 1, scoreHome: 0, scoreAway: 0 });
@@ -104,6 +121,19 @@ test('market-specific thresholds gate conviction and low-quality data never yiel
         marketProbabilities: { '1x2': { home: 0.55, draw: 0.25, away: 0.2 } }
     };
     assert.equal(classify(0.86, 'complete', 'DOUBLE_CHANCE', '12', null, weakTwoWay), 'MEDIA');
+});
+
+test('prematch goal-total pick prefers the qualifying line closest to expected goals', () => {
+    const verdict = buildVerdict({
+        lambdaHome: 1.7,
+        lambdaAway: 1.3,
+        dataQuality: 'complete'
+    });
+    const over25 = verdict.markets.OVER_UNDER['2.5'].OVER;
+    const over15 = verdict.markets.OVER_UNDER['1.5'].OVER;
+    assert.notEqual(over25.conviction, 'DESCARTAR');
+    assert.notEqual(over15.conviction, 'DESCARTAR');
+    assert.equal(verdict.top_picks.find(pick => pick.market_key === 'OVER_UNDER')?.line, 2.5);
 });
 
 test('verdict reasons use actual prematch and live evidence without mixing discard wording', () => {

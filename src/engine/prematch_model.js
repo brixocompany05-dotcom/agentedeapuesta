@@ -7,12 +7,7 @@ const finite = value => value === null || value === undefined || value === ''
     ? null
     : Number.isFinite(Number(value)) ? Number(value) : null;
 
-function mean(values) {
-    const usable = values.map(finite).filter(value => value !== null);
-    return usable.length ? usable.reduce((sum, value) => sum + value, 0) / usable.length : null;
-}
-
-function shrink(value, prior, games, priorWeight = 6) {
+function shrink(value, prior, games, priorWeight = 24) {
     if (value === null) return prior;
     const n = Math.max(0, finite(games) || 0);
     return ((value * n) + (prior * priorWeight)) / (n + priorWeight);
@@ -25,9 +20,9 @@ function impliedOdds(odds) {
     return { home: inverse[0] / sum, draw: inverse[1] / sum, away: inverse[2] / sum };
 }
 
-function fitOpeningOdds(odds) {
+function fitOpeningOdds(odds, { homeShare = 1.45 / 2.6 } = {}) {
+    odds = odds || {};
     const target = impliedOdds(odds);
-    if (!target) return null;
     let totalsTarget = null;
     const line = finite(odds.line);
     if (line !== null && finite(odds.Over) > 1 && finite(odds.Under) > 1) {
@@ -35,6 +30,24 @@ function fitOpeningOdds(odds) {
         const inverseUnder = 1 / Number(odds.Under);
         const total = inverseOver + inverseUnder;
         totalsTarget = { line, over: inverseOver / total, under: inverseUnder / total };
+    }
+    if (!target && !totalsTarget) return null;
+    homeShare = clamp(finite(homeShare) ?? 1.45 / 2.6, 0.3, 0.7);
+    if (!target) {
+        let best = null;
+        for (let totalLambda = 0.3; totalLambda <= 4.5; totalLambda += 0.01) {
+            const lambdaHome = totalLambda * homeShare;
+            const lambdaAway = totalLambda - lambdaHome;
+            const market = scoreMatrix(lambdaHome, lambdaAway, { lines: [totalsTarget.line] })
+                .probabilities.totals[String(totalsTarget.line)];
+            const nonPush = market.over + market.under;
+            const overConditional = nonPush > 0 ? market.over / nonPush : 0;
+            const error = (overConditional - totalsTarget.over) ** 2;
+            if (!best || error < best.error) {
+                best = { lambda_home: lambdaHome, lambda_away: lambdaAway, error };
+            }
+        }
+        return best;
     }
     let best = null;
     for (let home = 0.35; home <= 4.5; home += 0.05) {
@@ -46,8 +59,9 @@ function fitOpeningOdds(odds) {
             let error = (p.home - target.home) ** 2 + (p.draw - target.draw) ** 2 + (p.away - target.away) ** 2;
             if (totalsTarget) {
                 const totalMarket = probabilities.totals[String(totalsTarget.line)];
-                error += (totalMarket.over - totalsTarget.over) ** 2
-                    + (totalMarket.under - totalsTarget.under) ** 2;
+                const nonPush = totalMarket.over + totalMarket.under;
+                const overConditional = nonPush > 0 ? totalMarket.over / nonPush : 0;
+                error += (overConditional - totalsTarget.over) ** 2;
             }
             if (!best || error < best.error) best = { lambda_home: home, lambda_away: away, error };
         }
@@ -61,18 +75,44 @@ function recentRates(form, splitKey) {
     return { gf: finite(split.gf), ga: finite(split.gc), games: finite(split.pj) };
 }
 
+function weightedLeagueRate(entries, field) {
+    let goals = 0;
+    let games = 0;
+    for (const row of entries) {
+        const rowGames = finite(row?.gamesPlayed);
+        const rowGoals = finite(row?.[field]);
+        if (rowGames > 0 && rowGoals !== null) {
+            goals += rowGoals;
+            games += rowGames;
+        }
+    }
+    return games > 0 ? goals / games : null;
+}
+
+function posteriorRate(seasonValue, seasonGames, recent, prior) {
+    const season = shrink(seasonValue, prior, seasonGames, 24);
+    const form = recent
+        ? shrink(recent.value, prior, recent.games, 24)
+        : season;
+    return 0.6 * season + 0.4 * form;
+}
+
+function capExpectedTotal(home, away, maximum = 3.6) {
+    const total = home + away;
+    if (total <= maximum || total <= 0) return { home, away };
+    const factor = maximum / total;
+    return { home: home * factor, away: away * factor };
+}
+
 function estimatePrematch(context = {}) {
     const standings = context.standings || {};
     const entries = Array.isArray(standings.entries) ? standings.entries : [];
-    const perGame = (row, field) => {
-        const games = finite(row?.gamesPlayed);
-        const goals = finite(row?.[field]);
-        return games > 0 && goals !== null ? goals / games : null;
-    };
-    const averageFor = mean(entries.map(row => perGame(row, 'pointsFor')));
-    const averageAgainst = mean(entries.map(row => perGame(row, 'pointsAgainst')));
-    const leagueGoalRate = mean([averageFor, averageAgainst]) || 1.35;
-    const marketFit = fitOpeningOdds(context.openingOdds);
+    const averageFor = weightedLeagueRate(entries, 'pointsFor');
+    const averageAgainst = weightedLeagueRate(entries, 'pointsAgainst');
+    const attackPrior = averageFor ?? 1.45;
+    const defensePrior = averageAgainst ?? 1.45;
+    const leagueHome = averageFor ?? 1.45;
+    const leagueAway = averageFor ?? 1.15;
     const home = standings.home || null;
     const away = standings.away || null;
     const haveTable = [home, away].every(row => finite(row?.gamesPlayed) > 0
@@ -83,42 +123,50 @@ function estimatePrematch(context = {}) {
     let lambdaAway = null;
     let source = 'none';
 
-    if (haveTable && averageFor && averageAgainst) {
+    if (haveTable && averageFor > 0 && averageAgainst > 0) {
         const hAttackSeason = finite(home.pointsFor) / finite(home.gamesPlayed);
         const hDefenseSeason = finite(home.pointsAgainst) / finite(home.gamesPlayed);
         const aAttackSeason = finite(away.pointsFor) / finite(away.gamesPlayed);
         const aDefenseSeason = finite(away.pointsAgainst) / finite(away.gamesPlayed);
         const hRecentHome = recentRates(formHome, 'splitCasa');
         const aRecentAway = recentRates(formAway, 'splitFuera');
-        const hAttack = 0.65 * shrink(hAttackSeason, averageFor, home.gamesPlayed)
-            + 0.35 * shrink(hRecentHome?.gf ?? null, hAttackSeason, hRecentHome?.games ?? 0, 3);
-        const aDefense = 0.65 * shrink(aDefenseSeason, averageAgainst, away.gamesPlayed)
-            + 0.35 * shrink(aRecentAway?.ga ?? null, aDefenseSeason, aRecentAway?.games ?? 0, 3);
-        const aAttack = 0.65 * shrink(aAttackSeason, averageFor, away.gamesPlayed)
-            + 0.35 * shrink(aRecentAway?.gf ?? null, aAttackSeason, aRecentAway?.games ?? 0, 3);
-        const hDefense = 0.65 * shrink(hDefenseSeason, averageAgainst, home.gamesPlayed)
-            + 0.35 * shrink(hRecentHome?.ga ?? null, hDefenseSeason, hRecentHome?.games ?? 0, 3);
-        lambdaHome = clamp(leagueGoalRate * (hAttack / averageFor) * (aDefense / averageAgainst) * 1.04, 0.15, 4.5);
-        lambdaAway = clamp(leagueGoalRate * (aAttack / averageFor) * (hDefense / averageAgainst), 0.15, 4.5);
+        const hAttack = posteriorRate(hAttackSeason, home.gamesPlayed,
+            hRecentHome && { value: hRecentHome.gf, games: hRecentHome.games }, attackPrior);
+        const aDefense = posteriorRate(aDefenseSeason, away.gamesPlayed,
+            aRecentAway && { value: aRecentAway.ga, games: aRecentAway.games }, defensePrior);
+        const aAttack = posteriorRate(aAttackSeason, away.gamesPlayed,
+            aRecentAway && { value: aRecentAway.gf, games: aRecentAway.games }, attackPrior);
+        const hDefense = posteriorRate(hDefenseSeason, home.gamesPlayed,
+            hRecentHome && { value: hRecentHome.ga, games: hRecentHome.games }, defensePrior);
+        lambdaHome = clamp(leagueHome * (hAttack / attackPrior) * (aDefense / defensePrior) * 1.04, 0.15, 4.5);
+        lambdaAway = clamp(leagueAway * (aAttack / attackPrior) * (hDefense / defensePrior), 0.15, 4.5);
         source = 'standings_and_form';
-    } else {
-        if (marketFit) {
-            lambdaHome = marketFit.lambda_home;
-            lambdaAway = marketFit.lambda_away;
-            source = 'opening_1x2';
-        }
     }
 
     const h2h = context.h2h;
     if (lambdaHome !== null && lambdaAway !== null && finite(h2h?.total) >= 3) {
-        if (finite(h2h.gfHome) !== null) lambdaHome = 0.9 * lambdaHome + 0.1 * clamp(h2h.gfHome, 0.15, 4.5);
-        if (finite(h2h.gfAway) !== null) lambdaAway = 0.9 * lambdaAway + 0.1 * clamp(h2h.gfAway, 0.15, 4.5);
+        if (finite(h2h.gfHome) !== null) lambdaHome = 0.95 * lambdaHome + 0.05 * clamp(h2h.gfHome, 0.15, 4.5);
+        if (finite(h2h.gfAway) !== null) lambdaAway = 0.95 * lambdaAway + 0.05 * clamp(h2h.gfAway, 0.15, 4.5);
     }
 
-    if (marketFit && lambdaHome !== null && lambdaAway !== null && source === 'standings_and_form') {
-        lambdaHome = 0.75 * lambdaHome + 0.25 * marketFit.lambda_home;
-        lambdaAway = 0.75 * lambdaAway + 0.25 * marketFit.lambda_away;
-        source = 'standings_form_opening';
+    const homeShare = lambdaHome !== null && lambdaAway !== null && lambdaHome + lambdaAway > 0
+        ? lambdaHome / (lambdaHome + lambdaAway)
+        : leagueHome / (leagueHome + leagueAway);
+    const marketFit = fitOpeningOdds(context.openingOdds, { homeShare });
+    if (marketFit) {
+        if (lambdaHome !== null && lambdaAway !== null) {
+            lambdaHome = 0.6 * lambdaHome + 0.4 * marketFit.lambda_home;
+            lambdaAway = 0.6 * lambdaAway + 0.4 * marketFit.lambda_away;
+            source = 'standings_form_opening';
+        } else {
+            lambdaHome = marketFit.lambda_home;
+            lambdaAway = marketFit.lambda_away;
+            source = 'opening_odds';
+        }
+    }
+
+    if (lambdaHome !== null && lambdaAway !== null) {
+        ({ home: lambdaHome, away: lambdaAway } = capExpectedTotal(lambdaHome, lambdaAway));
     }
 
     const quality = source.startsWith('standings') && context.dataQuality === 'complete'
@@ -131,7 +179,7 @@ function estimatePrematch(context = {}) {
         source,
         sourceFlags: {
             standings: haveTable,
-            forms: Boolean(recentRates(formHome, 'splitCasa') || recentRates(formAway, 'splitFuera')),
+            forms: Boolean(recentRates(formHome, 'splitCasa') && recentRates(formAway, 'splitFuera')),
             h2h: finite(h2h?.total) >= 3,
             openingOdds: Boolean(marketFit)
         }

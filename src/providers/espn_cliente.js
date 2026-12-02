@@ -793,22 +793,27 @@ function completedScheduleMatches(payload, teamId, now = Date.now()) {
     const matches = [];
     for (const event of events) {
         const competition = event?.competitions?.[0];
-        const competitors = competition?.competitors || [];
+        const competitors = competition?.competitors || event?.competitors || [];
         const home = competitors.find(item => item.homeAway === 'home');
         const away = competitors.find(item => item.homeAway === 'away');
-        const status = competition?.status?.type || event?.status?.type || {};
-        const isFinal = Boolean(status.completed || status.state === 'post');
+        const status = competition?.status?.type || event?.statusType || event?.status?.type || event?.status || {};
+        const isFinal = Boolean(status.completed || status.state === 'post' || status === 'post');
         const dateMs = Date.parse(event?.date || competition?.date || '');
         if (!home || !away || !isFinal || !Number.isFinite(dateMs) || dateMs > now) continue;
 
         const competitionType = competition?.type?.name || competition?.type?.type
             || (typeof competition?.type === 'string' ? competition.type : '');
-        const competitionName = `${competitionType} ${competition?.name || ''} ${competition?.league?.name || ''} ${competition?.league?.slug || ''} ${event?.name || ''}`;
+        const seasonName = event?.season?.displayName || event?.season?.name || '';
+        const seasonTypeName = event?.seasonType?.name || event?.seasonType?.abbreviation || '';
+        const competitionName = `${competitionType} ${competition?.name || ''} ${competition?.league?.name || ''} ${competition?.league?.slug || ''} ${seasonName} ${seasonTypeName} ${event?.competitionName || ''} ${event?.name || ''}`;
         if (/\bfriendly|preseason|exhibition\b/i.test(competitionName)) continue;
-        if (!competitionType) officialFilterDegraded = true;
+        const hasCompetitionMetadata = Boolean(competitionType || competition?.name
+            || competition?.league?.name || competition?.league?.slug || seasonName
+            || seasonTypeName || event?.competitionName);
+        if (!hasCompetitionMetadata) officialFilterDegraded = true;
 
-        const homeId = String(home.team?.id || '');
-        const awayId = String(away.team?.id || '');
+        const homeId = String(home.team?.id || home.teamId || home.id || '');
+        const awayId = String(away.team?.id || away.teamId || away.id || '');
         if (String(teamId) !== homeId && String(teamId) !== awayId) continue;
         const homeGoals = num(home.score?.value ?? home.score);
         const awayGoals = num(away.score?.value ?? away.score);
@@ -846,7 +851,9 @@ function extractH2H(summary, homeTeamId, awayTeamId) {
         const competitors = competition?.competitors || event?.competitors || [];
         const home = competitors.find(item => item.homeAway === 'home');
         const away = competitors.find(item => item.homeAway === 'away');
-        if (!home || !away || !(competition?.status?.type?.completed || event?.status?.type?.completed)) continue;
+        const status = competition?.status?.type || event?.statusType || event?.status?.type || event?.status || {};
+        const isFinal = Boolean(status.completed || status.state === 'post' || status === 'post');
+        if (!home || !away || !isFinal) continue;
         const homeGoals = num(home.score?.value ?? home.score);
         const awayGoals = num(away.score?.value ?? away.score);
         if (homeGoals === null || awayGoals === null) continue;
@@ -883,21 +890,27 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
         if (!response?.ok) throw new Error(`ESPN HTTP ${response?.status || 'no_response'}`);
         return response.json();
     };
-    const summaryUrl = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(matchId)}`;
-    const [summaryResult, homeScheduleResult, awayScheduleResult, standingsResult] = await Promise.allSettled([
+    const requestedLeague = String(leagueSlug || '');
+    const canonicalLeague = /^[a-z0-9-]+\.[a-z0-9.-]+$/i.test(requestedLeague) ? requestedLeague : null;
+    const summaryUrl = `https://site.api.espn.com/apis/site/v2/sports/soccer/${encodeURIComponent(canonicalLeague || 'all')}/summary?event=${encodeURIComponent(matchId)}`;
+    const [summaryResult, homeScheduleResult, awayScheduleResult] = await Promise.allSettled([
         getJson(summaryUrl),
-        homeTeamId ? getJson(`https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(homeTeamId)}/schedule`) : Promise.resolve(null),
-        awayTeamId ? getJson(`https://site.web.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(awayTeamId)}/schedule`) : Promise.resolve(null),
-        leagueSlug ? getJson(`https://site.web.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(leagueSlug)}/standings`) : Promise.resolve(null)
+        homeTeamId ? getJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(homeTeamId)}/schedule`) : Promise.resolve(null),
+        awayTeamId ? getJson(`https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/${encodeURIComponent(awayTeamId)}/schedule`) : Promise.resolve(null)
     ]);
     const summary = summaryResult.status === 'fulfilled' ? summaryResult.value : null;
+    const resolvedLeague = canonicalLeague || summary?.header?.league?.slug || null;
+    const [standingsResult] = await Promise.allSettled([
+        resolvedLeague
+            ? getJson(`https://site.web.api.espn.com/apis/v2/sports/soccer/${encodeURIComponent(resolvedLeague)}/standings`)
+            : Promise.resolve(null)
+    ]);
     const competition = summary?.header?.competitions?.[0];
     const competitors = competition?.competitors || [];
     const home = competitors.find(item => item.homeAway === 'home') || null;
     const away = competitors.find(item => item.homeAway === 'away') || null;
     const resolvedHomeId = String(homeTeamId || home?.id || home?.team?.id || '');
     const resolvedAwayId = String(awayTeamId || away?.id || away?.team?.id || '');
-    const resolvedLeague = leagueSlug || summary?.header?.league?.slug || null;
     const standingPayload = standingsResult.status === 'fulfilled' ? standingsResult.value : null;
     const rawEntries = standingPayload?.children?.[0]?.standings?.entries
         || standingPayload?.standings?.entries || [];
@@ -913,7 +926,10 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
         if (extracted) {
             const rawOdds = (summary?.odds || summary?.pickcenter || [])[0];
             const opening = extracted.apertura || {};
-            const line = num(rawOdds?.total?.over?.open?.line ?? rawOdds?.overUnder);
+            const rawLine = rawOdds?.total?.over?.open?.line ?? rawOdds?.total?.under?.open?.line;
+            const openingLine = num(rawLine)
+                ?? num(typeof rawLine === 'string' ? rawLine.replace(/^[ou]/i, '') : rawLine);
+            const line = openingLine ?? num(extracted.lineaTotales) ?? num(rawOdds?.overUnder);
             if (['H', 'D', 'A'].some(key => num(opening[key]) !== null)
                 || ['Over', 'Under'].some(key => num(opening[key]) !== null)) {
                 openingOdds = { ...opening, line };
@@ -931,8 +947,8 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
         officialCompetitionFilterDegraded: Boolean(homeForm?.officialFilterDegraded || awayForm?.officialFilterDegraded)
     };
     const bothStandings = Boolean(findTeam(resolvedHomeId) && findTeam(resolvedAwayId));
-    const bothForms = Boolean(homeForm?.matches.length >= 5 && awayForm?.matches.length >= 5);
-    const complete = flags.summary && bothStandings && bothForms && !flags.officialCompetitionFilterDegraded;
+    const bothForms = Boolean(homeForm?.matches.length >= 3 && awayForm?.matches.length >= 3);
+    const complete = flags.summary && bothStandings && bothForms;
     const hasData = bothStandings || homeForm?.matches.length || awayForm?.matches.length || openingOdds;
     const result = {
         match: {

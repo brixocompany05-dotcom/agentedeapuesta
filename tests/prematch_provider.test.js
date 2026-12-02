@@ -18,30 +18,42 @@ test('ESPN prematch context normalizes standings, recent split, H2H and opening 
     const now = Date.now();
     const schedule = id => ({
         events: [
-            {
-                id: `${id}-official`,
-                date: new Date(now - 86400000).toISOString(),
+            ...[1, 2, 3].map((daysAgo, index) => ({
+                id: `${id}-official-${index}`,
+                date: new Date(now - daysAgo * 86400000).toISOString(),
                 name: 'League match',
-                competitions: [{
-                    status: { type: { completed: true, state: 'post' } },
-                    competitors: [
-                        team(id, 'Current Team', 2, 'home'),
-                        team('opponent', 'Opponent', 1, 'away')
-                    ]
-                }]
-            },
+                season: { displayName: '2026-27 English Premier League' },
+                seasonType: { name: '2026-27 English Premier League' },
+                status: 'post',
+                statusType: { completed: true, state: 'post' },
+                competitions: [{}],
+                competitors: [
+                    team(id, 'Current Team', index + 1, 'home'),
+                    team('opponent', 'Opponent', 1, 'away')
+                ]
+            })),
             {
                 id: `${id}-friendly`,
-                date: new Date(now - 2 * 86400000).toISOString(),
+                date: new Date(now - 4 * 86400000).toISOString(),
                 name: 'International Friendly',
-                competitions: [{
-                    status: { type: { completed: true, state: 'post' } },
-                    competitors: [
-                        team(id, 'Current Team', 5, 'home'),
-                        team('other', 'Other', 0, 'away')
-                    ]
-                }]
+                season: { displayName: '2026 Club Friendly' },
+                seasonType: { name: 'Club Friendly' },
+                statusType: { completed: true, state: 'post' },
+                competitors: [
+                    team(id, 'Current Team', 5, 'home'),
+                    team('other', 'Other', 0, 'away')
+                ]
             }
+        ]
+    });
+    const h2hEvent = (homeId, homeScore, awayId, awayScore, id) => ({
+        id,
+        status: 'post',
+        statusType: { completed: true, state: 'post' },
+        competitionName: 'English Premier League',
+        competitors: [
+            team(homeId, homeId, homeScore, 'home'),
+            team(awayId, awayId, awayScore, 'away')
         ]
     });
     const summary = {
@@ -57,16 +69,15 @@ test('ESPN prematch context normalizes standings, recent split, H2H and opening 
             }]
         },
         seasonseries: [{
-            events: [{
-                status: { type: { completed: true } },
-                competitors: [team('363', 'Home FC', 2, 'home'), team('384', 'Away FC', 1, 'away')]
-            }, {
-                status: { type: { completed: true } },
-                competitors: [team('384', 'Away FC', 0, 'home'), team('363', 'Home FC', 0, 'away')]
-            }, {
-                status: { type: { completed: true } },
-                competitors: [team('363', 'Home FC', 1, 'home'), team('384', 'Away FC', 1, 'away')]
-            }]
+            summary: 'CHE leads series 2-0-3',
+            totalCompetitions: 5,
+            events: [
+                h2hEvent('384', 1, '363', 3, '740820'),
+                h2hEvent('363', 0, '384', 0, '740603'),
+                h2hEvent('384', 1, '363', 1, '704478'),
+                h2hEvent('363', 1, '384', 1, '704301'),
+                h2hEvent('384', 1, '363', 3, '671267')
+            ]
         }],
         odds: [{
             provider: { name: 'Testbook' },
@@ -76,10 +87,10 @@ test('ESPN prematch context normalizes standings, recent split, H2H and opening 
                 away: { open: { odds: '+300' } }
             },
             total: {
-                over: { open: { odds: '-110', line: 2.5 } },
-                under: { open: { odds: '-110', line: 2.5 } }
+                over: { open: { odds: '-110', line: 'o2.5' } },
+                under: { open: { odds: '-110', line: 'u2.5' } }
             },
-            overUnder: 2.5
+            overUnder: 3.5
         }]
     };
     const standings = {
@@ -114,17 +125,71 @@ test('ESPN prematch context normalizes standings, recent split, H2H and opening 
     }, { fetchImpl });
     assert.equal(context.standings.home.pointsFor, 24);
     assert.equal(context.standings.away.pointsAgainst, 11);
-    assert.equal(context.forms.home.matches, 1);
+    assert.equal(context.forms.home.matches, 3);
     assert.equal(context.forms.home.goalsFor, 2);
-    assert.equal(context.forms.home.officialFilterDegraded, true);
-    assert.equal(context.h2h.total, 3);
-    assert.equal(context.h2h.homeWins, 1);
-    assert.equal(context.h2h.draws, 2);
-    assert.equal(context.h2h.bttsPct, 0.6667);
+    assert.equal(context.forms.home.officialFilterDegraded, false);
+    assert.equal(context.h2h.total, 5);
+    assert.equal(context.h2h.homeWins, 2);
+    assert.equal(context.h2h.draws, 3);
+    assert.equal(context.h2h.awayWins, 0);
+    assert.equal(context.h2h.goalsAverage, 2.4);
+    assert.equal(context.h2h.bttsPct, 0.8);
+    assert.equal(context.sourceFlags.h2h, true);
     assert.ok(context.openingOdds.H > 1);
     assert.equal(context.openingOdds.line, 2.5);
-    assert.equal(context.dataQuality, 'partial');
-    assert.equal(context.sourceFlags.officialCompetitionFilterDegraded, true);
+    assert.equal(context.dataQuality, 'complete');
+    assert.equal(context.sourceFlags.officialCompetitionFilterDegraded, false);
+
+    summary.seasonseries = [];
+    const withoutH2H = await ESPN.fetchPrematchContext({
+        matchId: '401879222',
+        leagueSlug: 'eng.1',
+        homeTeamId: '363',
+        awayTeamId: '384'
+    }, { fetchImpl });
+    assert.equal(withoutH2H.h2h.total, 0);
+    assert.equal(withoutH2H.sourceFlags.h2h, false);
+    assert.equal(withoutH2H.dataQuality, 'complete');
+});
+
+test('ESPN resolves a canonical league when the scoreboard supplies a season slug', async () => {
+    const requestedUrls = [];
+    const fetchImpl = async url => {
+        requestedUrls.push(String(url));
+        if (String(url).includes('/summary?')) {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    header: {
+                        league: { slug: 'eng.1' },
+                        competitions: [{
+                            competitors: [
+                                team('363', 'Home FC', 0, 'home'),
+                                team('384', 'Away FC', 0, 'away')
+                            ]
+                        }]
+                    }
+                })
+            };
+        }
+        return {
+            ok: true,
+            status: 200,
+            json: async () => String(url).includes('/standings')
+                ? { children: [{ standings: { entries: [] } }] }
+                : { events: [] }
+        };
+    };
+    const context = await ESPN.fetchPrematchContext({
+        matchId: '401879222',
+        leagueSlug: '2026-27-english-premier-league',
+        homeTeamId: '363',
+        awayTeamId: '384'
+    }, { fetchImpl });
+    assert.ok(requestedUrls.some(url => url.includes('/soccer/all/summary?event=401879222')));
+    assert.ok(requestedUrls.some(url => url.includes('/soccer/eng.1/standings')));
+    assert.equal(context.match.leagueSlug, 'eng.1');
 });
 
 test('FiveDollar odds response exposes all published and derived markets without extra requests', () => {

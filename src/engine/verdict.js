@@ -253,7 +253,22 @@ function buildVerdict({
     const selected = new Map();
     for (const pick of candidates) {
         const group = pickGroup(pick);
-        if (!selected.has(group)) selected.set(group, pick);
+        const current = selected.get(group);
+        if (!current) {
+            selected.set(group, pick);
+            continue;
+        }
+        if (group === 'goal_totals' && mode === 'prematch') {
+            const distance = Math.abs(pick.line - (lambdaHome + lambdaAway));
+            const currentDistance = Math.abs(current.line - (lambdaHome + lambdaAway));
+            if (distance < currentDistance
+                || (distance === currentDistance && pick.line === 2.5 && current.line !== 2.5)
+                || (distance === currentDistance && pick.line !== 2.5 && current.line !== 2.5
+                    && (convictionRank[pick.conviction] < convictionRank[current.conviction]
+                        || (pick.conviction === current.conviction && pick.probability > current.probability)))) {
+                selected.set(group, pick);
+            }
+        }
     }
     const topPicks = [...selected.values()]
         .sort((a, b) => convictionRank[a.conviction] - convictionRank[b.conviction]
