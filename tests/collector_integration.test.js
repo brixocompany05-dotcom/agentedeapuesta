@@ -66,7 +66,7 @@ test('persist guarda prediction + alert en la misma transacción', async () => {
             p_model: 0.64,
             passes_context: true,
             verdict: 'ALERTA',
-            confidence: 'MEDIA',
+            confidence: 'ALTA',
             reason_codes: [],
             model_version: 'baseline-v0',
             context: {

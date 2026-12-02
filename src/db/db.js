@@ -535,6 +535,7 @@ async function getPendingAlerts(conn, limit = 10) {
         SELECT * FROM alerts
         WHERE status = 'open'
           AND sent_at IS NULL
+          AND conviction = 'ALTA'
           AND valid_until > ?
           AND (send_error IS NULL OR send_error <> 'dry_run')
         ORDER BY created_at ASC

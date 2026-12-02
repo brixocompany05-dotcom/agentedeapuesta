@@ -229,6 +229,7 @@ function alertRow(id, createdAt) {
         p_model: 0.64,
         verdict: 'ALERTA',
         confidence: 'MEDIA',
+        conviction: 'ALTA',
         context_json: '{}',
         reason_codes: '',
         model_version: 'baseline-v0',

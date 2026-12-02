@@ -4,8 +4,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createServer } = require('../src/server');
 
-async function withServer(tickHandler, run, predictor) {
-    const server = createServer({ ...(tickHandler ? { tickHandler } : {}), ...(predictor ? { predictor } : {}) });
+async function withServer(tickHandler, run, predictor, serverOptions = {}) {
+    const server = createServer({
+        ...(tickHandler ? { tickHandler } : {}),
+        ...(predictor ? { predictor } : {}),
+        ...serverOptions
+    });
     await new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(0, '127.0.0.1', resolve);
@@ -80,7 +84,6 @@ test('legacy and unknown routes return 404', async () => {
             ['GET', '/collect'],
             ['POST', '/autoanalisis'],
             ['GET', '/status'],
-            ['POST', '/telegram-webhook'],
             ['GET', '/missing']
         ]) {
             const response = await fetch(`${baseUrl}${route}`, { method });
@@ -89,6 +92,56 @@ test('legacy and unknown routes return 404', async () => {
         }
     });
 
+});
+
+test('POST /telegram-webhook rejects absent and invalid secret tokens', async () => {
+    await withServer(null, async baseUrl => {
+        const missing = await fetch(`${baseUrl}/telegram-webhook`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ update_id: 1 })
+        });
+        assert.equal(missing.status, 401);
+        assert.deepEqual(await missing.json(), { ok: false, error: 'unauthorized' });
+
+        const invalid = await fetch(`${baseUrl}/telegram-webhook`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-telegram-bot-api-secret-token': 'wrong'
+            },
+            body: JSON.stringify({ update_id: 1 })
+        });
+        assert.equal(invalid.status, 401);
+        assert.deepEqual(await invalid.json(), { ok: false, error: 'unauthorized' });
+    }, null, { webhookSecret: 'correct-secret' });
+});
+
+test('POST /telegram-webhook acknowledges before asynchronous dispatch finishes', async () => {
+    let dispatchedUpdate;
+    let releaseDispatch;
+    const dispatchGate = new Promise(resolve => { releaseDispatch = resolve; });
+    await withServer(null, async baseUrl => {
+        const response = await fetch(`${baseUrl}/telegram-webhook`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-telegram-bot-api-secret-token': 'correct-secret'
+            },
+            body: JSON.stringify({ update_id: 42, message: { text: '/hoy' } })
+        });
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), { ok: true });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(dispatchedUpdate, { update_id: 42, message: { text: '/hoy' } });
+        releaseDispatch();
+    }, null, {
+        webhookSecret: 'correct-secret',
+        telegramHandler: async update => {
+            dispatchedUpdate = update;
+            await dispatchGate;
+        }
+    });
 });
 
 test('prediction endpoints require x-la-token and route match/today queries', async () => {

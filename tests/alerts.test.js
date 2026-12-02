@@ -47,7 +47,8 @@ function evaluation(overrides = {}) {
         p_model: 0.64,
         passes_context: true,
         verdict: 'ALERTA',
-        confidence: 'MEDIA',
+        confidence: 'ALTA',
+        conviction: 'ALTA',
         reason_codes: [],
         model_version: 'baseline-v0',
         context: {
@@ -96,16 +97,16 @@ async function insertAlertRow(conn, opts = {}) {
     return row;
 }
 
-test('formatAlert contiene [PAPER], contexto y veredicto sin cuotas', () => {
+test('formatAlert comparte el formato limpio de Telegram y no expone cuotas', () => {
     const row = buildAlertRow({});
     const text = alerts.formatAlert(row);
-    assert.ok(text.includes('[PAPER]'));
+    assert.ok(text.includes('[SIMULACIÓN]'));
+    assert.ok(!text.includes('[PAPER]'));
     assert.ok(text.includes('Getafe'));
     assert.ok(text.includes('Osasuna'));
-    assert.ok(text.includes('Under 0.5 goles 1T'));
-    assert.ok(text.includes('PROB MODELO'));
-    assert.ok(text.includes('VEREDICTO:'));
-    assert.ok(text.includes('ALERTA'));
+    assert.ok(text.includes('Total de Goles'));
+    assert.ok(text.includes('Jugadas con respaldo'));
+    assert.ok(text.includes('Tiros al arco'));
     assert.ok(!/cuota|stake|edge|bookmaker|entrar/i.test(text));
 });
 
@@ -174,10 +175,40 @@ test('dry run imprime, persiste y NO llama a Telegram', async () => {
         assert.equal(res.status, 'dry_run');
         assert.equal(fetchCalls, 0);
         assert.equal(printed.length, 1);
-        assert.ok(printed[0].includes('[PAPER]'));
+        assert.ok(printed[0].includes('[SIMULACIÓN]'));
+        assert.ok(!printed[0].includes('[PAPER]'));
         const dbRow = await db.getAlert(conn, row.alert_id);
         assert.equal(dbRow.send_error, 'dry_run');
         assert.equal(dbRow.sent_at, null);
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('deliverAlert never sends a non-ALTA alert', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const row = alerts.buildAlertRow({
+            snapshot: snapshot(),
+            match: match(),
+            evaluation: evaluation({ conviction: 'MEDIA', confidence: 'MEDIA' }),
+            predictionId: 'pred-media'
+        });
+        await db.insertAlertIfAbsent(conn, row);
+        let fetchCalls = 0;
+        const result = await alerts.deliverAlert(conn, row, {
+            dryRun: false,
+            token: 'test-token',
+            chatId: 'test-chat',
+            fetchImpl: async () => {
+                fetchCalls++;
+                return { ok: true, json: async () => ({ ok: true }) };
+            }
+        });
+        assert.equal(result.status, 'not_high_conviction');
+        assert.equal(fetchCalls, 0);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

@@ -1,15 +1,50 @@
 'use strict';
 
 const http = require('node:http');
+const crypto = require('node:crypto');
 const { handle: handleTick, tokenMatches } = require('./live/tick_router');
 const predictionService = require('./engine/service');
+const telegramBot = require('./telegram/bot');
+const { getWebhookSecret } = require('./telegram/client');
 
 function sendJson(res, status, payload) {
     res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(payload));
 }
 
-function createServer({ tickHandler = handleTick, predictor = predictionService } = {}) {
+function secretMatches(expected, received) {
+    if (!expected || !received) return false;
+    const expectedBytes = Buffer.from(String(expected));
+    const receivedBytes = Buffer.from(String(received));
+    return expectedBytes.length === receivedBytes.length
+        && crypto.timingSafeEqual(expectedBytes, receivedBytes);
+}
+
+async function readJsonBody(req, maxBytes = 1024 * 1024) {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of req) {
+        size += chunk.length;
+        if (size > maxBytes) throw new Error('request_body_too_large');
+        chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+function logWebhookError(logger, event, error) {
+    logger.error(JSON.stringify({
+        event,
+        error: String(error?.message || error)
+    }));
+}
+
+function createServer({
+    tickHandler = handleTick,
+    predictor = predictionService,
+    telegramHandler = telegramBot.handleTelegramUpdate,
+    webhookSecret = getWebhookSecret(),
+    logger = console
+} = {}) {
     return http.createServer((req, res) => {
         const url = new URL(String(req.url || '/'), 'http://localhost');
         const pathname = url.pathname;
@@ -23,6 +58,29 @@ function createServer({ tickHandler = handleTick, predictor = predictionService 
         }
         if (req.method === 'POST' && pathname === '/internal/live-analyst/tick') {
             tickHandler(req, res);
+            return;
+        }
+        if (req.method === 'POST' && pathname === '/telegram-webhook') {
+            if (!secretMatches(webhookSecret, req.headers['x-telegram-bot-api-secret-token'])) {
+                sendJson(res, 401, { ok: false, error: 'unauthorized' });
+                return;
+            }
+            void (async () => {
+                let update;
+                try {
+                    update = await readJsonBody(req);
+                } catch (error) {
+                    logWebhookError(logger, 'telegram_webhook_invalid_update', error);
+                    if (!res.headersSent) sendJson(res, 400, { ok: false, error: 'invalid_update' });
+                    return;
+                }
+                sendJson(res, 200, { ok: true });
+                setImmediate(() => {
+                    Promise.resolve()
+                        .then(() => telegramHandler(update))
+                        .catch(error => logWebhookError(logger, 'telegram_update_dispatch_failed', error));
+                });
+            })();
             return;
         }
         const matchRoute = pathname.match(/^\/internal\/predict\/match\/([^/]+)$/);
@@ -58,4 +116,4 @@ function createServer({ tickHandler = handleTick, predictor = predictionService 
     });
 }
 
-module.exports = { createServer };
+module.exports = { createServer, readJsonBody, secretMatches };

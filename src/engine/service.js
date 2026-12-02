@@ -79,6 +79,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     let lambdaAway = prior.lambda_away;
     let live = null;
     let liveEvidence = null;
+    let availableMarketOdds = context.openingOdds || null;
     let sourceFlags = { ...context.sourceFlags, prior: prior.source };
     if (isLive) {
         const info = await espn.obtenerResumenEnVivoESPN(matchId, {
@@ -132,7 +133,10 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                 redCardsHome: info.statsL?.redCards ?? 0,
                 redCardsAway: info.statsV?.redCards ?? 0
             };
-            if (info.cuotas) sourceFlags.liveOdds = true;
+            if (info.cuotas) {
+                sourceFlags.liveOdds = true;
+                availableMarketOdds = info.cuotas;
+            }
         }
     }
     const verdict = buildVerdict({
@@ -147,6 +151,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
         match: {
             matchId,
             leagueSlug: match.leagueSlug || input.leagueSlug || null,
+            league: match.leagueName || input.leagueName || match.leagueSlug || null,
             kickoff: match.kickoff || null,
             home: match.home || null,
             away: match.away || null,
@@ -162,6 +167,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
             live: liveEvidence
         }
     });
+    verdict.available_market_odds = availableMarketOdds;
     if (input.persistPredictions) {
         verdict.persisted = await persistVerdict(verdict, dependencies);
     }

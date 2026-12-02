@@ -309,7 +309,7 @@ test('persist guarda precio real, bookmaker y edge en predicción y alerta', asy
             p_model: 0.6,
             passes_context: true,
             verdict: 'ALERTA',
-            confidence: 'MEDIA',
+            confidence: 'ALTA',
             reason_codes: [],
             model_version: 'baseline-v0',
             context: {}

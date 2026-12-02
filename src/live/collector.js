@@ -831,8 +831,8 @@ async function persist(dbConn, matchRow, snapshot, {
 
                     let alertRow = null;
                     if (evaluation.verdict === 'ALERTA'
-                        && (evaluation.model_version !== 'multimarket-v1'
-                            || (evaluation.conviction === 'ALTA' && Number(market?.price) > 1.10))) {
+                        && (evaluation.conviction || evaluation.confidence) === 'ALTA'
+                        && (evaluation.model_version !== 'multimarket-v1' || Number(market?.price) > 1.10)) {
                         const limit = await alerts.checkRateLimit(dbConn, {
                             matchId: snapshot.match_id,
                             marketKey: evaluation.market_key,

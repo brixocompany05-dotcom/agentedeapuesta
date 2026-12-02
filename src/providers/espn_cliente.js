@@ -954,6 +954,7 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
         match: {
             matchId: String(matchId),
             leagueSlug: resolvedLeague,
+            leagueName: summary?.header?.league?.name || null,
             kickoff: competition?.date || null,
             state: competition?.status?.type?.state || null,
             minute: parsearMinuto(competition?.status?.type?.detail || '').minuto,
