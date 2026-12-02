@@ -37,3 +37,14 @@ test('settleByMarket enruta los mercados soportados', () => {
     assert.equal(S.settleByMarket('OVER_CURRENT_PLUS_0_5', 'over', 1.5, scores).status, 'won');
     assert.equal(S.settleByMarket('TEAM_OVER_CURRENT_PLUS_0_5', 'home', 1.5, scores).status, 'won');
 });
+
+test('profit_1u se calcula con market_odds válido y queda null sin cuota', () => {
+    assert.deepEqual(S.settleM1(1.5, 2, 0, 1.5), { status: 'won', profit_1u: 0.5 });
+    assert.deepEqual(S.settleM1(1.5, 1, 0, 1.5), { status: 'lost', profit_1u: -1 });
+    assert.deepEqual(S.settleM1(1.5, 2, 0, null), { status: 'won', profit_1u: null });
+    assert.deepEqual(S.settleM1(1.5, 2, 0, 1), { status: 'won', profit_1u: null });
+    assert.deepEqual(S.settleAbandoned(1.8), { status: 'void', profit_1u: 0 });
+    const scores = { htHome: 0, htAway: 0, ft90Home: 2, ft90Away: 0, marketOdds: 1.25 };
+    assert.equal(S.settleByMarket('OVER_CURRENT_PLUS_0_5', 'over', 1.5, scores).profit_1u, 0.25);
+    assert.equal(S.settleByMarket('HT_UNDER_0_5', 'under', 0.5, scores).profit_1u, 0.25);
+});

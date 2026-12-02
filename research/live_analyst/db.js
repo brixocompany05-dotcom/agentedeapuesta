@@ -358,8 +358,28 @@ async function upsert(conn, table, row, conflictCols) {
     return query(conn, sql, cols.map(c => _clean(row[c])));
 }
 
+/**
+ * Upsert de partidos con dos garantías de auditoría:
+ *  - created_at se escribe solo en el INSERT (no se pisa en ticks posteriores).
+ *  - open_* conserva la primera captura (COALESCE); un tick sin apertura no la borra.
+ */
 async function upsertMatch(conn, row) {
-    return upsert(conn, 'matches', row, ['match_id']);
+    const cols = Object.keys(row).filter(k => row[k] !== undefined);
+    if (!cols.length) throw new Error('upsert matches: fila vacía');
+    const openCols = [
+        'open_home', 'open_draw', 'open_away', 'open_over', 'open_under',
+        'open_line', 'open_bookmaker', 'open_captured_at'
+    ];
+    const updates = cols
+        .filter(c => c !== 'match_id' && c !== 'created_at')
+        .map(c => openCols.includes(c)
+            ? `${c} = COALESCE(matches.${c}, excluded.${c})`
+            : `${c} = excluded.${c}`)
+        .join(', ');
+    const sql = `INSERT INTO matches (${cols.join(', ')})
+                 VALUES (${cols.map(() => '?').join(', ')})
+                 ON CONFLICT(match_id) DO UPDATE SET ${updates}`;
+    return query(conn, sql, cols.map(c => _clean(row[c])));
 }
 
 async function upsertSnapshot(conn, row) {
@@ -546,13 +566,21 @@ async function settleHTAlerts(conn, matchId, htHome, htAway) {
     return query(conn, `
         UPDATE alerts
         SET status = CASE WHEN ? = 0 AND ? = 0 THEN 'won' ELSE 'lost' END,
-            profit_1u = NULL,
+            profit_1u = CASE
+                WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL
+                WHEN ? = 0 AND ? = 0 THEN ROUND(market_odds - 1, 4)
+                ELSE -1
+            END,
             settled_at = ?,
             settlement_basis = 'HT_0_0'
         WHERE match_id = ?
           AND market_key = 'HT_UNDER_0_5'
           AND status = 'open'
-    `, [Number(htHome), Number(htAway), nowIso(), String(matchId)]);
+    `, [
+        Number(htHome), Number(htAway),
+        Number(htHome), Number(htAway),
+        nowIso(), String(matchId)
+    ]);
 }
 
 async function settleFTAlerts(conn, matchId, ft90Home, ft90Away) {
@@ -575,7 +603,19 @@ async function settleFTAlerts(conn, matchId, ft90Home, ft90Away) {
                 WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' THEN 'lost'
                 ELSE 'void'
             END,
-            profit_1u = NULL,
+            profit_1u = CASE
+                WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL
+                WHEN market_key = 'OVER_CURRENT_PLUS_0_5'
+                     AND (? + ?) > line THEN ROUND(market_odds - 1, 4)
+                WHEN market_key = 'OVER_CURRENT_PLUS_0_5'
+                     AND (? + ?) <= line THEN -1
+                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5'
+                     AND selection = 'home' AND ? > line THEN ROUND(market_odds - 1, 4)
+                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5'
+                     AND selection = 'away' AND ? > line THEN ROUND(market_odds - 1, 4)
+                WHEN market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' THEN -1
+                ELSE 0
+            END,
             settled_at = ?,
             settlement_basis = CASE
                 WHEN market_key = 'OVER_CURRENT_PLUS_0_5' THEN 'FT90_TOTAL_GT_LINE'
@@ -587,6 +627,7 @@ async function settleFTAlerts(conn, matchId, ft90Home, ft90Away) {
           AND status = 'open'
     `, [
         h, a, h, a, h, a,
+        h, a, h, a, h, a,
         nowIso(), String(matchId)
     ]);
 }
@@ -595,7 +636,10 @@ async function voidOpenAlerts(conn, matchId, reason) {
     return query(conn, `
         UPDATE alerts
         SET status = 'void',
-            profit_1u = NULL,
+            profit_1u = CASE
+                WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL
+                ELSE 0
+            END,
             settled_at = ?,
             settlement_basis = COALESCE(settlement_basis, ?)
         WHERE match_id = ? AND status = 'open'
@@ -606,7 +650,10 @@ async function voidOpenAlertsForMarket(conn, matchId, marketKey, reason) {
     return query(conn, `
         UPDATE alerts
         SET status = 'void',
-            profit_1u = NULL,
+            profit_1u = CASE
+                WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL
+                ELSE 0
+            END,
             settled_at = ?,
             settlement_basis = COALESCE(settlement_basis, ?)
         WHERE match_id = ? AND market_key = ? AND status = 'open'

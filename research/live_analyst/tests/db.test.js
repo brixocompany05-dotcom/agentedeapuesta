@@ -37,7 +37,7 @@ function matchRow(id) {
     };
 }
 
-function alertRow({ id, matchId = id, snapshotId, marketKey, selection, line }) {
+function alertRow({ id, matchId = id, snapshotId, marketKey, selection, line, marketOdds = null }) {
     return {
         alert_id: `alert-${id}`,
         prediction_id: `pred-${id}`,
@@ -52,6 +52,7 @@ function alertRow({ id, matchId = id, snapshotId, marketKey, selection, line }) 
         score_home: 0,
         score_away: 0,
         p_model: 0.65,
+        market_odds: marketOdds,
         verdict: 'ALERTA',
         confidence: 'MEDIA',
         context_json: '{}',
@@ -160,6 +161,101 @@ test('liquidación SQL M1/M3/M2 y void sin profit', async () => {
         assert.equal(byId['alert-m3c'].profit_1u, null);
         assert.equal(byId['alert-m3d'].status, 'lost');
         assert.equal(byId['alert-m3d'].profit_1u, null);
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('upsertMatch preserva created_at y la primera apertura open_*', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const first = {
+            ...matchRow('mopen'),
+            status: 'live',
+            open_home: 2.10,
+            open_draw: 3.40,
+            open_away: 3.20,
+            open_over: 1.70,
+            open_under: 2.10,
+            open_line: 2.5,
+            open_bookmaker: 'DraftKings',
+            open_captured_at: '2026-01-01T00:00:00.000Z'
+        };
+        await db.upsertMatch(conn, first);
+        // Tick posterior sin cuotas de apertura: no debe borrar ni pisar nada.
+        await db.upsertMatch(conn, {
+            ...first,
+            status: 'ft',
+            ht_home: 1,
+            ht_away: 0,
+            created_at: '2026-01-01T02:00:00.000Z',
+            open_home: null,
+            open_draw: null,
+            open_away: null,
+            open_over: null,
+            open_under: null,
+            open_line: null,
+            open_bookmaker: null,
+            open_captured_at: null
+        });
+        const row = (await db.query(conn, 'SELECT * FROM matches WHERE match_id = ?', ['mopen'])).rows[0];
+        assert.equal(row.created_at, '2026-01-01T00:00:00.000Z');
+        assert.equal(row.open_home, 2.10);
+        assert.equal(row.open_draw, 3.40);
+        assert.equal(row.open_away, 3.20);
+        assert.equal(row.open_over, 1.70);
+        assert.equal(row.open_under, 2.10);
+        assert.equal(row.open_line, 2.5);
+        assert.equal(row.open_bookmaker, 'DraftKings');
+        assert.equal(row.open_captured_at, '2026-01-01T00:00:00.000Z');
+        assert.equal(row.status, 'ft');
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('liquidación SQL calcula profit_1u solo con market_odds > 1', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        await db.withTransaction(conn, async () => {
+            await db.upsertMatch(conn, matchRow('mprofit'));
+            const sid = db.snapshotId('mprofit', '1H', 30);
+            await db.upsertSnapshot(conn, snapshotRow('mprofit', sid, 30));
+            await insertAlert(conn, alertRow({
+                id: 'pw', matchId: 'mprofit', snapshotId: sid, marketKey: 'OVER_CURRENT_PLUS_0_5',
+                selection: 'over', line: 1.5, marketOdds: 1.5
+            }));
+            await insertAlert(conn, alertRow({
+                id: 'pl', matchId: 'mprofit', snapshotId: sid, marketKey: 'TEAM_OVER_CURRENT_PLUS_0_5',
+                selection: 'away', line: 1.5, marketOdds: 1.9
+            }));
+            await insertAlert(conn, alertRow({
+                id: 'pn', matchId: 'mprofit', snapshotId: sid, marketKey: 'OVER_CURRENT_PLUS_0_5',
+                selection: 'over', line: 0.5, marketOdds: null
+            }));
+            await insertAlert(conn, alertRow({
+                id: 'ph', matchId: 'mprofit', snapshotId: sid, marketKey: 'HT_UNDER_0_5',
+                selection: 'under', line: 0.5, marketOdds: 1.8
+            }));
+        });
+        await db.withTransaction(conn, async () => {
+            await db.settleFTAlerts(conn, 'mprofit', 2, 0);
+            await db.settleHTAlerts(conn, 'mprofit', 0, 0);
+        });
+        const rows = (await db.query(conn, 'SELECT alert_id, status, profit_1u FROM alerts ORDER BY alert_id')).rows;
+        const byId = Object.fromEntries(rows.map(r => [r.alert_id, r]));
+        assert.equal(byId['alert-pw'].status, 'won');
+        assert.equal(byId['alert-pw'].profit_1u, 0.5);
+        assert.equal(byId['alert-pl'].status, 'lost');
+        assert.equal(byId['alert-pl'].profit_1u, -1);
+        assert.equal(byId['alert-pn'].status, 'won');
+        assert.equal(byId['alert-pn'].profit_1u, null);
+        assert.equal(byId['alert-ph'].status, 'won');
+        assert.equal(byId['alert-ph'].profit_1u, 0.8);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });
