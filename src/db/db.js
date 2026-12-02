@@ -14,7 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
-const { TursoConnection } = require('./turso_backend');
+const { TursoConnection, splitSqlStatements } = require('./turso_backend');
 
 const ROOT = __dirname;
 const DEFAULT_DB_PATH = path.join(ROOT, 'data', 'live_analyst.sqlite');
@@ -60,59 +60,29 @@ class SqliteConnection {
     async close() { this.raw.close(); }
 }
 
-async function initSchema(conn) {
-    if (conn.kind === 'sqlite') {
-        if (!conn.readOnly) {
-            await conn.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
-        }
-    }
-    await conn.exec(fs.readFileSync(SCHEMA_PATH, 'utf8'));
-    // Migraciones aditivas/idempotentes para bases ya creadas (SQLite y Turso).
-    await ensureColumn(conn, 'model_predictions', 'reason_codes', 'TEXT');
-    await ensureColumn(conn, 'model_predictions', 'bookmaker', 'TEXT');
-    for (const [column, definition] of [
-        ['conviction', 'TEXT'], ['mode', 'TEXT'], ['reasons_json', 'TEXT'],
-        ['status', 'TEXT'], ['settled_at', 'TEXT'],
-        ['settlement_basis', 'TEXT'], ['profit_1u', 'REAL']
-    ]) await ensureColumn(conn, 'model_predictions', column, definition);
-    await query(conn, "UPDATE model_predictions SET status = 'open' WHERE status IS NULL");
-    for (const [column, definition] of [
-        ['conviction', 'TEXT'], ['mode', 'TEXT'], ['reasons_json', 'TEXT']
-    ]) await ensureColumn(conn, 'alerts', column, definition);
-    for (const [column, definition] of [
-        ['derived', 'INTEGER NOT NULL DEFAULT 0'],
-        ['market_phase', 'TEXT'],
-        ['source_bookmaker', 'TEXT']
-    ]) await ensureColumn(conn, 'snapshot_markets', column, definition);
-    await ensureColumn(conn, 'collector_runs', 'alerts_total', 'INTEGER DEFAULT 0');
-    await ensureColumn(conn, 'collector_runs', 'alerts_open', 'INTEGER DEFAULT 0');
-    // Fallback ESPN + escalera de presión (aditivas e idempotentes).
-    for (const [column, definition] of [
-        ['pressure_source', 'TEXT'],
-        ['pressure_source_home', 'TEXT'],
-        ['pressure_source_away', 'TEXT'],
-        ['telemetria_disponible', 'INTEGER'],
-        ['delta_xg_home_10', 'REAL'],
-        ['delta_xg_away_10', 'REAL'],
-        ['delta_shots_home_10', 'REAL'],
-        ['delta_shots_away_10', 'REAL'],
-        ['espn_xg_text_home', 'REAL'],
-        ['espn_xg_text_away', 'REAL'],
-        ['espn_shots_in_box_home', 'INTEGER'],
-        ['espn_shots_in_box_away', 'INTEGER'],
-        ['espn_big_chances_home', 'INTEGER'],
-        ['espn_big_chances_away', 'INTEGER'],
-        ['delta_espn_xg_text_home_10', 'REAL'],
-        ['delta_espn_xg_text_away_10', 'REAL'],
-        ['delta_espn_shots_in_box_home_10', 'REAL'],
-        ['delta_espn_shots_in_box_away_10', 'REAL'],
-        ['delta_espn_big_chances_home_10', 'REAL'],
-        ['delta_espn_big_chances_away_10', 'REAL']
-    ]) {
-        await ensureColumn(conn, 'snapshots', column, definition);
-    }
-    // Fuerza previa pre-partido: migración aditiva para bases ya creadas.
-    for (const [column, definition] of [
+/**
+ * Columnas que el esquema actual necesita en cada tabla.
+ *
+ * `CREATE TABLE IF NOT EXISTS` no agrega columnas a las bases creadas por
+ * versiones anteriores, así que `ensureSchema()` completa cada tabla con
+ * ALTER TABLE. Solo se listan las columnas que SQLite puede agregar a una
+ * tabla con datos: las NOT NULL sin DEFAULT (nucleo del esquema original)
+ * y las que declaran REFERENCES quedan fuera.
+ */
+const SCHEMA_COLUMNS = {
+    matches: [
+        ['source_fixture_id', 'TEXT'],
+        ['five_dollar_fixture_id', 'TEXT'],
+        ['league_name', 'TEXT'],
+        ['season', 'TEXT'],
+        ["status", "TEXT NOT NULL DEFAULT 'scheduled'"],
+        ['ht_home', 'INTEGER'],
+        ['ht_away', 'INTEGER'],
+        ['ft90_home', 'INTEGER'],
+        ['ft90_away', 'INTEGER'],
+        ['ft_home', 'INTEGER'],
+        ['ft_away', 'INTEGER'],
+        ['first_goal_minute', 'INTEGER'],
         ['open_home', 'REAL'],
         ['open_draw', 'REAL'],
         ['open_away', 'REAL'],
@@ -120,31 +90,265 @@ async function initSchema(conn) {
         ['open_under', 'REAL'],
         ['open_line', 'REAL'],
         ['open_bookmaker', 'TEXT'],
-        ['open_captured_at', 'TEXT']
-    ]) {
-        await ensureColumn(conn, 'matches', column, definition);
+        ['open_captured_at', 'TEXT'],
+        ['last_snapshot_at', 'TEXT'],
+        ['closed_at', 'TEXT'],
+        ['coverage_json', 'TEXT'],
+    ],
+    snapshots: [
+        ['league_name', 'TEXT'],
+        ['season', 'TEXT'],
+        ['source_ts_utc', 'TEXT'],
+        ['is_final', 'INTEGER NOT NULL DEFAULT 0'],
+        ['red_home', 'INTEGER NOT NULL DEFAULT 0'],
+        ['red_away', 'INTEGER NOT NULL DEFAULT 0'],
+        ['last_goal_ts_utc', 'TEXT'],
+        ['last_red_ts_utc', 'TEXT'],
+        ['xg_home', 'REAL'],
+        ['xg_away', 'REAL'],
+        ['xgot_home', 'REAL'],
+        ['xgot_away', 'REAL'],
+        ['shots_home', 'INTEGER'],
+        ['shots_away', 'INTEGER'],
+        ['sot_home', 'INTEGER'],
+        ['sot_away', 'INTEGER'],
+        ['shots_in_box_home', 'INTEGER'],
+        ['shots_in_box_away', 'INTEGER'],
+        ['big_chances_home', 'INTEGER'],
+        ['big_chances_away', 'INTEGER'],
+        ['big_chances_missed_home', 'INTEGER'],
+        ['big_chances_missed_away', 'INTEGER'],
+        ['touches_box_home', 'INTEGER'],
+        ['touches_box_away', 'INTEGER'],
+        ['corners_home', 'INTEGER'],
+        ['corners_away', 'INTEGER'],
+        ['possession_home', 'REAL'],
+        ['possession_away', 'REAL'],
+        ['dangerous_attacks_home', 'INTEGER'],
+        ['dangerous_attacks_away', 'INTEGER'],
+        ['espn_xg_text_home', 'REAL'],
+        ['espn_xg_text_away', 'REAL'],
+        ['espn_shots_in_box_home', 'INTEGER'],
+        ['espn_shots_in_box_away', 'INTEGER'],
+        ['espn_big_chances_home', 'INTEGER'],
+        ['espn_big_chances_away', 'INTEGER'],
+        ['delta_window_min', 'REAL'],
+        ['delta_baseline_snapshot_id', 'TEXT'],
+        ['delta_quality', 'TEXT'],
+        ['delta_xg_home_10', 'REAL'],
+        ['delta_xg_away_10', 'REAL'],
+        ['delta_shots_home_10', 'REAL'],
+        ['delta_shots_away_10', 'REAL'],
+        ['delta_xgot_home_10', 'REAL'],
+        ['delta_xgot_away_10', 'REAL'],
+        ['delta_shots_in_box_home_10', 'REAL'],
+        ['delta_shots_in_box_away_10', 'REAL'],
+        ['delta_touches_box_home_10', 'REAL'],
+        ['delta_touches_box_away_10', 'REAL'],
+        ['delta_sot_home_10', 'REAL'],
+        ['delta_sot_away_10', 'REAL'],
+        ['delta_big_chances_home_10', 'REAL'],
+        ['delta_big_chances_away_10', 'REAL'],
+        ['delta_corners_home_10', 'REAL'],
+        ['delta_corners_away_10', 'REAL'],
+        ['delta_dangerous_attacks_home_10', 'REAL'],
+        ['delta_dangerous_attacks_away_10', 'REAL'],
+        ['delta_espn_xg_text_home_10', 'REAL'],
+        ['delta_espn_xg_text_away_10', 'REAL'],
+        ['delta_espn_shots_in_box_home_10', 'REAL'],
+        ['delta_espn_shots_in_box_away_10', 'REAL'],
+        ['delta_espn_big_chances_home_10', 'REAL'],
+        ['delta_espn_big_chances_away_10', 'REAL'],
+        ['pressure_home', 'REAL'],
+        ['pressure_away', 'REAL'],
+        ['pressure_source', 'TEXT'],
+        ['pressure_source_home', 'TEXT'],
+        ['pressure_source_away', 'TEXT'],
+        ['telemetria_disponible', 'INTEGER'],
+        ['raw_json', 'TEXT'],
+    ],
+    snapshot_markets: [
+        ['price', 'REAL'],
+        ["bookmaker", "TEXT NOT NULL DEFAULT 'Bet365'"],
+        ['suspended', 'INTEGER NOT NULL DEFAULT 0'],
+        ['implied_prob', 'REAL'],
+        ['source_ts_utc', 'TEXT'],
+        ['derived', 'INTEGER NOT NULL DEFAULT 0'],
+        ['market_phase', 'TEXT'],
+        ['source_bookmaker', 'TEXT'],
+    ],
+    model_predictions: [
+        ['fair_odds', 'REAL'],
+        ['min_odds', 'REAL'],
+        ['market_odds', 'REAL'],
+        ['bookmaker', 'TEXT'],
+        ['edge_pct', 'REAL'],
+        ['passes_context', 'INTEGER'],
+        ['passes_price', 'INTEGER'],
+        ['reason_codes', 'TEXT'],
+        ['conviction', 'TEXT'],
+        ['mode', 'TEXT'],
+        ['reasons_json', 'TEXT'],
+        ["status", "TEXT NOT NULL DEFAULT 'open'"],
+        ['settled_at', 'TEXT'],
+        ['settlement_basis', 'TEXT'],
+        ['profit_1u', 'REAL'],
+    ],
+    alerts: [
+        ['fair_odds', 'REAL'],
+        ['min_odds', 'REAL'],
+        ['market_odds', 'REAL'],
+        ['bookmaker', 'TEXT'],
+        ['edge_pct', 'REAL'],
+        ['reason_codes', 'TEXT'],
+        ['conviction', 'TEXT'],
+        ['mode', 'TEXT'],
+        ['reasons_json', 'TEXT'],
+        ["status", "TEXT NOT NULL DEFAULT 'open'"],
+        ['settled_at', 'TEXT'],
+        ['settlement_basis', 'TEXT'],
+        ['profit_1u', 'REAL'],
+        ['sent_at', 'TEXT'],
+        ['send_attempts', 'INTEGER NOT NULL DEFAULT 0'],
+        ['send_error', 'TEXT'],
+    ],
+    collector_runs: [
+        ['finished_at', 'TEXT'],
+        ['active_matches', 'INTEGER DEFAULT 0'],
+        ['snapshots_written', 'INTEGER DEFAULT 0'],
+        ['markets_written', 'INTEGER DEFAULT 0'],
+        ['predictions', 'INTEGER DEFAULT 0'],
+        ['alerts_total', 'INTEGER DEFAULT 0'],
+        ['alerts_open', 'INTEGER DEFAULT 0'],
+        ['alerts_entrar', 'INTEGER DEFAULT 0'],
+        ['alerts_no_entrar', 'INTEGER DEFAULT 0'],
+        ['five_dollar_calls', 'INTEGER DEFAULT 0'],
+        ['errors', 'INTEGER DEFAULT 0'],
+        ['duration_ms', 'INTEGER'],
+        ['notes', 'TEXT'],
+    ],
+    league_coverage: [
+        ['league_name', 'TEXT'],
+        ['has_bet365_live', 'INTEGER NOT NULL DEFAULT 0'],
+        ['has_xgot_live', 'INTEGER NOT NULL DEFAULT 0'],
+        ['has_espn_telemetry', 'INTEGER NOT NULL DEFAULT 0'],
+        ['eligible', 'INTEGER NOT NULL DEFAULT 0'],
+        ['matches_30d', 'INTEGER DEFAULT 0'],
+        ['complete_rate_30d', 'REAL DEFAULT 0'],
+        ['last_success_at', 'TEXT'],
+        ['updated_at', 'TEXT'],
+    ],
+    model_registry: [
+        ['train_n', 'INTEGER'],
+        ['brier', 'REAL'],
+        ['bss', 'REAL'],
+        ['calibration_json', 'TEXT'],
+        ['active', 'INTEGER NOT NULL DEFAULT 0'],
+    ],
+};
+
+/** ¿La tabla existe en el backend actual? */
+async function tableExists(conn, table) {
+    const row = await _get(conn,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+        [String(table)]);
+    return Boolean(row?.name);
+}
+
+/**
+ * ALTER TABLE aditivo e idempotente.
+ *
+ * Devuelve { added } si la columna quedo agregada, { exists } si otra
+ * instancia la agrego antes (error de columna duplicada: es el caso
+ * esperado con dos procesos arrancando a la vez) y { skipped } si la tabla
+ * todavia no existe en el backend.
+ */
+async function addColumn(conn, table, column, definition) {
+    const safeTable = String(table).replace(/[^a-zA-Z0-9_]/g, '');
+    const safeColumn = String(column).replace(/[^a-zA-Z0-9_]/g, '');
+    const safeDefinition = String(definition || 'TEXT').replace(/[^a-zA-Z0-9_ ()']/g, '');
+    try {
+        await conn.query(`ALTER TABLE ${safeTable} ADD COLUMN ${safeColumn} ${safeDefinition}`);
+        return { added: true, exists: true };
+    } catch (err) {
+        const msg = String(err?.message || '');
+        if (/duplicate column|already exists|columna duplicada/i.test(msg)) {
+            return { added: false, exists: true };
+        }
+        if (/no such table|tabla no existe/i.test(msg)) {
+            return { added: false, exists: false };
+        }
+        throw err;
+    }
+}
+
+/** Alias compatible con la firma publica ensureColumn. */
+async function ensureColumn(conn, table, column, definition) {
+    const result = await addColumn(conn, table, column, definition);
+    return Boolean(result.added);
+}
+
+/**
+ * Migracion automatica e idempotente del esquema.
+ *
+ * Para cada tabla consulta PRAGMA table_info y ejecuta ALTER TABLE ADD
+ * COLUMN solo para las columnas que faltan. Nunca borra datos: la base de
+ * produccion se auto-repara en el primer arranque tras el deploy.
+ */
+async function ensureSchema(conn) {
+    const added = [];
+    for (const [table, columns] of Object.entries(SCHEMA_COLUMNS)) {
+        // PRAGMA table_info devuelve las columnas actuales de la tabla. Si el
+        // backend no las reporta, se intentan todas y se descartan los
+        // duplicados: el ALTER es idempotente en cualquier caso.
+        const existing = new Set(await tableColumns(conn, table));
+        for (const [column, definition] of columns) {
+            if (existing.has(column)) continue;
+            const result = await addColumn(conn, table, column, definition);
+            if (result.added) added.push(`${table}.${column}`);
+            if (result.exists) existing.add(column);
+        }
+    }
+    return added;
+}
+
+/**
+ * Divide schema.sql en dos fases: tablas e indices.
+ * Los indices referencian columnas que agrega la migracion (alerts.status,
+ * model_predictions.created_at...), asi que en una base vieja el esquema
+ * tiene que completarse antes de crearlos.
+ */
+function schemaPhases() {
+    const statements = splitSqlStatements(fs.readFileSync(SCHEMA_PATH, 'utf8'));
+    const tables = [];
+    const rest = [];
+    for (const statement of statements) {
+        if (/^\s*CREATE\s+TABLE/i.test(statement)) tables.push(statement);
+        else rest.push(statement);
+    }
+    return { tables: tables.join(';\n') + ';', rest: rest.join(';\n') + ';' };
+}
+
+async function initSchema(conn) {
+    if (conn.kind === 'sqlite') {
+        if (!conn.readOnly) {
+            await conn.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+        }
+    }
+    const schema = schemaPhases();
+    // 1) Tablas: CREATE TABLE IF NOT EXISTS no agrega columnas a bases
+    // creadas por versiones anteriores.
+    await conn.exec(schema.tables);
+    // 2) Migracion aditiva e idempotente de columnas (SQLite y Turso).
+    await ensureSchema(conn);
+    // 3) Indices: ya pueden referenciar las columnas migradas.
+    await conn.exec(schema.rest);
+    if (await tableExists(conn, 'model_predictions')) {
+        await query(conn, "UPDATE model_predictions SET status = 'open' WHERE status IS NULL");
     }
     await ensureAlertsSchema(conn);
     await ensurePredictionsSchema(conn);
     return conn;
-}
-
-/**
- * ALTER TABLE aditivo idempotente. Si la columna ya existe, SQLite/Turso
- * responden con un error de columna duplicada que se ignora a propósito.
- */
-async function ensureColumn(conn, table, column, definition) {
-    const safeTable = String(table).replace(/[^a-zA-Z0-9_]/g, '');
-    const safeColumn = String(column).replace(/[^a-zA-Z0-9_]/g, '');
-    const safeDefinition = String(definition || 'TEXT').replace(/[^a-zA-Z0-9_ ()]/g, '');
-    try {
-        await conn.query(`ALTER TABLE ${safeTable} ADD COLUMN ${safeColumn} ${safeDefinition}`);
-        return true;
-    } catch (err) {
-        const msg = String(err?.message || '');
-        if (/duplicate column|already exists|columna duplicada/i.test(msg)) return false;
-        throw err;
-    }
 }
 
 async function tableSql(conn, table) {
@@ -312,6 +516,63 @@ async function openDb(options = {}) {
     const conn = new SqliteConnection(dbPath, { readOnly });
     if (!readOnly) await initSchema(conn);
     return conn;
+}
+
+let schemaReadyPromise = null;
+
+/**
+ * Deja el esquema migrado antes de leer.
+ *
+ * Abre una conexion con escritura (que corre initSchema de forma
+ * idempotente) y la cierra. El resultado se memoiza por proceso: en
+ * produccion se paga una sola vez por arranque.
+ */
+async function ensureSchemaReady(options = {}) {
+    if (!schemaReadyPromise) {
+        schemaReadyPromise = (async () => {
+            const url = String(process.env.LA_TURSO_URL || '').trim();
+            const token = String(process.env.LA_TURSO_AUTH_TOKEN || '').trim();
+            const dbPath = options.dbPath || process.env.LA_DB_PATH || DEFAULT_DB_PATH;
+            // Sin Turso y sin archivo local no hay base que migrar: no se crea
+            // una base vacia de la nada.
+            if (!url && !token && !fs.existsSync(dbPath)) return false;
+            const conn = await openDb({ ...options, readOnly: false });
+            try {
+                await initSchema(conn);
+            } finally {
+                try { await conn.close(); } catch (_) {}
+            }
+            return true;
+        })().catch(error => {
+            schemaReadyPromise = null;
+            throw error;
+        });
+    }
+    return schemaReadyPromise;
+}
+
+/**
+ * Ejecuta la migracion sin romper el flujo que la pidio: si falla se
+ * registra y el flujo sigue (una base ya migrada sigue leyendose bien).
+ */
+async function ensureSchemaSafe(database = null, logger = console) {
+    try {
+        if (database) {
+            if (typeof database.ensureSchemaReady !== 'function') return false;
+            await database.ensureSchemaReady();
+            return true;
+        }
+        await ensureSchemaReady();
+        return true;
+    } catch (error) {
+        const message = JSON.stringify({
+            event: 'schema_migration_failed',
+            error: String(error?.message || error)
+        });
+        if (logger && typeof logger.error === 'function') logger.error(message);
+        else console.error(message);
+        return false;
+    }
 }
 
 async function withTransaction(conn, fn) {
@@ -834,7 +1095,12 @@ module.exports = {
     SCHEMA_PATH,
     openDb,
     initSchema,
+    ensureSchema,
+    ensureSchemaReady,
+    ensureSchemaSafe,
     ensureColumn,
+    tableExists,
+    SCHEMA_COLUMNS,
     withTransaction,
     withSavepoint,
     query,

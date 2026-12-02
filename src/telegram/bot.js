@@ -482,6 +482,9 @@ function createBotHandler(dependencies = {}) {
     }
 
     async function showPerformance(chatId) {
+        // El historial lee columnas nuevas (conviction): se migra el esquema
+        // antes de abrir la conexion en modo solo lectura.
+        await database.ensureSchemaSafe(db, logger);
         const connection = await db.openDb({ readOnly: true });
         try {
             const result = await db.query(connection, `

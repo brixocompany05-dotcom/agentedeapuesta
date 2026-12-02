@@ -4,6 +4,7 @@ require('./src/db/env').loadEnv();
 
 const { createServer } = require('./src/server');
 const { createTelegramClient, getWebhookSecret } = require('./src/telegram/client');
+const { ensureSchemaSafe } = require('./src/db/db');
 const { TELEGRAM_COMMANDS } = require('./src/telegram/bot');
 const port = Number(process.env.PORT) || 3000;
 
@@ -39,6 +40,9 @@ async function registerTelegramWebhook({ env = process.env, logger = console, te
 function startServer() {
     const server = createServer();
     server.listen(port);
+    // La migracion de esquema arranca con el servidor: la base de produccion
+    // se auto-repara en el primer boot tras el deploy, sin perder datos.
+    void ensureSchemaSafe();
     void registerTelegramWebhook().catch(error => {
         console.error(JSON.stringify({
             event: 'telegram_startup_failed',

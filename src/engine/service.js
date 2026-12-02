@@ -47,6 +47,9 @@ async function readLiveSnapshots(matchId, dependencies = {}) {
     if (!hasLiveDatabase(database, dependencies.db)) {
         return { snapshots: [], markets: [], configured: false, error: null };
     }
+    // Antes de leer se asegura el esquema:asi el servidor web auto-repara
+    // la base de produccion aunque la lectura sea en modo solo lectura.
+    await db.ensureSchemaSafe(database);
     const conn = await database.openDb({ readOnly: true });
     try {
         const cutoff = new Date(Date.now() - SNAPSHOT_LOOKBACK_MS).toISOString();
