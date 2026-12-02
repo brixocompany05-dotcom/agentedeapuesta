@@ -1,5 +1,7 @@
 'use strict';
 
+const { filterAvoidPicks } = require('../engine/verdict');
+
 const MAX_MESSAGE_LENGTH = 4096;
 
 function escapeHtml(value) {
@@ -231,8 +233,10 @@ function redCardsText(stats = {}, home = 'el local', away = 'la visita') {
     return ` · expulsiones: ${home} ${homeCards ?? 'sin dato'}, ${away} ${awayCards ?? 'sin dato'}`;
 }
 
-function avoidPicks(picks, match) {
-    const discarded = picks.filter(pick => pick.conviction === 'DESCARTAR');
+function avoidPicks(picks, match, recommendations = [], precomputed) {
+    const discarded = Array.isArray(precomputed)
+        ? precomputed
+        : filterAvoidPicks(picks, recommendations);
     const seen = new Set();
     const result = [];
     for (const pick of discarded) {
@@ -299,40 +303,61 @@ function liveFacts(stats = {}, home = 'El local', away = 'El visitante', context
     if (context.minute !== null && context.minute !== undefined
         && context.scoreHome !== null && context.scoreHome !== undefined
         && context.scoreAway !== null && context.scoreAway !== undefined) {
-        facts.push(`Al minuto ${context.minute}, ${home} va ${context.scoreHome}-${context.scoreAway} frente a ${away}.`);
+        facts.push(`Marcador al ${context.minute}': ${home} ${context.scoreHome}-${context.scoreAway} ${away}`);
     }
-    const pair = (label, homeValue, awayValue, suffix = '') =>
-        homeValue !== null && homeValue !== undefined && awayValue !== null && awayValue !== undefined
-            ? `${label}: ${home} ${homeValue}${suffix}, ${away} ${awayValue}${suffix}`
-            : null;
-    const details = [
-        pair('Tiros al arco', stats.shotsOnTargetHome, stats.shotsOnTargetAway),
-        pair('Tiros totales', stats.totalShotsHome, stats.totalShotsAway),
-        pair('Posesión', stats.possessionHome, stats.possessionAway, '%'),
-        pair('Ataques peligrosos', stats.dangerousAttacksHome, stats.dangerousAttacksAway),
-        pair('Córners', stats.cornersHome, stats.cornersAway),
-        pair('Faltas', stats.foulsHome, stats.foulsAway)
-    ].filter(Boolean);
-    const reds = pair('Tarjetas rojas', stats.redCardsHome, stats.redCardsAway);
-    if (reds && (Number(stats.redCardsHome) > 0 || Number(stats.redCardsAway) > 0)) details.push(reds);
-    if (details.length) facts.push(`${details.join('; ')}.`);
+    const known = value => value !== null && value !== undefined && value !== ''
+        && Number.isFinite(Number(value));
+    const display = value => {
+        const numeric = Number(value);
+        return Number.isInteger(numeric) ? String(numeric) : numeric.toFixed(1);
+    };
+    const pair = (label, homeValue, awayValue, { suffix = '', separator = ' a ', round = false } = {}) => {
+        if (!known(homeValue) || !known(awayValue)) return null;
+        const format = value => round ? String(Math.round(Number(value))) : display(value);
+        return `${label}: ${format(homeValue)}${suffix}${separator}${format(awayValue)}${suffix}`;
+    };
+    const totalShots = pair('Tiros', stats.totalShotsHome, stats.totalShotsAway);
+    const shotsOnTarget = pair('al arco', stats.shotsOnTargetHome, stats.shotsOnTargetAway);
+    if (totalShots || shotsOnTarget) {
+        facts.push(totalShots
+            ? `${totalShots}${shotsOnTarget ? ` (${shotsOnTarget})` : ''}`
+            : `Tiros al arco: ${stats.shotsOnTargetHome} a ${stats.shotsOnTargetAway}`);
+    }
+    const possession = pair('Posesión', stats.possessionHome, stats.possessionAway, {
+        suffix: '%',
+        separator: ' vs ',
+        round: true
+    });
+    const corners = pair('Córners', stats.cornersHome, stats.cornersAway);
+    if (possession || corners) facts.push([possession, corners].filter(Boolean).join(' · '));
+    const dangerousAttacks = pair('Ataques peligrosos', stats.dangerousAttacksHome, stats.dangerousAttacksAway);
+    if (dangerousAttacks) facts.push(dangerousAttacks);
+
+    const homeReds = known(stats.redCardsHome) ? Number(stats.redCardsHome) : null;
+    const awayReds = known(stats.redCardsAway) ? Number(stats.redCardsAway) : null;
+    if (homeReds > 0 || awayReds > 0) facts.push(`Expulsiones: ${homeReds ?? 's/d'} a ${awayReds ?? 's/d'}`);
+    const homeFouls = known(stats.foulsHome) ? Number(stats.foulsHome) : null;
+    const awayFouls = known(stats.foulsAway) ? Number(stats.foulsAway) : null;
+    if (homeFouls !== null && awayFouls !== null
+        && (Math.max(homeFouls, awayFouls) >= 25 || Math.abs(homeFouls - awayFouls) >= 15)) {
+        facts.push(`Faltas: ${display(homeFouls)} a ${display(awayFouls)}`);
+    }
 
     const trend = [
-        ['tiros al arco', 'delta_sot_home_10', 'delta_sot_away_10'],
-        ['tiros totales', 'delta_shots_home_10', 'delta_shots_away_10'],
-        ['ataques peligrosos', 'delta_dangerous_attacks_home_10', 'delta_dangerous_attacks_away_10'],
-        ['córners', 'delta_corners_home_10', 'delta_corners_away_10']
+        ['Tiros al arco', 'delta_sot_home_10', 'delta_sot_away_10'],
+        ['Tiros', 'delta_shots_home_10', 'delta_shots_away_10'],
+        ['Ataques peligrosos', 'delta_dangerous_attacks_home_10', 'delta_dangerous_attacks_away_10'],
+        ['Córners', 'delta_corners_home_10', 'delta_corners_away_10']
     ].flatMap(([label, homeKey, awayKey]) => {
         const homeValue = deltas[homeKey];
         const awayValue = deltas[awayKey];
-        const homeKnown = homeValue !== null && homeValue !== undefined && Number.isFinite(Number(homeValue));
-        const awayKnown = awayValue !== null && awayValue !== undefined && Number.isFinite(Number(awayValue));
+        const homeKnown = known(homeValue);
+        const awayKnown = known(awayValue);
         if (!homeKnown && !awayKnown) return [];
-        return [`${label}${homeKnown && awayKnown
-            ? ` ${Number(homeValue).toFixed(1)}-${Number(awayValue).toFixed(1)}`
-            : ` ${homeKnown ? Number(homeValue).toFixed(1) : Number(awayValue).toFixed(1)}`}`];
+        if (homeKnown && awayKnown) return [`${label} ${display(homeValue)} a ${display(awayValue)}`];
+        return [`${label} (${homeKnown ? home : away}: ${display(homeKnown ? homeValue : awayValue)})`];
     });
-    if (trend.length) facts.push(`En los últimos 10 minutos: ${trend.join('; ')}.`);
+    if (trend.length) facts.push(`Últimos 10 min: ${trend.join(' · ')}`);
     return facts;
 }
 
@@ -435,11 +460,11 @@ function formatVerdict(verdict, { dryRun = false } = {}) {
     }
     if (reasons.length) {
         lines.push('', '<b>Por qué</b>');
-        for (const reason of reasons.slice(0, 3)) {
+        for (const reason of (live ? reasons : reasons.slice(0, 3))) {
             lines.push(`• ${escapeHtml(short(reason, 450))}`);
         }
     }
-    const avoid = avoidPicks(allPicks, match);
+    const avoid = avoidPicks(allPicks, match, picks, verdict.avoid);
     if (avoid.length) {
         lines.push('', '<b>Mejor evitar</b>');
         for (const item of avoid) lines.push(`• ${escapeHtml(short(item, 180))}`);
@@ -494,7 +519,7 @@ function formatLiveAlert(alert, { dryRun = false } = {}) {
     });
     if (facts.length) {
         lines.push('', '<b>Por qué</b>');
-        for (const fact of facts.slice(0, 3)) lines.push(`• ${escapeHtml(short(fact, 450))}`);
+        for (const fact of facts) lines.push(`• ${escapeHtml(short(fact, 450))}`);
     }
     return capLines(lines);
 }

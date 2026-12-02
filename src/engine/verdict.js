@@ -171,9 +171,47 @@ function pickGroup(pick) {
     return pick.market_key;
 }
 
+function filterAvoidPicks(picks, recommendations) {
+    const recommendedOutcomes = new Set();
+    const recommendedGoalSides = new Set();
+    const recommendedBttsSides = new Set();
+    for (const pick of recommendations || []) {
+        if (pick.conviction !== 'ALTA' && pick.conviction !== 'MEDIA') continue;
+        if (['1X2', 'DNB'].includes(pick.market_key) && ['HOME', 'AWAY'].includes(pick.selection)) {
+            recommendedOutcomes.add(pick.selection);
+        } else if (pick.market_key === '1X2' && pick.selection === 'DRAW') {
+            recommendedOutcomes.add('DRAW');
+        } else if (pick.market_key === 'DOUBLE_CHANCE') {
+            if (pick.selection === '1X' || pick.selection === '12') recommendedOutcomes.add('HOME');
+            if (pick.selection === 'X2' || pick.selection === '12') recommendedOutcomes.add('AWAY');
+            if (pick.selection === '1X' || pick.selection === 'X2') recommendedOutcomes.add('DRAW');
+        }
+        if (['OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5'].includes(pick.market_key)) {
+            recommendedGoalSides.add(pick.selection);
+        }
+        if (pick.market_key === 'BTTS') recommendedBttsSides.add(pick.selection);
+    }
+
+    return (picks || []).filter(pick => {
+        if (pick.conviction !== 'DESCARTAR') return false;
+        if (['1X2', 'DNB'].includes(pick.market_key) && recommendedOutcomes.has(pick.selection)) return false;
+        if (pick.market_key === 'DOUBLE_CHANCE') {
+            const outcomes = pick.selection === '1X' ? ['HOME', 'DRAW']
+                : pick.selection === 'X2' ? ['DRAW', 'AWAY']
+                    : pick.selection === '12' ? ['HOME', 'AWAY'] : [];
+            if (outcomes.some(outcome => recommendedOutcomes.has(outcome))) return false;
+        }
+        if (['OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5'].includes(pick.market_key)
+            && recommendedGoalSides.has(pick.selection)) return false;
+        if (pick.market_key === 'BTTS' && recommendedBttsSides.has(pick.selection)) return false;
+        return true;
+    });
+}
+
 function blockedReasonText(pick, mode) {
     if (pick.blocked_reason === 'prematch_line_excluded') return 'La línea 0.5 se excluye de los candidatos prepartido.';
     if (pick.blocked_reason === 'line_already_reached') return `En vivo: marcador ${pick.current_total} ya alcanzó o superó la línea ${pick.line}.`;
+    if (pick.blocked_reason === 'live_under_line_too_conservative') return 'En vivo: la línea de menos goles queda demasiado lejos del marcador actual.';
     if (pick.blocked_reason === 'both_teams_already_scored') return 'En vivo: ambos equipos ya marcaron; BTTS Sí no es una entrada útil.';
     if (pick.blocked_reason === 'match_decided') return 'En vivo: diferencia de tres goles o más desde el minuto 70; se descartan nuevas entradas.';
     if (pick.blocked_reason === 'below_market_threshold') {
@@ -231,6 +269,10 @@ function buildVerdict({
         const makePair = marketKey => {
             const excludedPrematchLine = mode === 'prematch' && marketKey === 'OVER_UNDER' && line === 0.5;
             const overTrivial = mode === 'live' && currentTotal >= line;
+            const underDistance = line - currentTotal;
+            const underTrivial = mode === 'live'
+                && (underDistance >= 3.5
+                    || (Number(match.minute) >= 45 && underDistance >= 2.5));
             const extra = blockedReason => ({
                 push_probability: probabilities.push,
                 ...(blockedReason ? {
@@ -243,7 +285,8 @@ function buildVerdict({
                 excludedPrematchLine ? 'prematch_line_excluded' : overTrivial ? 'line_already_reached' : null
             ));
             const under = createPick(marketKey, 'UNDER', probabilities.under, line, extra(
-                excludedPrematchLine ? 'prematch_line_excluded' : null
+                excludedPrematchLine ? 'prematch_line_excluded'
+                    : underTrivial ? 'live_under_line_too_conservative' : null
             ));
             return { line, OVER: over, UNDER: under };
         };
@@ -313,6 +356,7 @@ function buildVerdict({
     const topPicks = [...selected.values()]
         .sort((a, b) => convictionRank[a.conviction] - convictionRank[b.conviction]
             || b.probability - a.probability);
+    const avoidPicks = filterAvoidPicks(allPicks, topPicks);
 
     const contextReasons = mode === 'live'
         ? liveEvidenceReason(analysisContext.live, match)
@@ -348,8 +392,9 @@ function buildVerdict({
         score_matrix: matrix.matrix,
         markets,
         top_picks: topPicks,
+        avoid: avoidPicks,
         reasons: contextReasons
     };
 }
 
-module.exports = { MODEL_VERSION, classify, buildVerdict };
+module.exports = { MODEL_VERSION, classify, buildVerdict, filterAvoidPicks };

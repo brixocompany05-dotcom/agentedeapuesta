@@ -127,7 +127,7 @@ test('formatAlert comparte el formato limpio de Telegram y no expone cuotas', ()
     assert.ok(text.includes('🔥 Jugada fuerte'));
     assert.ok(text.includes('Tiros al arco'));
     assert.ok(text.includes('Ataques peligrosos'));
-    assert.ok(text.includes('En los últimos 10 minutos'));
+    assert.ok(text.includes('Últimos 10 min'));
     assert.ok(!/cuota|stake|edge|bookmaker|entrar/i.test(text));
     assert.doesNotMatch(text, /Mejor evitar|No hay datos/i);
     assert.doesNotMatch(text, /λ|\bSOT\b|\bSnapshot\b|\bbaseline-v0\b|\bGF\b|\bGA\b|\bH2H\b|\bBTTS\b|\b5PJ\b|\bDNB\b|\bALTA\b|\bMEDIA\b|Datos:|multimarket-v1|profit_1u|UTC/i);

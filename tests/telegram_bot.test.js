@@ -668,14 +668,21 @@ test('league slugs with consecutive hyphens render as readable names', () => {
 
 test('live analysis and alert explain current and unavailable match statistics honestly', () => {
     const liveVerdict = verdict({ matchId: '403' });
+    liveVerdict.match.stats.deltas = {
+        delta_sot_home_10: 2,
+        delta_sot_away_10: 1,
+        delta_dangerous_attacks_home_10: 8,
+        delta_dangerous_attacks_away_10: 3
+    };
     const rendered = formatVerdict(liveVerdict);
     const why = rendered.split('<b>Por qué</b>\n')[1].split('\n\n<b>Mejor evitar</b>')[0];
-    assert.equal((why.match(/•/g) || []).length, 2);
-    assert.match(why, /Al minuto 37, Arsenal va 1-0 frente a Liverpool/);
-    assert.match(why, /Tiros al arco: Arsenal 4, Liverpool 1/);
-    assert.match(why, /Tiros totales: Arsenal 11, Liverpool 5/);
-    assert.match(why, /Posesión: Arsenal 62%, Liverpool 38%/);
-    assert.match(why, /Ataques peligrosos: Arsenal 29, Liverpool 12/);
+    assert.equal((why.match(/•/g) || []).length, 6);
+    assert.match(why, /Marcador al 37': Arsenal 1-0 Liverpool/);
+    assert.match(why, /Tiros: 11 a 5 \(al arco: 4 a 1\)/);
+    assert.match(why, /Posesión: 62% vs 38% · Córners: 4 a 2/);
+    assert.match(why, /Ataques peligrosos: 29 a 12/);
+    assert.match(why, /Últimos 10 min: Tiros al arco 2 a 1 · Ataques peligrosos 8 a 3/);
+    assert.doesNotMatch(why, /Faltas:/);
     assertHumanText(rendered);
 
     const alert = formatLiveAlert({
@@ -699,8 +706,58 @@ test('live analysis and alert explain current and unavailable match statistics h
         })
     }, { dryRun: true });
     assert.match(alert, /<b>\[Modo prueba\]<\/b>/);
-    assert.match(alert, /Ataques peligrosos: Arsenal 29, Liverpool 12/);
+    assert.match(alert, /Ataques peligrosos: 29 a 12/);
     assertHumanText(alert);
+});
+
+test('avoid list never contradicts away or over recommendations', () => {
+    const discardedAway = { market_key: '1X2', selection: 'AWAY', probability: 0.2, conviction: 'DESCARTAR' };
+    const discardedDraw = { market_key: '1X2', selection: 'DRAW', probability: 0.3, conviction: 'DESCARTAR' };
+    const discardedOver = { market_key: 'OVER_UNDER', selection: 'OVER', line: 3.5, probability: 0.4, conviction: 'DESCARTAR' };
+    const discardedUnder = { market_key: 'OVER_UNDER', selection: 'UNDER', line: 3.5, probability: 0.4, conviction: 'DESCARTAR' };
+    for (const recommendation of [
+        { market_key: 'DNB', selection: 'AWAY', probability: 0.72, conviction: 'ALTA' },
+        { market_key: 'DOUBLE_CHANCE', selection: 'X2', probability: 0.81, conviction: 'ALTA' }
+    ]) {
+        const rendered = formatVerdict({
+            ...verdict({ matchId: '401' }),
+            top_picks: [recommendation],
+            markets: {
+                '1X2': { AWAY: discardedAway, DRAW: discardedDraw },
+                OVER_UNDER: { '3.5': { line: 3.5, OVER: discardedOver, UNDER: discardedUnder } }
+            }
+        });
+        const avoid = rendered.split('<b>Mejor evitar</b>\n')[1] || '';
+        assert.doesNotMatch(avoid, /Gana Crystal Palace/);
+        if (recommendation.market_key === 'DNB') {
+            assert.match(avoid, /Empate/);
+        } else {
+            assert.doesNotMatch(avoid, /Empate/);
+        }
+    }
+
+    const overRecommendation = formatVerdict({
+        ...verdict({ matchId: '401' }),
+        top_picks: [{ market_key: 'OVER_UNDER', selection: 'OVER', line: 2.5, probability: 0.72, conviction: 'ALTA' }],
+        markets: {
+            OVER_UNDER: { '3.5': { line: 3.5, OVER: discardedOver, UNDER: discardedUnder } }
+        }
+    });
+    const avoid = overRecommendation.split('<b>Mejor evitar</b>\n')[1] || '';
+    assert.doesNotMatch(avoid, /Más de 3\.5 goles/);
+    assert.match(avoid, /Menos de 3\.5 goles/);
+
+    const recommendedDraw = formatVerdict({
+        ...verdict({ matchId: '401' }),
+        top_picks: [{ market_key: '1X2', selection: 'DRAW', probability: 0.4, conviction: 'MEDIA' }],
+        markets: {
+            DOUBLE_CHANCE: {
+                '12': { market_key: 'DOUBLE_CHANCE', selection: '12', probability: 0.3, conviction: 'DESCARTAR' }
+            }
+        }
+    });
+    const drawAvoid = recommendedDraw.split('<b>Mejor evitar</b>\n')[1] || '';
+    assert.match(drawAvoid, /Cualquiera gana \(sin empate\)/);
 });
 
 test('live quality warning identifies missing data and lists only available facts', () => {

@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { estimatePrematch } = require('../src/engine/prematch_model');
 const { estimateLive } = require('../src/engine/live_model');
-const { buildVerdict, classify } = require('../src/engine/verdict');
+const { buildVerdict, classify, filterAvoidPicks } = require('../src/engine/verdict');
 const { scoreMatrix } = require('../src/engine/score_matrix');
 const service = require('../src/engine/service');
 const { formatVerdict } = require('../src/telegram/formatter');
@@ -383,8 +383,8 @@ test('mocked 5Dollar stats and ten-minute snapshots render attacks and match rhy
     const rendered = formatVerdict(analyzed);
     assert.equal(analyzed.data_quality, 'complete');
     assert.equal(analyzed.source_flags.fiveDollarStats, 'loaded');
-    assert.match(rendered, /Ataques peligrosos: Bayer 04 Leverkusen 42, RB Leipzig 27/);
-    assert.match(rendered, /En los últimos 10 minutos: .*ataques peligrosos 16\.0-10\.0/);
+    assert.match(rendered, /Ataques peligrosos: 42 a 27/);
+    assert.match(rendered, /Últimos 10 min: .*Ataques peligrosos 16 a 10/);
 });
 
 test('verdict discards inadequate/no-signal data and settled trivial BTTS picks', () => {
@@ -423,6 +423,49 @@ test('verdict discards inadequate/no-signal data and settled trivial BTTS picks'
     });
     assert.equal(decided.top_picks.length, 0);
     assert.ok(decided.reasons.some(reason => reason.includes('se descartan nuevas entradas en vivo')));
+});
+
+test('live verdict removes trivial unders and avoids opposing a supported side', () => {
+    const live45 = buildVerdict({
+        mode: 'live',
+        lambdaHome: 0.8,
+        lambdaAway: 0.7,
+        scoreHome: 0,
+        scoreAway: 0,
+        dataQuality: 'complete',
+        match: { minute: 45 }
+    });
+    assert.equal(live45.markets.OVER_UNDER['3.5'].UNDER.blocked_reason, 'live_under_line_too_conservative');
+    assert.equal(live45.markets.OVER_UNDER['2.5'].UNDER.blocked_reason, 'live_under_line_too_conservative');
+    assert.ok(!live45.top_picks.some(pick =>
+        pick.market_key === 'OVER_UNDER' && pick.selection === 'UNDER' && pick.line === 3.5));
+
+    const liveFirstHalf = buildVerdict({
+        mode: 'live',
+        lambdaHome: 0.8,
+        lambdaAway: 0.7,
+        scoreHome: 0,
+        scoreAway: 0,
+        dataQuality: 'complete',
+        match: { minute: 44 }
+    });
+    assert.notEqual(liveFirstHalf.markets.OVER_UNDER['2.5'].UNDER.blocked_reason, 'live_under_line_too_conservative');
+    assert.equal(liveFirstHalf.markets.OVER_UNDER['3.5'].UNDER.blocked_reason, 'live_under_line_too_conservative');
+
+    const discardedAwayWin = { market_key: '1X2', selection: 'AWAY', conviction: 'DESCARTAR' };
+    for (const recommendation of [
+        { market_key: 'DNB', selection: 'AWAY', conviction: 'ALTA' },
+        { market_key: 'DOUBLE_CHANCE', selection: 'X2', conviction: 'MEDIA' }
+    ]) {
+        assert.deepEqual(filterAvoidPicks([discardedAwayWin], [recommendation]), []);
+    }
+    assert.deepEqual(
+        filterAvoidPicks(
+            [{ market_key: 'OVER_UNDER', selection: 'OVER', line: 3.5, conviction: 'DESCARTAR' }],
+            [{ market_key: 'OVER_UNDER', selection: 'OVER', line: 2.5, conviction: 'ALTA' }]
+        ),
+        []
+    );
 });
 
 test('market-specific thresholds gate conviction and low-quality data never yields ALTA', () => {
