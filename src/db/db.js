@@ -611,6 +611,13 @@ async function settleHTAlerts(conn, matchId, htHome, htAway) {
 }
 
 function ftOutcomeSql() {
+    const goalLine = `CASE
+        WHEN a.market_key IN ('OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
+            THEN COALESCE(a.line,
+                CAST(json_extract(a.context_json, '$.initial_goals') AS REAL)
+                + CAST(json_extract(a.context_json, '$.goal_delta') AS REAL))
+        ELSE a.line
+    END`;
     return `CASE
         WHEN a.market_key = '1X2' AND upper(a.selection) = 'HOME' THEN CASE WHEN s.home > s.away THEN 'won' ELSE 'lost' END
         WHEN a.market_key = '1X2' AND upper(a.selection) = 'DRAW' THEN CASE WHEN s.home = s.away THEN 'won' ELSE 'lost' END
@@ -626,11 +633,11 @@ function ftOutcomeSql() {
         WHEN a.market_key = 'BTTS' AND upper(a.selection) = 'YES' THEN CASE WHEN s.home > 0 AND s.away > 0 THEN 'won' ELSE 'lost' END
         WHEN a.market_key = 'BTTS' AND upper(a.selection) = 'NO' THEN CASE WHEN s.home = 0 OR s.away = 0 THEN 'won' ELSE 'lost' END
         WHEN a.market_key IN ('OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
-             AND upper(a.selection) = 'OVER' AND s.home + s.away > a.line THEN 'won'
+             AND upper(a.selection) = 'OVER' AND s.home + s.away > ${goalLine} THEN 'won'
         WHEN a.market_key IN ('OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
-             AND upper(a.selection) = 'UNDER' AND s.home + s.away < a.line THEN 'won'
+             AND upper(a.selection) = 'UNDER' AND s.home + s.away < ${goalLine} THEN 'won'
         WHEN a.market_key IN ('OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
-             AND s.home + s.away = a.line THEN 'void'
+             AND s.home + s.away = ${goalLine} THEN 'void'
         WHEN a.market_key IN ('OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5') THEN 'lost'
         WHEN a.market_key = 'TEAM_OVER_CURRENT_PLUS_0_5' AND lower(a.selection) = 'home'
              THEN CASE WHEN s.home > a.line THEN 'won' ELSE 'lost' END
@@ -645,6 +652,38 @@ async function settleOpenRowsAtFT(conn, table, idColumn, matchId, ft90Home, ft90
     const away = Number(ft90Away);
     const settledAt = nowIso();
     const outcome = ftOutcomeSql();
+    const liveGoals = (await query(conn, `
+        SELECT market_key, line, context_json
+        FROM ${table}
+        WHERE match_id = ? AND status = 'open'
+          AND market_key IN ('OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
+    `, [String(matchId)])).rows || [];
+    for (const row of liveGoals) {
+        let context;
+        try {
+            context = JSON.parse(row.context_json || '{}');
+        } catch {
+            throw new Error(`Cannot settle ${row.market_key}: invalid context_json`);
+        }
+        const expectedDelta = row.market_key === 'OVER_CURRENT_PLUS_0_5' ? 0.5 : 1.5;
+        const initialGoals = context.initial_goals === null || context.initial_goals === undefined
+            ? NaN : Number(context.initial_goals);
+        const delta = context.goal_delta === null || context.goal_delta === undefined
+            ? NaN : Number(context.goal_delta);
+        const absoluteLine = context.absolute_line === null || context.absolute_line === undefined
+            ? NaN : Number(context.absolute_line);
+        if (!Number.isFinite(initialGoals) || initialGoals < 0
+            || !Number.isFinite(delta) || Math.abs(delta - expectedDelta) > 1e-9) {
+            throw new Error(`Cannot settle ${row.market_key}: initial_goals and goal_delta are required`);
+        }
+        const expectedLine = initialGoals + delta;
+        if ((row.line !== null && row.line !== undefined
+                && Math.abs(Number(row.line) - expectedLine) > 1e-9)
+            || (context.absolute_line !== null && context.absolute_line !== undefined
+                && (!Number.isFinite(absoluteLine) || Math.abs(absoluteLine - expectedLine) > 1e-9))) {
+            throw new Error(`Cannot settle ${row.market_key}: line is inconsistent with initial_goals + goal_delta`);
+        }
+    }
     const cte = `WITH score(home, away) AS (VALUES (?, ?)),
         outcomes AS (
             SELECT a.${idColumn} AS row_id, ${outcome} AS result
@@ -655,6 +694,16 @@ async function settleOpenRowsAtFT(conn, table, idColumn, matchId, ft90Home, ft90
     return query(conn, `${cte}
         UPDATE ${table}
         SET status = (SELECT result FROM outcomes WHERE row_id = ${table}.${idColumn}),
+            line = COALESCE(line,
+                CAST(json_extract(context_json, '$.initial_goals') AS REAL)
+                + CAST(json_extract(context_json, '$.goal_delta') AS REAL)),
+            context_json = CASE
+                WHEN line IS NULL AND market_key IN ('OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
+                    THEN json_set(context_json, '$.absolute_line',
+                        CAST(json_extract(context_json, '$.initial_goals') AS REAL)
+                        + CAST(json_extract(context_json, '$.goal_delta') AS REAL))
+                ELSE context_json
+            END,
             profit_1u = CASE
                 WHEN (SELECT result FROM outcomes WHERE row_id = ${table}.${idColumn}) = 'void' THEN 0
                 WHEN market_odds IS NULL OR market_odds <= 1 THEN NULL

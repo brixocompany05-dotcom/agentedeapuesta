@@ -337,7 +337,9 @@ test('persist guarda precio real, bookmaker y edge en predicción y alerta', asy
         const match = matchRowBase('m-px');
         const snapshot = {
             ...snapshotRowBase('s-px', 'm-px'),
-            data_quality: 'complete'
+            data_quality: 'complete',
+            score_home: 1,
+            score_away: 1
         };
         const market = {
             snapshot_id: 's-px',

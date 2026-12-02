@@ -40,6 +40,32 @@ function _void(odds) {
     return _result('void', odds);
 }
 
+function liveGoalDelta(marketKey) {
+    const key = String(marketKey || '').toUpperCase();
+    if (key === 'OVER_CURRENT_PLUS_0_5') return 0.5;
+    if (key === 'OVER_CURRENT_PLUS_1_5') return 1.5;
+    return null;
+}
+
+function liveGoalLineMetadata(marketKey, line, initialGoals) {
+    const delta = liveGoalDelta(marketKey);
+    if (delta === null) return null;
+    const initial = _finite(initialGoals);
+    if (initial === null || initial < 0) {
+        throw new Error(`${marketKey} settlement requires initialGoals`);
+    }
+    const absoluteLine = initial + delta;
+    const suppliedLine = _finite(line);
+    if (suppliedLine !== null && Math.abs(suppliedLine - absoluteLine) > 1e-9) {
+        throw new Error(`${marketKey} line ${suppliedLine} is inconsistent with initialGoals + delta (${absoluteLine})`);
+    }
+    return {
+        initial_goals: initial,
+        goal_delta: delta,
+        absolute_line: absoluteLine
+    };
+}
+
 /** M1: al menos un gol más sobre el total actual; line = total_alerta + 0.5. */
 function settleM1(line, ftHome, ftAway, marketOdds = null) {
     const total = (_finite(ftHome) ?? NaN) + (_finite(ftAway) ?? NaN);
@@ -77,12 +103,33 @@ function settleByMarket(marketKey, selection, line, scores) {
     const home = _finite(scores?.ft90Home);
     const away = _finite(scores?.ft90Away);
     const total = home === null || away === null ? null : home + away;
-    const threshold = _finite(line);
 
     if (marketKey === 'HT_UNDER_0_5') {
         if (pick && pick !== 'UNDER') return _void(odds);
         return settleM2(scores?.htHome, scores?.htAway, odds);
     }
+    const liveDelta = liveGoalDelta(key);
+    let threshold = _finite(line);
+    if (liveDelta !== null) {
+        const initialGoals = _finite(scores?.initialGoals)
+            ?? (_finite(scores?.scoreHome) !== null && _finite(scores?.scoreAway) !== null
+                ? _finite(scores.scoreHome) + _finite(scores.scoreAway)
+                : null);
+        const metadata = liveGoalLineMetadata(
+            key,
+            threshold ?? scores?.absoluteLine,
+            initialGoals
+        );
+        if (scores?.goalDelta !== undefined && Math.abs(Number(scores.goalDelta) - metadata.goal_delta) > 1e-9) {
+            throw new Error(`${key} goalDelta is inconsistent with the market`);
+        }
+        if (scores?.absoluteLine !== undefined && scores.absoluteLine !== null
+            && Math.abs(Number(scores.absoluteLine) - metadata.absolute_line) > 1e-9) {
+            throw new Error(`${key} absoluteLine is inconsistent with initialGoals + delta`);
+        }
+        threshold = metadata.absolute_line;
+    }
+    if (threshold === null) threshold = _finite(line);
     if (home === null || away === null) return _void(odds);
 
     if (key === '1X2') {
@@ -115,11 +162,7 @@ function settleByMarket(marketKey, selection, line, scores) {
             : pick === 'UNDER' ? total < threshold : null;
         return won === null ? _void(odds) : (won ? _won(odds) : _loss(odds));
     }
-    if (marketKey === 'OVER_CURRENT_PLUS_0_5') {
-        if (pick === 'UNDER') return total < threshold ? _won(odds) : _loss(odds);
-        return settleM1(line, home, away, odds);
-    }
-    if (marketKey === 'OVER_CURRENT_PLUS_1_5') {
+    if (liveDelta !== null) {
         if (threshold === null || total === null) return _void(odds);
         if (total === threshold) return _void(odds);
         return pick === 'UNDER'
@@ -137,5 +180,7 @@ module.exports = {
     settleM2,
     settleM3,
     settleAbandoned,
+    liveGoalDelta,
+    liveGoalLineMetadata,
     settleByMarket
 };

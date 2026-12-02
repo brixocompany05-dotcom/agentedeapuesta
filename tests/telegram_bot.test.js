@@ -355,7 +355,7 @@ test('top stays bounded by four concurrent analyses and returns on its timeout',
     assertHumanText(timed.sent.at(-1).text);
 });
 
-test('top shows local times, prioritizes main markets, and fits at most ten matches', async () => {
+test('top falls back to probability without odds and fits at most ten matches', async () => {
     const fixtures = Array.from({ length: 12 }, (_, index) =>
         fixture(600 + index, `Home ${index}`, `Away ${index}`));
     fixtures[2] = {
@@ -376,14 +376,14 @@ test('top shows local times, prioritizes main markets, and fits at most ten matc
     const result = harness.sent.at(-1);
     const rows = result.text.split('\n').slice(1);
     assert.equal(rows.length, 10);
-    assert.match(rows[0], /^• 10:00 · <b>Home 1 vs Away 1<\/b>/);
-    assert.match(rows[0], /Más de 2\.5 goles/);
+    assert.match(rows[0], /^• 10:00 · <b>Home 0 vs Away 0<\/b>/);
+    assert.match(rows[0], /Más de 1\.5 goles/);
+    assert.match(rows[1], /Más de 2\.5 goles/);
     assert.match(result.text, /En vivo · minuto 37 · marcador 1-0/);
-    assert.doesNotMatch(result.text, /Más de 1\.5 goles/);
     assert.equal(result.options.reply_markup.inline_keyboard.length, 10);
     assert.deepEqual(result.options.reply_markup.inline_keyboard[0][0], {
-        text: 'Home 1 vs Away 1',
-        callback_data: 'm:eng.1:601'
+        text: 'Home 0 vs Away 0',
+        callback_data: 'm:eng.1:600'
     });
     for (const [index, [button]] of result.options.reply_markup.inline_keyboard.entries()) {
         assert.match(button.text, /Home \d+ vs Away \d+/);

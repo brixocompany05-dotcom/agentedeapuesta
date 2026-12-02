@@ -97,6 +97,68 @@ test('baseline-v0 conserva la predicción pero no crea alertas de usuario', asyn
     }
 });
 
+test('colector conserva complete en copa sin tabla con forma reciente válida', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const info = {
+            partidoId: 'cup-live',
+            ligaId: 'ger.dfb_pokal',
+            ligaNombre: 'DFB Pokal',
+            minuto: 32,
+            periodo: '1H',
+            esEnVivo: true,
+            esFinal: false,
+            telemetriaDisponible: true,
+            scoreAvailable: true,
+            local: { id: 'home-id', nombre: 'Home FC', goles: 0, rojas: 0 },
+            visitante: { id: 'away-id', nombre: 'Away FC', goles: 0, rojas: 0 },
+            statsL: { totalShots: 7, shotsOnTarget: 3, wonCorners: 4, possessionPct: 57 },
+            statsV: { totalShots: 5, shotsOnTarget: 2, wonCorners: 2, possessionPct: 43 },
+            statsAvailability: {
+                totalShots: true, shotsOnTarget: true, corners: true, possession: true
+            },
+            tabla: { local: null, visita: null },
+            cuotas: null
+        };
+        const forms = {
+            home: { matches: 5, goalsFor: 1.8, goalsAgainst: 0.8, splitCasa: { pj: 3, gf: 2, gc: 0.7 } },
+            away: { matches: 5, goalsFor: 1.4, goalsAgainst: 1, splitFuera: { pj: 3, gf: 1.3, gc: 1 } }
+        };
+        const result = await collector.processLiveMatch(conn, {
+            id: 'cup-live',
+            ligaId: 'ger.dfb_pokal',
+            ligaNombre: 'DFB Pokal',
+            fecha: new Date('2026-10-01T18:00:00.000Z'),
+            local: { nombre: 'Home FC' },
+            visitante: { nombre: 'Away FC' }
+        }, {
+            deps: {
+                espn: {
+                    async obtenerResumenEnVivoESPN() { return info; },
+                    async fetchPrematchContext(query) {
+                        assert.equal(query.homeTeamId, 'home-id');
+                        assert.equal(query.awayTeamId, 'away-id');
+                        return { forms, dataQuality: 'complete' };
+                    }
+                }
+            }
+        });
+
+        assert.equal(result.quality, 'complete');
+        const row = (await db.query(conn,
+            'SELECT data_quality FROM snapshots WHERE match_id = ?', ['cup-live'])).rows[0];
+        assert.equal(row.data_quality, 'complete');
+        const predictions = (await db.query(conn,
+            'SELECT context_json FROM model_predictions WHERE match_id = ?', ['cup-live'])).rows;
+        assert.ok(predictions.length > 0);
+        assert.ok(predictions.every(item => JSON.parse(item.context_json).data_quality === 'complete'));
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('minuto 92 con evaluación inválida persiste snapshot y cierre FT90', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);

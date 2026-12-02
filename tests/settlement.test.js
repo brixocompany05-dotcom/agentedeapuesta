@@ -32,10 +32,31 @@ test('datos inválidos quedan void', () => {
 });
 
 test('settleByMarket enruta los mercados soportados', () => {
-    const scores = { htHome: 0, htAway: 0, ft90Home: 2, ft90Away: 0 };
+    const scores = {
+        htHome: 0, htAway: 0, ft90Home: 2, ft90Away: 0,
+        initialGoals: 1, goalDelta: 0.5, absoluteLine: 1.5
+    };
     assert.equal(S.settleByMarket('HT_UNDER_0_5', 'under', 0.5, scores).status, 'won');
     assert.equal(S.settleByMarket('OVER_CURRENT_PLUS_0_5', 'over', 1.5, scores).status, 'won');
     assert.equal(S.settleByMarket('TEAM_OVER_CURRENT_PLUS_0_5', 'home', 1.5, scores).status, 'won');
+});
+
+test('goles live valida la línea absoluta contra marcador inicial más delta', () => {
+    assert.equal(S.settleByMarket('OVER_CURRENT_PLUS_0_5', 'OVER', 1.5, {
+        ft90Home: 2, ft90Away: 0, initialGoals: 1, goalDelta: 0.5, absoluteLine: 1.5
+    }).status, 'won');
+    assert.equal(S.settleByMarket('OVER_CURRENT_PLUS_1_5', 'OVER', 2.5, {
+        ft90Home: 3, ft90Away: 0, initialGoals: 1, goalDelta: 1.5, absoluteLine: 2.5
+    }).status, 'won');
+    assert.equal(S.settleByMarket('OVER_CURRENT_PLUS_0_5', 'OVER', null, {
+        ft90Home: 2, ft90Away: 0, initialGoals: 1, goalDelta: 0.5
+    }).status, 'won');
+    assert.throws(() => S.settleByMarket('OVER_CURRENT_PLUS_1_5', 'OVER', 1.5, {
+        ft90Home: 3, ft90Away: 0, initialGoals: 1, goalDelta: 1.5
+    }), /inconsistent with initialGoals \+ delta/);
+    assert.throws(() => S.settleByMarket('OVER_CURRENT_PLUS_0_5', 'OVER', null, {
+        ft90Home: 2, ft90Away: 0
+    }), /initialGoals/);
 });
 
 test('profit_1u se calcula con market_odds válido y queda null sin cuota', () => {
@@ -44,7 +65,10 @@ test('profit_1u se calcula con market_odds válido y queda null sin cuota', () =
     assert.deepEqual(S.settleM1(1.5, 2, 0, null), { status: 'won', profit_1u: null });
     assert.deepEqual(S.settleM1(1.5, 2, 0, 1), { status: 'won', profit_1u: null });
     assert.deepEqual(S.settleAbandoned(1.8), { status: 'void', profit_1u: 0 });
-    const scores = { htHome: 0, htAway: 0, ft90Home: 2, ft90Away: 0, marketOdds: 1.25 };
+    const scores = {
+        htHome: 0, htAway: 0, ft90Home: 2, ft90Away: 0, marketOdds: 1.25,
+        initialGoals: 1, goalDelta: 0.5, absoluteLine: 1.5
+    };
     assert.equal(S.settleByMarket('OVER_CURRENT_PLUS_0_5', 'over', 1.5, scores).profit_1u, 0.25);
     assert.equal(S.settleByMarket('HT_UNDER_0_5', 'under', 0.5, scores).profit_1u, 0.25);
 });

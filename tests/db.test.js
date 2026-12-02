@@ -38,6 +38,16 @@ function matchRow(id) {
     };
 }
 
+function contextJson(marketKey, line) {
+    const delta = marketKey === 'OVER_CURRENT_PLUS_0_5' ? 0.5
+        : marketKey === 'OVER_CURRENT_PLUS_1_5' ? 1.5 : null;
+    return JSON.stringify(delta === null ? {} : {
+        initial_goals: Number(line) - delta,
+        goal_delta: delta,
+        absolute_line: Number(line)
+    });
+}
+
 function alertRow({ id, matchId = id, snapshotId, marketKey, selection, line, marketOdds = null }) {
     return {
         alert_id: `alert-${id}`,
@@ -56,7 +66,7 @@ function alertRow({ id, matchId = id, snapshotId, marketKey, selection, line, ma
         market_odds: marketOdds,
         verdict: 'ALERTA',
         confidence: 'MEDIA',
-        context_json: '{}',
+        context_json: contextJson(marketKey, line),
         reason_codes: 'test',
         model_version: 'test',
         data_quality: 'complete',
@@ -87,7 +97,7 @@ function predictionRow({ id, matchId, snapshotId, marketKey, selection, line, ma
         market_odds: marketOdds,
         verdict: 'ALERTA',
         model_version: 'multimarket-v1',
-        context_json: '{}',
+        context_json: contextJson(marketKey, line),
         created_at: '2026-01-01T00:10:00.000Z'
     };
 }
@@ -152,7 +162,7 @@ test('liquidación SQL M1/M3/M2 y void sin profit', async () => {
             await db.upsertSnapshot(conn, snapshotRow('m3', sid, 30));
             await insertAlert(conn, alertRow({
                 id: 'm3', snapshotId: sid, marketKey: 'OVER_CURRENT_PLUS_0_5',
-                selection: 'over', line: 1.5
+                selection: 'over', line: 0.5
             }));
             await insertAlert(conn, alertRow({
                 id: 'm3b', matchId: 'm3', snapshotId: sid, marketKey: 'TEAM_OVER_CURRENT_PLUS_0_5',
@@ -248,7 +258,7 @@ test('liquidación SQL calcula profit_1u solo con market_odds > 1', async () => 
             await db.upsertSnapshot(conn, snapshotRow('mprofit', sid, 30));
             await insertAlert(conn, alertRow({
                 id: 'pw', matchId: 'mprofit', snapshotId: sid, marketKey: 'OVER_CURRENT_PLUS_0_5',
-                selection: 'over', line: 1.5, marketOdds: 1.5
+                selection: 'over', line: 0.5, marketOdds: 1.5
             }));
             await insertAlert(conn, alertRow({
                 id: 'pl', matchId: 'mprofit', snapshotId: sid, marketKey: 'TEAM_OVER_CURRENT_PLUS_0_5',
@@ -278,6 +288,32 @@ test('liquidación SQL calcula profit_1u solo con market_odds > 1', async () => 
         assert.equal(byId['alert-pn'].profit_1u, null);
         assert.equal(byId['alert-ph'].status, 'won');
         assert.equal(byId['alert-ph'].profit_1u, 0.8);
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('SQL rechaza liquidar goles live con línea inconsistente', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const matchId = 'm-invalid-live-line';
+        const sid = db.snapshotId(matchId, '1H', 30);
+        await db.upsertMatch(conn, matchRow(matchId));
+        await db.upsertSnapshot(conn, snapshotRow(matchId, sid, 30));
+        await insertAlert(conn, alertRow({
+            id: 'invalid-live-line', matchId, snapshotId: sid,
+            marketKey: 'OVER_CURRENT_PLUS_0_5', selection: 'over', line: 0.5
+        }));
+        await db.query(conn, 'UPDATE alerts SET context_json = ? WHERE alert_id = ?', [
+            JSON.stringify({ initial_goals: 1, goal_delta: 0.5, absolute_line: 1.5 }),
+            'alert-invalid-live-line'
+        ]);
+        await assert.rejects(db.settleFTAlerts(conn, matchId, 2, 0), /inconsistent with initial_goals \+ goal_delta/);
+        const row = (await db.query(conn,
+            'SELECT status FROM alerts WHERE alert_id = ?', ['alert-invalid-live-line'])).rows[0];
+        assert.equal(row.status, 'open');
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

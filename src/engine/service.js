@@ -106,6 +106,68 @@ function mergeSnapshotMarkets(odds, markets) {
     };
 }
 
+function exactOddsForPick(pick, availableOdds) {
+    if (!availableOdds || typeof availableOdds !== 'object') return null;
+    const odds = availableOdds.live || availableOdds;
+    const selection = String(pick.selection || '').toUpperCase();
+    const line = Number(pick.line || 0);
+    const matches = (items = []) => items.find(item =>
+        item.market_key === pick.market_key
+        && String(item.selection || '').toUpperCase() === selection
+        && Number(item.line || 0) === line
+        && Number(item.price) > 1);
+    const listed = matches(odds.snapshotMarkets) || matches(odds.markets);
+    if (listed) return Number(listed.price);
+
+    const opening = odds.apertura || odds;
+    let value = null;
+    if (pick.market_key === '1X2') {
+        const key = { HOME: 'H', DRAW: 'D', AWAY: 'A' }[selection];
+        value = key ? opening[key] ?? opening[selection] ?? opening[selection.toLowerCase()] : null;
+    } else if (pick.market_key === 'OVER_UNDER') {
+        const lines = opening.totalesPorLinea || opening.fiveDollarTotalesPorLinea || {};
+        const lineKey = String(line);
+        const exactLine = lines[lineKey] || lines[lineKey.replace('.', '_')];
+        const side = selection === 'OVER' ? 'Over' : 'Under';
+        const publishedLine = Number(opening.line ?? opening.lineaTotales ?? opening.lineaOverUnder);
+        if (exactLine) value = exactLine[side] ?? exactLine[selection.toLowerCase()];
+        else if (Number.isFinite(publishedLine) && publishedLine === line) {
+            value = opening[side] ?? opening[selection.toLowerCase()];
+        }
+    } else if (pick.market_key === 'BTTS') {
+        value = selection === 'YES'
+            ? opening.bttsSi ?? opening.btts_yes
+            : opening.bttsNo ?? opening.btts_no;
+    }
+    const price = Number(value);
+    return Number.isFinite(price) && price > 1 ? price : null;
+}
+
+function attachMarketEdges(verdict, availableOdds) {
+    for (const pick of verdict.top_picks || []) {
+        const price = exactOddsForPick(pick, availableOdds);
+        if (price === null) continue;
+        pick.market_odds = price;
+        pick.edge = Number((Number(pick.probability) * price - 1).toFixed(6));
+    }
+    return verdict;
+}
+
+function compareTopPicks(left, right) {
+    const convictionRank = { ALTA: 0, MEDIA: 1, DESCARTAR: 2 };
+    const convictionDifference = (convictionRank[left.conviction] ?? 2)
+        - (convictionRank[right.conviction] ?? 2);
+    if (convictionDifference) return convictionDifference;
+    const leftHasEdge = Number.isFinite(left.edge);
+    const rightHasEdge = Number.isFinite(right.edge);
+    if (leftHasEdge !== rightHasEdge) return leftHasEdge ? -1 : 1;
+    if (leftHasEdge && left.edge !== right.edge) return right.edge - left.edge;
+    if (leftHasEdge && rightHasEdge && left.edge === right.edge) {
+        return Number(right.probability) - Number(left.probability);
+    }
+    return Number(right.probability) - Number(left.probability);
+}
+
 function latestSnapshotContext(snapshotData) {
     const snapshots = snapshotData.snapshots || [];
     const current = snapshots[0] || null;
@@ -527,6 +589,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
         }
     });
     verdict.available_market_odds = availableMarketOdds;
+    attachMarketEdges(verdict, availableMarketOdds);
     if (input.persistPredictions) {
         verdict.persisted = await persistVerdict(verdict, dependencies);
     }
@@ -555,4 +618,12 @@ async function analyzeTodayMatches({ date } = {}, dependencies = {}) {
     };
 }
 
-module.exports = { analyzeMatch, analyzeTodayMatches, persistVerdict, readLiveSnapshots };
+module.exports = {
+    analyzeMatch,
+    analyzeTodayMatches,
+    persistVerdict,
+    readLiveSnapshots,
+    exactOddsForPick,
+    attachMarketEdges,
+    compareTopPicks
+};

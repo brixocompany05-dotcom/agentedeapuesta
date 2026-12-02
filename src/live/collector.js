@@ -30,6 +30,7 @@ const ESPN = require('../providers/espn_cliente');
 const { estimatePrematch } = require('../engine/prematch_model');
 const { estimateLive } = require('../engine/live_model');
 const { buildVerdict } = require('../engine/verdict');
+const { liveGoalLineMetadata } = require('./settlement');
 
 const P1 = new Set([
     'eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1',
@@ -818,22 +819,33 @@ async function persist(dbConn, matchRow, snapshot, {
             const predictionId = db.alertId(['pred', snapshot.snapshot_id, evaluation.market_key, evaluation.selection]);
             try {
                 const saved = await db.withSavepoint(dbConn, `prediction_${i}`, async () => {
+                    const initialGoals = snapshot.score_home !== null && snapshot.score_home !== undefined
+                        && snapshot.score_away !== null && snapshot.score_away !== undefined
+                        ? Number(snapshot.score_home) + Number(snapshot.score_away)
+                        : null;
+                    const goalLine = liveGoalLineMetadata(
+                        evaluation.market_key,
+                        evaluation.line,
+                        initialGoals
+                    );
+                    const persistedLine = num(evaluation.line) ?? goalLine?.absolute_line ?? 0;
                     const predictionContext = {
                         ...(evaluation.context || {}),
+                        ...goalLine,
                         league_name: matchRow.league_name,
                         home_team: matchRow.home_team,
                         away_team: matchRow.away_team
                     };
                     // Cuota real exacta (mismo market/selection/line) si 5Dollar la publicó.
                     const market = marketIndex.get(marketPriceKey(
-                        evaluation.market_key, evaluation.selection, evaluation.line)) || null;
+                        evaluation.market_key, evaluation.selection, persistedLine)) || null;
                     const predictionRow = {
                         prediction_id: predictionId,
                         snapshot_id: snapshot.snapshot_id,
                         match_id: snapshot.match_id,
                         market_key: evaluation.market_key,
                         selection: evaluation.selection,
-                        line: num(evaluation.line) ?? 0,
+                        line: persistedLine,
                         minute: snapshot.minute,
                         score_home: snapshot.score_home,
                         score_away: snapshot.score_away,
@@ -953,6 +965,24 @@ async function fetchLiveMatchData(event, opts = {}) {
     if (!info.esEnVivo && !info.esFinal && !isHT(info)) {
         return { skipped: true, reason: 'not_live' };
     }
+    const competitionName = [
+        event.ligaId, event.leagueId, event.ligaNombre, event.leagueName, event.league_name,
+        info.ligaId, info.ligaNombre, info.leagueName
+    ].filter(Boolean).join(' ').replace(/[._-]+/g, ' ');
+    const noStandings = !info.tabla?.local && !info.tabla?.visita;
+    if (!warm && noStandings && /\b(?:cup|copa|pokal|coppa|coupe|knockout)\b/i.test(competitionName)
+        && typeof deps.espn.fetchPrematchContext === 'function') {
+        try {
+            info.prematchContext = await deps.espn.fetchPrematchContext({
+                matchId: event.id,
+                leagueSlug: event.ligaId || event.leagueId,
+                homeTeamId: info.local?.id,
+                awayTeamId: info.visitante?.id
+            });
+        } catch (error) {
+            console.warn(`[live-collector] No se pudo cargar forma reciente de copa ${event.id}: ${error.message}`);
+        }
+    }
 
     if (warm) {
         const minuteNow = minuteFor(info);
@@ -985,6 +1015,16 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
         try {
             const tableHome = info.tabla?.local || null;
             const tableAway = info.tabla?.visita || null;
+            const prematchContext = info.prematchContext || {};
+            const forms = prematchContext.forms || null;
+            const isCupWithoutStandings = !tableHome && !tableAway
+                && /\b(?:cup|copa|pokal|coppa|coupe|knockout)\b/i.test([
+                    event.ligaId, event.ligaNombre, event.leagueId, event.leagueName,
+                    matchRow.league_name
+                ].filter(Boolean).join(' ').replace(/[._-]+/g, ' '));
+            const validCupForms = isCupWithoutStandings
+                && Number(forms?.home?.matches) >= 5
+                && Number(forms?.away?.matches) >= 5;
             const standingRow = row => row ? ({
                 gamesPlayed: row.gamesPlayed,
                 pointsFor: row.pointsFor,
@@ -999,11 +1039,16 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     away: tableAway,
                     entries: [standingRow(tableHome), standingRow(tableAway)].filter(Boolean)
                 },
+                forms,
+                h2h: prematchContext.h2h,
                 openingOdds,
                 dataQuality: snapshot.data_quality
             });
             const dataQuality = prior.source !== 'none'
-                ? (snapshot.data_quality === 'complete' && prior.source.startsWith('standings') ? 'complete' : 'partial')
+                ? (snapshot.data_quality === 'complete'
+                    && (prior.source.startsWith('standings') || (validCupForms && prior.source.startsWith('recent_form')))
+                    ? 'complete'
+                    : 'partial')
                 : 'minimal';
             const live = estimateLive({
                 prior,
@@ -1054,6 +1099,8 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                 sourceFlags: { prior: prior.source, liveStats: snapshot.data_quality !== 'missing' },
                 analysisContext: {
                     standings: { home: tableHome, away: tableAway },
+                    forms,
+                    h2h: prematchContext.h2h,
                     live: {
                         minute: snapshot.minute,
                         scoreHome: snapshot.score_home,
@@ -1087,7 +1134,7 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                 ? Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER])
                 : Object.values(group)).map(pick => ({
                 ...pick,
-                line: num(pick.line) ?? 0,
+                line: num(pick.line),
                 p_model: pick.probability,
                 verdict: pick.conviction === 'ALTA' ? 'ALERTA' : 'NO_ALERTA',
                 confidence: pick.conviction,
@@ -1096,6 +1143,11 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                 reason_codes: pick.blocked_reason ? [pick.blocked_reason] : [],
                 context: {
                     data_quality: dataQuality,
+                    ...liveGoalLineMetadata(
+                        pick.market_key,
+                        pick.line,
+                        snapshot.score_home + snapshot.score_away
+                    ),
                     missing_data: missingLiveFields(snapshot),
                     score_home: snapshot.score_home,
                     score_away: snapshot.score_away,

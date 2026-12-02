@@ -4,6 +4,7 @@ const ESPN = require('../providers/espn_cliente');
 const FIVE_DOLLAR = require('../providers/five_dollar_cliente');
 const database = require('../db/db');
 const predictionService = require('../engine/service');
+const { compareTopPicks } = predictionService;
 const { createTelegramClient } = require('./client');
 const {
     escapeHtml,
@@ -162,17 +163,6 @@ function matchesTeam(fixture, query, normalizer) {
             const candidate = normalizer(name);
             return Boolean(candidate) && (candidate.includes(target) || target.includes(candidate));
         });
-}
-
-function isPrimaryTopMarket(pick) {
-    return ['1X2', 'DNB', 'BTTS'].includes(pick.market_key)
-        || (pick.market_key === 'OVER_UNDER' && Number(pick.line) === 2.5);
-}
-
-function compareTopPicks(left, right) {
-    const primaryDifference = Number(isPrimaryTopMarket(right)) - Number(isPrimaryTopMarket(left));
-    if (primaryDifference) return primaryDifference;
-    return Number(right.probability) - Number(left.probability);
 }
 
 function sortFixturesByKickoff(fixtures) {

@@ -11,6 +11,7 @@
 const db = require('../db/db');
 const { createTelegramClient } = require('../telegram/client');
 const { formatLiveAlert } = require('../telegram/formatter');
+const { liveGoalLineMetadata } = require('./settlement');
 
 const MAX_ALERTS_PER_MATCH = 3;
 const VALID_MS = 120 * 1000;
@@ -57,6 +58,12 @@ function buildAlertRow({ snapshot, match, evaluation, predictionId, createdAt = 
         home_team: match?.home_team || 'Local',
         away_team: match?.away_team || 'Visitante'
     };
+    const initialGoals = snapshot.score_home !== null && snapshot.score_home !== undefined
+        && snapshot.score_away !== null && snapshot.score_away !== undefined
+        ? Number(snapshot.score_home) + Number(snapshot.score_away)
+        : null;
+    const goalLine = liveGoalLineMetadata(evaluation.market_key, evaluation.line, initialGoals);
+    if (goalLine) Object.assign(context, goalLine);
     return {
         alert_id: alertId,
         prediction_id: predictionId,
@@ -65,7 +72,7 @@ function buildAlertRow({ snapshot, match, evaluation, predictionId, createdAt = 
         league_id: snapshot.league_id,
         market_key: evaluation.market_key,
         selection: evaluation.selection,
-        line: evaluation.line,
+        line: goalLine?.absolute_line ?? evaluation.line,
         minute: snapshot.minute,
         period: snapshot.period,
         score_home: snapshot.score_home,

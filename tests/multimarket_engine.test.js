@@ -691,6 +691,40 @@ test('prematch total thresholds are asymmetric and line selection favors convict
     assert.equal(higherConvictionWins.top_picks.find(pick => pick.market_key === 'OVER_UNDER')?.line, 1.5);
 });
 
+test('/top prioriza edge exacto dentro de la misma convicción', () => {
+    const verdict = {
+        top_picks: [
+            { market_key: '1X2', selection: 'HOME', line: 0, probability: 0.8, conviction: 'ALTA' },
+            { market_key: '1X2', selection: 'AWAY', line: 0, probability: 0.65, conviction: 'ALTA' },
+            { market_key: 'BTTS', selection: 'YES', line: 0, probability: 0.9, conviction: 'MEDIA' }
+        ]
+    };
+    service.attachMarketEdges(verdict, {
+        snapshotMarkets: [
+            { market_key: '1X2', selection: 'HOME', line: 0, price: 1.1 },
+            { market_key: '1X2', selection: 'AWAY', line: 0, price: 2 }
+        ]
+    });
+
+    assert.equal(verdict.top_picks[0].edge, -0.12);
+    assert.equal(verdict.top_picks[1].edge, 0.3);
+    assert.deepEqual(verdict.top_picks.slice(0, 2).sort(service.compareTopPicks).map(pick => pick.selection), [
+        'AWAY', 'HOME'
+    ]);
+    assert.ok(service.compareTopPicks(
+        { conviction: 'ALTA', probability: 0.6 },
+        { conviction: 'MEDIA', probability: 0.99 }
+    ) < 0);
+    assert.ok(service.compareTopPicks(
+        { conviction: 'ALTA', probability: 0.6, edge: -0.3 },
+        { conviction: 'ALTA', probability: 0.99 }
+    ) < 0);
+    assert.ok(service.compareTopPicks(
+        { conviction: 'ALTA', probability: 0.8 },
+        { conviction: 'ALTA', probability: 0.7 }
+    ) < 0);
+});
+
 test('verdict reasons use actual prematch and live evidence without mixing discard wording', () => {
     const prematch = buildVerdict({
         lambdaHome: 1.8,

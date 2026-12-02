@@ -91,16 +91,50 @@ function buildAlertRow({
     createdAt = new Date().toISOString(),
     verdict = 'ALERTA',
     line = 0.5,
-    selection = 'under'
+    selection = 'under',
+    scoreHome
 } = {}) {
+    const goalDelta = marketKey === 'OVER_CURRENT_PLUS_0_5' ? 0.5
+        : marketKey === 'OVER_CURRENT_PLUS_1_5' ? 1.5 : null;
     return alerts.buildAlertRow({
-        snapshot: snapshot({ snapshot_id: `snap-${marketKey}-${createdAt}-${verdict}` }),
+        snapshot: snapshot({
+            snapshot_id: `snap-${marketKey}-${createdAt}-${verdict}`,
+            score_home: scoreHome ?? (goalDelta === null ? 0 : Number(line) - goalDelta),
+            score_away: 0
+        }),
         match: match(),
         evaluation: evaluation({ market_key: marketKey, verdict, line, selection }),
         predictionId: `pred-${marketKey}-${createdAt}-${verdict}`,
         createdAt
     });
 }
+
+test('alertas live persisten línea absoluta, delta y marcador inicial', () => {
+    const row = buildAlertRow({
+        marketKey: 'OVER_CURRENT_PLUS_1_5',
+        line: 3.5,
+        selection: 'over'
+    });
+    const context = JSON.parse(row.context_json);
+    assert.equal(context.initial_goals, 2);
+    assert.equal(context.goal_delta, 1.5);
+    assert.equal(context.absolute_line, 3.5);
+    const reconstructed = alerts.buildAlertRow({
+        snapshot: snapshot({ score_home: 1, score_away: 0 }),
+        match: match(),
+        evaluation: evaluation({
+            market_key: 'OVER_CURRENT_PLUS_1_5', selection: 'over', line: null
+        }),
+        predictionId: 'pred-reconstructed'
+    });
+    assert.equal(reconstructed.line, 2.5);
+    assert.throws(() => buildAlertRow({
+        marketKey: 'OVER_CURRENT_PLUS_1_5',
+        line: 2.5,
+        selection: 'over',
+        scoreHome: 0
+    }), /inconsistent with initialGoals \+ delta/);
+});
 
 async function insertAlertRow(conn, opts = {}) {
     const row = buildAlertRow(opts);
