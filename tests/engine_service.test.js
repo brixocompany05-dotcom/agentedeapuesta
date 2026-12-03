@@ -182,12 +182,15 @@ test('persistPrematchPredictions guarda todos los mercados, calcula cuota justa 
         const conn = await database.openDb({ dbPath });
         try {
             const rows = await database.query(conn,
-                'SELECT market, selection, line, probability, odds, fair_odds_market, status FROM prematch_predictions ORDER BY market, selection');
+                'SELECT market, selection, line, line_key, probability, odds, fair_odds_market, status FROM prematch_predictions ORDER BY market, selection');
             assert.equal(rows.rows.length, 9);
             const home = rows.rows.find(row => row.market === '1X2' && row.selection === 'HOME');
+            assert.equal(Number(home.line_key), -1);
             assert.equal(Number(home.odds), 2);
             assert.equal(Number(home.fair_odds_market), 1.97076);
             assert.equal(home.status, 'open');
+            const over = rows.rows.find(row => row.market === 'OVER_UNDER' && row.selection === 'OVER');
+            assert.equal(Number(over.line_key), Number(over.line));
         } finally {
             await conn.close();
         }

@@ -284,6 +284,7 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
                 market: String(pick.market_key),
                 selection: String(pick.selection),
                 line,
+                line_key: line === null ? -1 : line,
                 probability,
                 odds: Number.isFinite(odds) && odds > 1 ? odds : null,
                 fair_odds_market: fairOddsMarketForPick(verdict, pick),
@@ -299,17 +300,18 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
             rows.push(row);
         }
     }
-    if (!rows.length) return { inserted: 0, candidates: 0 };
+    const uniqueRows = Array.from(new Map(rows.map(row => [row.id, row])).values());
+    if (!uniqueRows.length) return { inserted: 0, candidates: 0 };
 
     await database.ensureSchemaReady();
     const conn = await database.openDb();
     try {
         let inserted = 0;
-        for (const row of rows) {
+        for (const row of uniqueRows) {
             const result = await database.insertPrematchPrediction(conn, row);
             inserted += Number(result?.changes) || 0;
         }
-        return { inserted, candidates: rows.length };
+        return { inserted, candidates: uniqueRows.length };
     } finally {
         await conn.close();
     }

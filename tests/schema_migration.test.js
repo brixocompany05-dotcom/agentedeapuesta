@@ -265,7 +265,7 @@ test('la migracion es idempotente: repetarla no cambia nada', async () => {
         assert.deepEqual(prematchAfter.sort(), prematchBefore.sort());
         for (const column of [
             'id', 'match_id', 'league_slug', 'home_team', 'away_team', 'kickoff_at',
-            'market', 'selection', 'line', 'probability', 'odds', 'fair_odds_market',
+            'market', 'selection', 'line', 'line_key', 'probability', 'odds', 'fair_odds_market',
             'conviction', 'model_version', 'data_quality', 'status', 'profit_1u',
             'settled_at', 'created_at'
         ]) {
@@ -273,8 +273,86 @@ test('la migracion es idempotente: repetarla no cambia nada', async () => {
         }
         const dedupeIndex = await db.query(conn,
             "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_prematch_predictions_dedupe'");
-        assert.match(dedupeIndex.rows[0].sql, /COALESCE\(line,\s*-1\)/i);
+        assert.match(dedupeIndex.rows[0].sql, /line_key/i);
         assert.equal((await db.summary(conn)).predictions, 1);
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('migración elimina duplicados prematch, conserva el más antiguo y aplica deduplicación única', async () => {
+    const { dir, file } = tempDb();
+    createLegacyDb(file);
+    const raw = new DatabaseSync(file);
+    raw.exec(`
+        CREATE TABLE prematch_predictions (
+            id TEXT PRIMARY KEY,
+            match_id TEXT NOT NULL,
+            league_slug TEXT NOT NULL,
+            home_team TEXT NOT NULL,
+            away_team TEXT NOT NULL,
+            kickoff_at TEXT NOT NULL,
+            market TEXT NOT NULL,
+            selection TEXT NOT NULL,
+            line REAL,
+            probability REAL NOT NULL,
+            odds REAL,
+            fair_odds_market REAL,
+            conviction TEXT,
+            model_version TEXT NOT NULL,
+            data_quality TEXT,
+            status TEXT NOT NULL DEFAULT 'open',
+            profit_1u REAL,
+            settled_at TEXT,
+            created_at TEXT NOT NULL
+        );
+        INSERT INTO prematch_predictions
+            (id, match_id, league_slug, home_team, away_team, kickoff_at, market,
+             selection, line, probability, model_version, status, created_at)
+        VALUES
+            ('older-id', 'duplicate-match', 'eng.1', 'Home', 'Away', '2026-12-01T18:00:00.000Z',
+             'DNB', 'HOME', NULL, 0.72, 'multimarket-v1', 'won', '2026-12-01T17:00:00.000Z'),
+            ('newer-id', 'duplicate-match', 'eng.1', 'Home', 'Away', '2026-12-01T18:00:00.000Z',
+             'DNB', 'HOME', -1, 0.72, 'multimarket-v1', 'lost', '2026-12-01T18:01:00.000Z');
+    `);
+    raw.close();
+
+    const conn = await db.openDb(file);
+    try {
+        const rows = await db.query(conn,
+            'SELECT id, line, line_key, status FROM prematch_predictions WHERE match_id = ?',
+            ['duplicate-match']);
+        assert.equal(rows.rows.length, 1);
+        assert.equal(rows.rows[0].id, 'older-id');
+        assert.equal(rows.rows[0].status, 'won');
+        assert.equal(Number(rows.rows[0].line_key), -1);
+
+        const duplicateInsert = await db.insertPrematchPrediction(conn, {
+            id: 'third-id',
+            match_id: 'duplicate-match',
+            league_slug: 'eng.1',
+            home_team: 'Home',
+            away_team: 'Away',
+            kickoff_at: '2026-12-01T18:00:00.000Z',
+            market: 'DNB',
+            selection: 'HOME',
+            line: null,
+            line_key: 123,
+            probability: 0.72,
+            model_version: 'multimarket-v1',
+            created_at: '2026-12-01T18:02:00.000Z'
+        });
+        assert.equal(duplicateInsert.changes, 0);
+        assert.equal((await db.query(conn,
+            'SELECT COUNT(*) AS count FROM prematch_predictions WHERE match_id = ?',
+            ['duplicate-match'])).rows[0].count, 1);
+
+        await db.initSchema(conn);
+        await db.initSchema(conn);
+        assert.equal((await db.query(conn,
+            'SELECT COUNT(*) AS count FROM prematch_predictions WHERE match_id = ?',
+            ['duplicate-match'])).rows[0].count, 1);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

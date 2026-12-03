@@ -189,6 +189,7 @@ CREATE TABLE IF NOT EXISTS prematch_predictions (
   market            TEXT NOT NULL,
   selection         TEXT NOT NULL,
   line              REAL,
+  line_key          REAL NOT NULL DEFAULT -1,
   probability       REAL NOT NULL,
   odds              REAL,
   fair_odds_market  REAL,
@@ -293,7 +294,7 @@ CREATE INDEX IF NOT EXISTS idx_snap_period
 CREATE INDEX IF NOT EXISTS idx_pred_market
   ON model_predictions(market_key, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_prematch_predictions_dedupe
-  ON prematch_predictions(match_id, market, selection, COALESCE(line, -1), model_version);
+  ON prematch_predictions(match_id, market, selection, line_key, model_version);
 CREATE INDEX IF NOT EXISTS idx_prematch_predictions_pending
   ON prematch_predictions(status, kickoff_at);
 CREATE INDEX IF NOT EXISTS idx_prematch_predictions_history

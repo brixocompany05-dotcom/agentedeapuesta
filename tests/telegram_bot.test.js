@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { DatabaseSync } = require('node:sqlite');
 const { createTelegramClient, getWebhookSecret, limitMessageLength } = require('../src/telegram/client');
 const { createBotHandler, TELEGRAM_COMMANDS } = require('../src/telegram/bot');
 const { formatVerdict, formatLiveAlert, humanLeagueName } = require('../src/telegram/formatter');
@@ -353,24 +354,60 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
         historyRows: [],
         prematchHistoryRows: [{
             market: 'OVER_UNDER',
-            closed: 2,
-            won: 1,
-            lost: 1,
-            void: 0,
-            actual_rate: 0.5,
+            won_count: 1,
+            decided_count: 2,
+            void_count: 0,
             estimated_avg: 0.75
         }]
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     const text = harness.sent.at(-1).text;
     assert.match(text, /Prepartido por mercado/);
-    assert.match(text, /Total de goles: 2 jugadas cerradas; acierto real 50\.0% frente a 75\.0% promedio estimado \(0 anuladas\)/);
+    assert.match(text, /- Total de goles: 1 de 2 ganadas \(50\.0%\) · Bot estimaba: 75\.0%/);
     const prematchSummaryQuery = harness.dbCalls.find(([kind, sql]) => kind === 'query'
         && /AS estimated_avg/.test(sql))?.[1] || '';
     assert.match(prematchSummaryQuery,
-        /SUM\(CASE WHEN status = 'won' THEN 1 ELSE 0 END\) \* 1\.0\s*\/ NULLIF\(SUM\(CASE WHEN status IN \('won', 'lost'\) THEN 1 ELSE 0 END\), 0\) AS actual_rate/);
+        /SUM\(CASE WHEN status = 'won' THEN 1 ELSE 0 END\) AS won_count/);
+    assert.match(prematchSummaryQuery,
+        /SUM\(CASE WHEN status IN \('won', 'lost'\) THEN 1 ELSE 0 END\) AS decided_count/);
+    assert.match(prematchSummaryQuery,
+        /SUM\(CASE WHEN status = 'void' THEN 1 ELSE 0 END\) AS void_count/);
     assert.match(prematchSummaryQuery,
         /AVG\(CASE WHEN status IN \('won', 'lost'\) THEN probability ELSE NULL END\) AS estimated_avg/);
+    const aggregateDb = new DatabaseSync(':memory:');
+    try {
+        aggregateDb.exec(`
+            CREATE TABLE prematch_predictions (market TEXT, status TEXT, probability REAL);
+            INSERT INTO prematch_predictions VALUES
+                ('OVER_UNDER', 'won', 0.75),
+                ('OVER_UNDER', 'lost', 0.75);
+        `);
+        const [aggregate] = aggregateDb.prepare(prematchSummaryQuery).all();
+        assert.equal(aggregate.won_count, 1);
+        assert.equal(aggregate.decided_count, 2);
+        assert.equal(aggregate.void_count, 0);
+        assert.equal(Number(aggregate.estimated_avg), 0.75);
+        assert.equal((100 * aggregate.won_count / aggregate.decided_count).toFixed(1), '50.0');
+    } finally {
+        aggregateDb.close();
+    }
+    assertHumanText(text);
+});
+
+test('/historial explica claramente los mercados con todas las jugadas devueltas', async () => {
+    const harness = createHarness({
+        historyRows: [],
+        prematchHistoryRows: [{
+            market: 'DNB',
+            won_count: 0,
+            decided_count: 0,
+            void_count: 2,
+            estimated_avg: null
+        }]
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    const text = harness.sent.at(-1).text;
+    assert.match(text, /- Sin empate: 2 devueltas por empate \(sin ganadas ni perdidas aún\)/);
     assertHumanText(text);
 });
 
@@ -416,7 +453,7 @@ test('/historial intenta liquidar prematch vencidas y usa caché de cinco minuto
     const harness = createHarness({
         openPrematchCount: 2,
         prematchHistoryRows: [{
-            market: '1X2', closed: 1, won: 1, lost: 0, void: 0, avg_probability: 0.7
+            market: '1X2', won_count: 1, decided_count: 1, void_count: 0, estimated_avg: 0.7
         }],
         settlePrematchPredictions: async (_connection, options) => {
             calls.push(options);

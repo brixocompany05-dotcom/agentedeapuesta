@@ -196,6 +196,7 @@ const SCHEMA_COLUMNS = {
     ],
     prematch_predictions: [
         ['line', 'REAL'],
+        ['line_key', 'REAL NOT NULL DEFAULT -1'],
         ['odds', 'REAL'],
         ['fair_odds_market', 'REAL'],
         ['conviction', 'TEXT'],
@@ -302,8 +303,8 @@ async function ensureColumn(conn, table, column, definition) {
  * Migracion automatica e idempotente del esquema.
  *
  * Para cada tabla consulta PRAGMA table_info y ejecuta ALTER TABLE ADD
- * COLUMN solo para las columnas que faltan. Nunca borra datos: la base de
- * produccion se auto-repara en el primer arranque tras el deploy.
+ * COLUMN solo para las columnas que faltan. La única limpieza de filas
+ * elimina duplicados lógicos de pronósticos prepartido.
  */
 async function ensureSchema(conn) {
     const added = [];
@@ -319,7 +320,54 @@ async function ensureSchema(conn) {
             if (result.exists) existing.add(column);
         }
     }
+    await ensurePrematchPredictionDeduplication(
+        conn, added.includes('prematch_predictions.line_key')
+    );
     return added;
+}
+
+async function ensurePrematchPredictionDeduplication(conn, forceCleanup = false) {
+    if (!(await tableColumns(conn, 'prematch_predictions')).length) return;
+
+    const existingIndex = await _get(conn,
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_prematch_predictions_dedupe'");
+    const indexSql = String(existingIndex?.sql || '');
+    const indexIsCurrent = /CREATE\s+UNIQUE\s+INDEX/i.test(indexSql)
+        && /ON\s+prematch_predictions\s*\(\s*match_id\s*,\s*market\s*,\s*selection\s*,\s*line_key\s*,\s*model_version\s*\)/i.test(indexSql);
+    if (indexIsCurrent && !forceCleanup) return;
+    await withTransaction(conn, async () => {
+        if (indexSql && !indexIsCurrent) {
+            await conn.exec('DROP INDEX IF EXISTS idx_prematch_predictions_dedupe;');
+        }
+
+        // Conserva la fila con la fecha de guardado más antigua por clave lógica.
+        await query(conn, `
+            DELETE FROM prematch_predictions
+            WHERE id IN (
+                SELECT duplicate.id
+                FROM prematch_predictions AS duplicate
+                INNER JOIN prematch_predictions AS keeper
+                    ON keeper.match_id = duplicate.match_id
+                    AND keeper.market = duplicate.market
+                    AND keeper.selection = duplicate.selection
+                    AND COALESCE(keeper.line, -1) = COALESCE(duplicate.line, -1)
+                    AND keeper.model_version = duplicate.model_version
+                    AND (
+                        keeper.created_at < duplicate.created_at
+                        OR (keeper.created_at = duplicate.created_at AND keeper.id < duplicate.id)
+                    )
+            )
+        `);
+        await query(conn, `
+            UPDATE prematch_predictions
+            SET line_key = COALESCE(line, -1)
+            WHERE line_key IS NULL OR line_key <> COALESCE(line, -1)
+        `);
+        await conn.exec(`
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_prematch_predictions_dedupe
+            ON prematch_predictions(match_id, market, selection, line_key, model_version);
+        `);
+    });
 }
 
 /**
@@ -699,13 +747,16 @@ function prematchPredictionId(row) {
 
 /** Inserta una prediccion prematch solo si no existe la misma señal/modelo. */
 async function insertPrematchPrediction(conn, row) {
-    const cols = Object.keys(row).filter(key => row[key] !== undefined);
+    const lineKey = row.line === null || row.line === undefined ? -1 : Number(row.line);
+    if (!Number.isFinite(lineKey)) throw new Error('insert prematch_predictions: línea inválida');
+    const normalizedRow = { ...row, line_key: lineKey };
+    const cols = Object.keys(normalizedRow).filter(key => normalizedRow[key] !== undefined);
     if (!cols.length) throw new Error('insert prematch_predictions: fila vacía');
     return query(conn, `
         INSERT INTO prematch_predictions (${cols.join(', ')})
         VALUES (${cols.map(() => '?').join(', ')})
         ON CONFLICT DO NOTHING
-    `, cols.map(key => _clean(row[key])));
+    `, cols.map(key => _clean(normalizedRow[key])));
 }
 
 async function getPendingPrematchPredictions(conn, cutoffIso, limit = 30) {

@@ -679,17 +679,14 @@ function createBotHandler(dependencies = {}) {
                 `),
                 db.query(connection, `
                     SELECT market,
-                           COUNT(*) AS closed,
-                           SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won,
-                           SUM(CASE WHEN status = 'lost' THEN 1 ELSE 0 END) AS lost,
-                           SUM(CASE WHEN status = 'void' THEN 1 ELSE 0 END) AS void,
-                           SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) * 1.0
-                               / NULLIF(SUM(CASE WHEN status IN ('won', 'lost') THEN 1 ELSE 0 END), 0) AS actual_rate,
+                           SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won_count,
+                           SUM(CASE WHEN status IN ('won', 'lost') THEN 1 ELSE 0 END) AS decided_count,
+                           SUM(CASE WHEN status = 'void' THEN 1 ELSE 0 END) AS void_count,
                            AVG(CASE WHEN status IN ('won', 'lost') THEN probability ELSE NULL END) AS estimated_avg
                     FROM prematch_predictions
                     WHERE status IN ('won', 'lost', 'void')
                     GROUP BY market
-                    ORDER BY closed DESC, market
+                    ORDER BY decided_count DESC, market
                 `)
             ]);
             const rows = result.rows || [];
@@ -732,19 +729,22 @@ function createBotHandler(dependencies = {}) {
             if (prematchRows.length) {
                 lines.push('', '<b>Prepartido por mercado</b>');
                 for (const row of prematchRows) {
-                    const won = Number(row.won) || 0;
-                    const lost = Number(row.lost) || 0;
-                    const closed = Number(row.closed) || 0;
-                    const actualRate = row.actual_rate === null || row.actual_rate === undefined
-                        ? null : Number(row.actual_rate);
-                    const accuracy = actualRate !== null && Number.isFinite(actualRate)
-                        ? `${(100 * actualRate).toFixed(1)}%` : 'sin datos';
+                    const won = Number(row.won_count) || 0;
+                    const decided = Number(row.decided_count) || 0;
+                    const voided = Number(row.void_count) || 0;
+                    const name = escapeHtml(marketName(row.market));
+                    if (!decided && voided > 0) {
+                        const reason = row.market === 'DNB' ? ' por empate' : '';
+                        lines.push(`- ${name}: ${voided} devueltas${reason} (sin ganadas ni perdidas aún)`);
+                        continue;
+                    }
+                    const accuracy = decided ? `${(100 * won / decided).toFixed(1)}%` : 'sin datos';
                     const average = row.estimated_avg === null || row.estimated_avg === undefined
                         ? null : Number(row.estimated_avg);
                     const estimated = average !== null && Number.isFinite(average)
                         ? `${(100 * average).toFixed(1)}%` : 'sin datos';
-                    const voided = Number(row.void) || 0;
-                    lines.push(`• ${escapeHtml(marketName(row.market))}: ${countLabel(closed, 'jugada cerrada', 'jugadas cerradas')}; acierto real ${accuracy} frente a ${estimated} promedio estimado (${voided} anuladas).`);
+                    const voidLabel = voided > 0 ? ` · ${voided} devueltas` : '';
+                    lines.push(`- ${name}: ${won} de ${decided} ganadas (${accuracy}) · Bot estimaba: ${estimated}${voidLabel}`);
                 }
             }
             await telegram.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
