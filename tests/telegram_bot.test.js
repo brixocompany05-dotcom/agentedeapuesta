@@ -362,7 +362,7 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     const text = harness.sent.at(-1).text;
-    assert.match(text, /Prepartido por mercado/);
+    assert.match(text, /Prepartido por mercado \(jugadas recomendadas\)/);
     assert.match(text, /- Total de goles: 1 de 2 ganadas \(50\.0%\) · Bot estimaba: 75\.0%/);
     const prematchSummaryQuery = harness.dbCalls.find(([kind, sql]) => kind === 'query'
         && /AS estimated_avg/.test(sql))?.[1] || '';
@@ -374,13 +374,17 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
         /SUM\(CASE WHEN status = 'void' THEN 1 ELSE 0 END\) AS void_count/);
     assert.match(prematchSummaryQuery,
         /AVG\(CASE WHEN status IN \('won', 'lost'\) THEN probability ELSE NULL END\) AS estimated_avg/);
+    assert.match(prematchSummaryQuery, /AND conviction IN \('ALTA', 'MEDIA'\)/);
     const aggregateDb = new DatabaseSync(':memory:');
     try {
         aggregateDb.exec(`
-            CREATE TABLE prematch_predictions (market TEXT, status TEXT, probability REAL);
+            CREATE TABLE prematch_predictions (market TEXT, status TEXT, probability REAL, conviction TEXT);
             INSERT INTO prematch_predictions VALUES
-                ('OVER_UNDER', 'won', 0.75),
-                ('OVER_UNDER', 'lost', 0.75);
+                ('OVER_UNDER', 'won', 0.75, 'ALTA'),
+                ('OVER_UNDER', 'lost', 0.75, 'MEDIA'),
+                ('OVER_UNDER', 'won', 0.99, 'BAJA'),
+                ('OVER_UNDER', 'lost', 0.10, 'EVITAR'),
+                ('OVER_UNDER', 'won', 0.05, 'DESCARTAR');
         `);
         const [aggregate] = aggregateDb.prepare(prematchSummaryQuery).all();
         assert.equal(aggregate.won_count, 1);

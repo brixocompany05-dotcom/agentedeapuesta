@@ -685,6 +685,7 @@ function createBotHandler(dependencies = {}) {
                            AVG(CASE WHEN status IN ('won', 'lost') THEN probability ELSE NULL END) AS estimated_avg
                     FROM prematch_predictions
                     WHERE status IN ('won', 'lost', 'void')
+                      AND conviction IN ('ALTA', 'MEDIA')
                     GROUP BY market
                     ORDER BY decided_count DESC, market
                 `)
@@ -727,7 +728,7 @@ function createBotHandler(dependencies = {}) {
                 lines.push(`• ${escapeHtml(marketName(row.market_key))} · ${escapeHtml(convictionName(row.conviction))}: ${countLabel(row.settled, 'resultado', 'resultados')}, ${countLabel(rowWon, 'acierto', 'aciertos')}, ${countLabel(rowLost, 'fallo', 'fallos')}, ${countLabel(rowVoid, 'anulado', 'anulados')} (${rowAccuracy}; balance ${profit}).`);
             }
             if (prematchRows.length) {
-                lines.push('', '<b>Prepartido por mercado</b>');
+                lines.push('', '<b>Prepartido por mercado (jugadas recomendadas)</b>');
                 for (const row of prematchRows) {
                     const won = Number(row.won_count) || 0;
                     const decided = Number(row.decided_count) || 0;
