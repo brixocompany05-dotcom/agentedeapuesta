@@ -4,6 +4,7 @@ const ESPN = require('../providers/espn_cliente');
 const FIVE_DOLLAR = require('../providers/five_dollar_cliente');
 const database = require('../db/db');
 const predictionService = require('../engine/service');
+const { settlePendingPrematchPredictions } = require('../live/settlement');
 const { compareTopPicks } = predictionService;
 const { buildTickets, legsFromVerdict } = require('../engine/tickets');
 const { createTelegramClient } = require('./client');
@@ -23,6 +24,8 @@ const MAX_FIXTURES_PER_MESSAGE = 12;
 const MAX_TOP_MATCHES = 10;
 const TOP_CONCURRENCY = 4;
 const TOP_TIMEOUT_MS = 30 * 1000;
+const PREMATCH_HISTORY_SETTLEMENT_CACHE_MS = 5 * 60 * 1000;
+const PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS = 5 * 1000;
 const NO_TICKETS_MESSAGE = 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.';
 
 const TELEGRAM_COMMANDS = [
@@ -205,7 +208,12 @@ function createBotHandler(dependencies = {}) {
     const timeZone = env.LA_TIMEZONE || 'America/Lima';
     const topConcurrency = dependencies.topConcurrency || TOP_CONCURRENCY;
     const topTimeoutMs = dependencies.topTimeoutMs || TOP_TIMEOUT_MS;
+    const settlePrematch = dependencies.settlePrematchPredictions || settlePendingPrematchPredictions;
+    const historySettlementTimeoutMs = dependencies.historySettlementTimeoutMs
+        || PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS;
     const cache = dependencies.cache || new Map();
+    let historySettlementCachedUntil = 0;
+    let historySettlementInFlight = null;
     const telegram = dependencies.telegram || createTelegramClient({
         token: env.LA_BOT_TOKEN,
         fetchImpl: dependencies.fetchImpl,
@@ -320,10 +328,72 @@ function createBotHandler(dependencies = {}) {
         setImmediate(() => {
             Promise.resolve()
                 .then(() => predictor.persistPrematchPredictions(prematch, { db }))
-                .catch(error => logError(logger, 'telegram_prematch_persist_failed', error, {
-                    analyzed_count: prematch.length
-                }));
+                .then(result => logInfo(logger, 'prematch_saved', {
+                    count: Number(result?.inserted) || 0
+                }))
+                .catch(error => logError(logger, 'prematch_save_failed', error));
         });
+    }
+
+    async function settleOldPrematchBeforeHistory(readConnection) {
+        const nowMs = Number(now());
+        if (nowMs < historySettlementCachedUntil || historySettlementInFlight) return;
+        historySettlementCachedUntil = nowMs + PREMATCH_HISTORY_SETTLEMENT_CACHE_MS;
+
+        const minAgeMs = 150 * 60 * 1000;
+        const cutoff = new Date(nowMs - minAgeMs).toISOString();
+        const task = (async () => {
+            const result = await db.query(readConnection, `
+                SELECT COUNT(*) AS open_count
+                FROM prematch_predictions
+                WHERE status = 'open' AND kickoff_at <= ?
+            `, [cutoff]);
+            const openFound = Number(result.rows?.[0]?.open_count) || 0;
+            if (!openFound) {
+                logInfo(logger, 'prematch_settlement_run', { open_found: 0, settled: 0 });
+                return;
+            }
+
+            const connection = await db.openDb();
+            try {
+                return await settlePrematch(connection, {
+                    db,
+                    espn,
+                    now,
+                    minAgeMs,
+                    maxMatches: 1,
+                    timeoutMs: 4000,
+                    logger
+                });
+            } finally {
+                await connection.close();
+            }
+        })();
+        historySettlementInFlight = task;
+        task.then(() => {
+            if (historySettlementInFlight === task) historySettlementInFlight = null;
+        }, () => {
+            if (historySettlementInFlight === task) historySettlementInFlight = null;
+        });
+
+        let timer;
+        const outcome = await Promise.race([
+            task.then(value => ({ value }), error => ({ error })),
+            new Promise(resolve => {
+                timer = setTimeout(() => resolve({ timedOut: true }), historySettlementTimeoutMs);
+            })
+        ]);
+        clearTimeout(timer);
+        if (outcome.timedOut) {
+            logError(logger, 'prematch_settlement_timeout', new Error('prematch settlement timed out'), {
+                timeout_ms: historySettlementTimeoutMs
+            });
+        } else if (outcome.error) {
+            logError(logger, 'prematch_settlement_run', outcome.error, {
+                open_found: null,
+                settled: 0
+            });
+        }
     }
 
     async function sendAnalysis(chatId, fixture, { editMessageId, currentText, bypassCache = false } = {}) {
@@ -592,6 +662,7 @@ function createBotHandler(dependencies = {}) {
         await database.ensureSchemaSafe(db, logger);
         const connection = await db.openDb({ readOnly: true });
         try {
+            await settleOldPrematchBeforeHistory(connection);
             const [result, prematchResult] = await Promise.all([
                 db.query(connection, `
                 SELECT market_key, conviction,

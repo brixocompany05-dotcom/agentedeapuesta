@@ -421,7 +421,8 @@ test('live analysis reads fresh snapshots read-only and requests missing 5Dollar
                     cuotas: null
                 };
             }
-        }
+        },
+        fiveDollar: { obtenerFiveDollarApiKey: () => '' }
     });
     assert.equal(closed, true);
     assert.equal(queries.length, 2);
@@ -487,7 +488,8 @@ test('complete ESPN live statistics can yield a strong pick without dangerous at
                     cuotas: { H: 1.3, D: 4.8, A: 8.5 }
                 };
             }
-        }
+        },
+        fiveDollar: { obtenerFiveDollarApiKey: () => '' }
     });
     assert.equal(fiveDollarRequested, true);
     assert.equal(analyzed.data_quality, 'complete');
@@ -757,7 +759,8 @@ test('mocked 5Dollar stats and ten-minute snapshots render attacks and match rhy
                 },
                 obtenerResumenEnVivoESPN: (matchId, options) =>
                     ESPN.obtenerResumenEnVivoESPN(matchId, options)
-            }
+            },
+            fiveDollar: { obtenerFiveDollarApiKey: () => '' }
         });
     } finally {
         FIVE_DOLLAR.obtenerStatsMatch = originalStatsMatch;

@@ -1711,7 +1711,11 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     let data = opts.summaryData || null;
     if (!data) {
         const url = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(eventId)}`;
-        const res = await fetchConTimeout(url, {}, 10000);
+        const requestedTimeout = Number(opts.timeoutMs);
+        const timeoutMs = Number.isFinite(requestedTimeout)
+            ? Math.max(500, Math.min(10000, requestedTimeout)) : 10000;
+        const retries = Number.isFinite(requestedTimeout) ? 0 : 1;
+        const res = await fetchConTimeout(url, {}, timeoutMs, retries);
         if (!res.ok) throw new Error(`ESPN summary HTTP ${res.status}`);
         data = await res.json();
     }

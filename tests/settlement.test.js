@@ -136,7 +136,9 @@ test('liquidacion prematch consulta ESPN y cierra ganadas, perdidas y anuladas t
         }
     };
     try {
-        const result = await S.settlePendingPrematchPredictions(conn, { db, espn, now: () => now });
+        const result = await S.settlePendingPrematchPredictions(conn, {
+            db, espn, now: () => now, logger: { info() {} }
+        });
         assert.deepEqual(result, { checked_matches: 3, settled: 3, deferred: 0, errors: 0 });
         const settled = await db.query(conn,
             'SELECT match_id, status, profit_1u, settled_at FROM prematch_predictions ORDER BY match_id');
@@ -149,8 +151,70 @@ test('liquidacion prematch consulta ESPN y cierra ganadas, perdidas y anuladas t
         assert.equal(Number(settled.rows.find(row => row.match_id === 'prematch-loss').profit_1u), -1);
         assert.equal(Number(settled.rows.find(row => row.match_id === 'prematch-void').profit_1u), 0);
         assert.ok(settled.rows.every(row => row.settled_at));
-        const repeated = await S.settlePendingPrematchPredictions(conn, { db, espn, now: () => now });
+        const repeated = await S.settlePendingPrematchPredictions(conn, {
+            db, espn, now: () => now, logger: { info() {} }
+        });
         assert.equal(repeated.settled, 0);
+    } finally {
+        await conn.close();
+    }
+});
+
+test('liquida por event_id un partido guardado la noche anterior que cruza medianoche UTC', async () => {
+    const conn = await db.openDb({ dbPath: ':memory:' });
+    const now = Date.parse('2026-12-03T07:00:00.000Z');
+    const prediction = {
+        match_id: '401234567',
+        league_slug: 'col.1',
+        home_team: 'Atlético Nacional',
+        away_team: 'Santa Fe',
+        kickoff_at: '2026-12-03T01:30:00.000Z',
+        market: '1X2',
+        selection: 'HOME',
+        line: null,
+        probability: 0.62,
+        odds: 1.9,
+        fair_odds_market: null,
+        conviction: 'ALTA',
+        model_version: 'multimarket-v1',
+        data_quality: 'complete',
+        status: 'open',
+        profit_1u: null,
+        settled_at: null,
+        created_at: '2026-12-02T23:33:00.000Z'
+    };
+    prediction.id = db.prematchPredictionId(prediction);
+    await db.insertPrematchPrediction(conn, prediction);
+    const requestedEvents = [];
+    const logs = [];
+    const espn = {
+        async obtenerResumenEnVivoESPN(eventId, options) {
+            requestedEvents.push({ eventId, options });
+            return {
+                esFinal: true,
+                estado: 'FT',
+                local: { goles: 2 },
+                visitante: { goles: 0 }
+            };
+        }
+    };
+    try {
+        const result = await S.settlePendingPrematchPredictions(conn, {
+            db,
+            espn,
+            now: () => now,
+            logger: { info(line) { logs.push(JSON.parse(line)); } }
+        });
+        assert.equal(result.settled, 1);
+        assert.deepEqual(requestedEvents.map(item => item.eventId), ['401234567']);
+        const settled = await db.query(conn,
+            'SELECT status, profit_1u FROM prematch_predictions WHERE match_id = ?',
+            ['401234567']);
+        assert.equal(settled.rows[0].status, 'won');
+        assert.equal(Number(settled.rows[0].profit_1u), 0.9);
+        assert.deepEqual(logs.at(-1), {
+            event: 'prematch_settlement_run', open_found: 1, settled: 1
+        });
     } finally {
         await conn.close();
     }

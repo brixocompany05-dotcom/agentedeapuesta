@@ -301,6 +301,7 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
     }
     if (!rows.length) return { inserted: 0, candidates: 0 };
 
+    await database.ensureSchemaReady();
     const conn = await database.openDb();
     try {
         let inserted = 0;

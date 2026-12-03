@@ -89,7 +89,8 @@ test('analyzeMatch uses the live snapshot and discards a decided match', async (
                     cuotas: { markets: [] }
                 };
             }
-        }
+        },
+        fiveDollar: { obtenerFiveDollarApiKey: () => '' }
     });
     assert.equal(options.usarFiveDollar, true);
     assert.equal(result.mode, 'live');
@@ -163,7 +164,12 @@ test('persistPrematchPredictions guarda todos los mercados, calcula cuota justa 
         fixture: { id: 'prematch-100', ligaId: 'eng.1', local: { nombre: 'Arsenal' }, visitante: { nombre: 'Chelsea' } },
         verdict
     }];
-    const db = { ...database, openDb: () => database.openDb({ dbPath }) };
+    let schemaReadyCalls = 0;
+    const db = {
+        ...database,
+        async ensureSchemaReady() { schemaReadyCalls++; return true; },
+        openDb: () => database.openDb({ dbPath })
+    };
     try {
         const first = await service.persistPrematchPredictions(analyzed, { db, now: () => now });
         const second = await service.persistPrematchPredictions(analyzed, { db, now: () => now + 1000 });
@@ -171,6 +177,7 @@ test('persistPrematchPredictions guarda todos los mercados, calcula cuota justa 
         assert.equal(first.inserted, 9);
         assert.equal(second.candidates, 9);
         assert.equal(second.inserted, 0);
+        assert.equal(schemaReadyCalls, 2);
 
         const conn = await database.openDb({ dbPath });
         try {

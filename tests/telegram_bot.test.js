@@ -79,7 +79,12 @@ function createHarness({
     fixtures: suppliedFixtures,
     historyRows,
     prematchHistoryRows = [],
+    openPrematchCount = 0,
+    neverResolveOpenPrematchCount = false,
     persistPrematchPredictions,
+    settlePrematchPredictions,
+    historySettlementTimeoutMs,
+    now,
     topTimeoutMs,
     analysisDelayMs = 0,
     neverResolveAnalysis = false,
@@ -130,7 +135,7 @@ function createHarness({
     };
     const handler = createBotHandler({
         env: { LA_CHAT_ID: '99', LA_BOT_TOKEN: 'unit-test-token' },
-        logger: { error() {}, info(line) { logs.push(JSON.parse(line)); } },
+        logger: { error(line) { logs.push(JSON.parse(line)); }, info(line) { logs.push(JSON.parse(line)); } },
         telegram,
         espn: {
             norm: value => String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
@@ -168,6 +173,9 @@ function createHarness({
             },
             ...(persistPrematchPredictions ? { persistPrematchPredictions } : {})
         },
+        settlePrematchPredictions,
+        historySettlementTimeoutMs,
+        now,
         db: {
             async openDb(options) {
                 dbCalls.push(['openDb', options]);
@@ -175,6 +183,10 @@ function createHarness({
             },
             async query(_connection, sql) {
                 dbCalls.push(['query', sql]);
+                if (/COUNT\(\*\) AS open_count/i.test(sql)) {
+                    if (neverResolveOpenPrematchCount) return new Promise(() => {});
+                    return { rows: [{ open_count: openPrematchCount }] };
+                }
                 if (/FROM\s+prematch_predictions/i.test(sql)) return { rows: prematchHistoryRows };
                 return { rows: historyRows === undefined ? [{
                         market_key: '1X2',
@@ -373,6 +385,69 @@ test('/top y /tickets delegan el guardado prematch sin esperar la escritura', as
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(calls.length, 2);
     assert.ok(calls[1].every(item => item.verdict.mode === 'prematch'));
+});
+
+test('el guardado de /tickets registra éxito y error con eventos estructurados', async () => {
+    const saved = createHarness({
+        persistPrematchPredictions: async () => ({ inserted: 7 })
+    });
+    await saved.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(saved.logs.some(entry => entry.event === 'prematch_saved' && entry.count === 7));
+
+    const failed = createHarness({
+        persistPrematchPredictions: async () => { throw new Error('write unavailable'); }
+    });
+    await failed.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(failed.logs.some(entry => entry.event === 'prematch_save_failed'
+        && entry.error === 'write unavailable'));
+});
+
+test('/historial intenta liquidar prematch vencidas y usa caché de cinco minutos', async () => {
+    const calls = [];
+    const harness = createHarness({
+        openPrematchCount: 2,
+        prematchHistoryRows: [{
+            market: '1X2', closed: 1, won: 1, lost: 0, void: 0, avg_probability: 0.7
+        }],
+        settlePrematchPredictions: async (_connection, options) => {
+            calls.push(options);
+            return { checked_matches: 1, settled: 2, deferred: 0, errors: 0 };
+        }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].minAgeMs, 150 * 60 * 1000);
+    assert.equal(calls[0].maxMatches, 1);
+    assert.equal(calls[0].timeoutMs, 4000);
+    assert.match(harness.sent.at(-1).text, /Prepartido por mercado/);
+});
+
+test('/historial no queda bloqueado si la liquidación automática supera el timeout', async () => {
+    const harness = createHarness({
+        openPrematchCount: 1,
+        historySettlementTimeoutMs: 15,
+        settlePrematchPredictions: async () => new Promise(() => {})
+    });
+    const startedAt = Date.now();
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    assert.ok(Date.now() - startedAt < 500);
+    assert.ok(harness.logs.some(entry => entry.event === 'prematch_settlement_timeout'));
+    assert.match(harness.sent.at(-1).text, /Historial de aciertos/);
+});
+
+test('/historial también aplica el timeout a la consulta de pendientes', async () => {
+    const harness = createHarness({
+        neverResolveOpenPrematchCount: true,
+        historySettlementTimeoutMs: 15
+    });
+    const startedAt = Date.now();
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    assert.ok(Date.now() - startedAt < 500);
+    assert.ok(harness.logs.some(entry => entry.event === 'prematch_settlement_timeout'));
+    assert.match(harness.sent.at(-1).text, /Historial de aciertos/);
 });
 
 test('callback acknowledgement is sent before scoreboard or analysis work', async () => {
