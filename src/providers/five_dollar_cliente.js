@@ -47,7 +47,7 @@ const ALIAS_5D = {
     'bodo glimt': 'bodo'
 };
 
-const cacheLista = { ts: 0, data: null };
+const cacheLista = new Map();
 const cacheListaLive = { ts: 0, data: null };
 const cacheOdds = new Map();
 const oddsEnVuelo = new Map();
@@ -57,7 +57,7 @@ const timestampsReq = [];
 let envKeyCache = undefined;
 // Promesa en curso del barrido de /fixtures: evita cache stampede cuando
 // varios partidos se recolectan en paralelo con la caché fría.
-let fixturesEnVuelo = null;
+const fixturesEnVuelo = new Map();
 let fixturesLiveEnVuelo = null;
 
 function obtenerFiveDollarApiKey() {
@@ -147,23 +147,97 @@ function registrarLlamada() {
     timestampsReq.push(Date.now());
 }
 
+function fechaLocal(value, timeZone = process.env.LA_TIMEZONE || 'America/Lima') {
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+    const date = value === null || value === undefined ? new Date() : new Date(value);
+    if (!Number.isFinite(date.getTime())) throw new Error('fecha prematch invalida');
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).formatToParts(date);
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+}
+
+function inicioDiaLocalEpoch(fecha, timeZone = process.env.LA_TIMEZONE || 'America/Lima') {
+    const match = String(fecha || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) throw new Error('fecha prematch debe ser YYYY-MM-DD');
+    const [, year, month, day] = match.map(Number);
+    const targetWallTime = Date.UTC(year, month - 1, day);
+    let guess = targetWallTime;
+    const formatter = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hourCycle: 'h23'
+    });
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const values = Object.fromEntries(formatter.formatToParts(new Date(guess))
+            .map(part => [part.type, part.value]));
+        const representedWallTime = Date.UTC(
+            Number(values.year), Number(values.month) - 1, Number(values.day),
+            Number(values.hour), Number(values.minute), Number(values.second)
+        );
+        guess += targetWallTime - representedWallTime;
+    }
+    return Math.floor(guess / 1000);
+}
+
+function logPrematchApiEvent(diagnostic, event, fields = {}) {
+    if (!diagnostic) return;
+    const record = {
+        event,
+        status: fields.status ?? null,
+        fixtures_received: Number(diagnostic.fixturesReceived) || 0,
+        ...fields
+    };
+    const logger = diagnostic.logger || console;
+    const write = logger.warn || logger.error || logger.log;
+    if (typeof write === 'function') write.call(logger, JSON.stringify(record));
+}
+
+function notifyApiResponse(callback, data) {
+    if (typeof callback !== 'function') return;
+    try { callback(data); } catch (_) {}
+}
+
 async function fetchFiveDollar(endpoint, {
     apiKeyOverride = null,
     fetchOverride = null,
     rawResponse = false,
     maxIntentos = 2,
-    timeoutMs = 8000
+    timeoutMs = 8000,
+    prematchDiagnostics = null,
+    onApiResponse = null
 } = {}) {
     const key = apiKeyOverride || obtenerFiveDollarApiKey();
     if (!key) return null;
     if (process.env.NODE_TEST_CONTEXT && !fetchOverride && !apiKeyOverride) return null;
-    if (!puedeConsumirCuota()) return null;
+    if (!puedeConsumirCuota()) {
+        notifyApiResponse(onApiResponse, { reason: 'local_rate_limit' });
+        logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_error', {
+            status: null,
+            endpoint: endpoint.split('?')[0],
+            reason: 'local_rate_limit'
+        });
+        return null;
+    }
 
     const intentos = Math.max(1, Math.min(3, Number(maxIntentos) || 2));
     const timeout = Math.max(1000, Math.min(15000, Number(timeoutMs) || 8000));
     const doFetch = fetchOverride || fetch;
+    let lastFailure = { status: null, reason: 'network_error' };
     for (let intento = 0; intento < intentos; intento++) {
-        if (intento > 0 && !puedeConsumirCuota()) return null;
+        if (intento > 0 && !puedeConsumirCuota()) {
+            lastFailure = { status: null, reason: 'local_rate_limit' };
+            break;
+        }
         registrarLlamada();
         try {
             const res = await doFetch(`${BASE_URL}${endpoint}`, {
@@ -175,58 +249,168 @@ async function fetchFiveDollar(endpoint, {
             });
             if (res && res.ok) {
                 const json = await res.json().catch(() => null);
-                if (json && json.success === 1) return rawResponse ? json : json.data;
+                if (json && json.success === 1) {
+                    notifyApiResponse(onApiResponse, {
+                        status: res.status ?? 200,
+                        ok: true,
+                        success: true,
+                        dataType: Array.isArray(json.data) ? 'array' : typeof json.data,
+                        dataCount: Array.isArray(json.data) ? json.data.length : null
+                    });
+                    return rawResponse ? json : json.data;
+                }
+                notifyApiResponse(onApiResponse, {
+                    status: res.status ?? 200,
+                    ok: true,
+                    success: false,
+                    responseFormat: json === null ? 'invalid_json' : 'unexpected_envelope'
+                });
+                logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_error', {
+                    status: res.status ?? 200,
+                    endpoint: endpoint.split('?')[0],
+                    reason: json === null ? 'invalid_json' : 'unexpected_envelope'
+                });
                 return null;
             }
+            let errorCode = null;
+            try {
+                const body = await res?.json?.();
+                errorCode = body?.error?.code || null;
+            } catch (_) {}
+            lastFailure = { status: res?.status ?? null, reason: errorCode || 'http_error', errorCode };
+            notifyApiResponse(onApiResponse, { ...lastFailure, ok: false });
             // No reintentar si es error de autenticación o límite de cuota
-            if (res && [400, 401, 403, 404, 429].includes(res.status)) return null;
+            if (res && [400, 401, 403, 404, 429].includes(res.status)) {
+                logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_error', {
+                    status: res.status,
+                    endpoint: endpoint.split('?')[0],
+                    reason: lastFailure.reason
+                });
+                return null;
+            }
         } catch (_) {
             // reintento único ante caída transitoria
+            lastFailure = { status: null, reason: 'network_error' };
         }
     }
+    logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_error', {
+        status: lastFailure.status,
+        endpoint: endpoint.split('?')[0],
+        reason: lastFailure.reason
+    });
+    notifyApiResponse(onApiResponse, lastFailure);
     return null;
 }
 
-async function cargarFixturesDesdeApi(opts, targetCache = cacheLista) {
-    const todos = [];
-    let receivedPage = false;
-    for (let page = 1; page <= 3; page++) {
-        const json = await fetchFiveDollar(`/fixtures?per_page=100&page=${page}`, { ...opts, rawResponse: true });
-        if (!json || !Array.isArray(json.data)) break;
-        receivedPage = true;
-        todos.push(...json.data);
-        if (!json.pagination?.has_more) break;
-    }
-    if (receivedPage) {
-        targetCache.ts = Date.now();
-        targetCache.data = todos;
-    }
-    return todos;
+function fixturesEndpoint(page, { fecha = null, timeZone, includeOdds = false, soloEnVivo = false } = {}) {
+    const params = new URLSearchParams({ per_page: includeOdds ? '50' : '100', page: String(page) });
+    if (soloEnVivo) return `/fixtures?${params.toString()}`;
+    const startTime = inicioDiaLocalEpoch(fecha, timeZone);
+    params.set('start_time', String(startTime));
+    params.set('end_time', String(startTime + 24 * 60 * 60));
+    params.set('status', 'scheduled');
+    if (includeOdds) params.set('include', 'odds');
+    return `/fixtures?${params.toString()}`;
 }
 
-async function obtenerFixturesHoy({ soloCache = false, soloEnVivo = false, opts = {} } = {}) {
+async function cargarFixturesDesdeApi(opts, {
+    soloEnVivo = false,
+    fecha = null,
+    timeZone = process.env.LA_TIMEZONE || 'America/Lima',
+    cacheKey = 'default'
+} = {}) {
+    const readPages = async includeOdds => {
+        const todos = [];
+        let receivedPage = false;
+        let deniedBulkOdds = false;
+        for (let page = 1; page <= 10; page++) {
+            let responseInfo = null;
+            const endpoint = fixturesEndpoint(page, { fecha, timeZone, includeOdds, soloEnVivo });
+            const json = await fetchFiveDollar(endpoint, {
+                ...opts,
+                rawResponse: true,
+                prematchDiagnostics: soloEnVivo ? null : {
+                    fixturesReceived: todos.length,
+                    logger: opts?.logger
+                },
+                onApiResponse: info => { responseInfo = info; }
+            });
+            if (!json || !Array.isArray(json.data)) {
+                if (json && !Array.isArray(json.data)) {
+                    logPrematchApiEvent(soloEnVivo ? null : { fixturesReceived: todos.length, logger: opts?.logger },
+                        'five_dollar_prematch_error', {
+                            status: responseInfo?.status ?? 200,
+                            endpoint: '/fixtures',
+                            reason: 'unexpected_fixture_format'
+                        });
+                }
+                deniedBulkOdds = includeOdds && !receivedPage
+                    && responseInfo?.errorCode === 'insufficient_plan';
+                break;
+            }
+            receivedPage = true;
+            todos.push(...json.data);
+            if (!json.pagination?.has_more) break;
+        }
+        return { todos, receivedPage, deniedBulkOdds };
+    };
+
+    let result = await readPages(!soloEnVivo);
+    if (result.deniedBulkOdds) result = await readPages(false);
+    if (!soloEnVivo && result.receivedPage && result.todos.length === 0) {
+        logPrematchApiEvent({ fixturesReceived: 0, logger: opts?.logger }, 'five_dollar_prematch_empty', {
+            status: 200,
+            endpoint: '/fixtures',
+            reason: 'empty_fixture_list'
+        });
+    }
+    if (result.receivedPage) {
+        if (soloEnVivo) {
+            cacheListaLive.ts = Date.now();
+            cacheListaLive.data = result.todos;
+        } else {
+            cacheLista.set(cacheKey, { ts: Date.now(), data: result.todos });
+        }
+    }
+    return result.todos;
+}
+
+async function obtenerFixturesHoy({
+    soloCache = false,
+    soloEnVivo = false,
+    fecha = null,
+    timeZone = process.env.LA_TIMEZONE || 'America/Lima',
+    opts = {}
+} = {}) {
     const ahora = Date.now();
     const bypassCache = Boolean(opts?.bypassCache);
-    const targetCache = soloEnVivo ? cacheListaLive : cacheLista;
+    const requestedDate = fechaLocal(fecha, timeZone);
+    const cacheKey = `${requestedDate}|${timeZone}`;
     const ttl = soloEnVivo ? TTL_LISTA_LIVE_MS : TTL_LISTA_MS;
-    if (!bypassCache && targetCache.data && (ahora - targetCache.ts) < ttl) {
-        return soloEnVivo ? targetCache.data.filter(esFixtureEnVivo) : targetCache.data;
+    const cached = soloEnVivo ? cacheListaLive : cacheLista.get(cacheKey);
+    if (!bypassCache && cached?.data && (ahora - cached.ts) < ttl) {
+        return soloEnVivo ? cached.data.filter(esFixtureEnVivo) : cached.data;
     }
     if (soloCache) return [];
     if (bypassCache) {
-        const fresh = await cargarFixturesDesdeApi(opts, targetCache);
+        const fresh = await cargarFixturesDesdeApi(opts, {
+            soloEnVivo, fecha: requestedDate, timeZone, cacheKey
+        });
         return soloEnVivo ? fresh.filter(esFixtureEnVivo) : fresh;
     }
-    const inFlight = soloEnVivo ? fixturesLiveEnVuelo : fixturesEnVuelo;
+    const inFlightKey = soloEnVivo ? 'live' : cacheKey;
+    const inFlight = soloEnVivo ? fixturesLiveEnVuelo : fixturesEnVuelo.get(inFlightKey);
     if (!inFlight) {
-        const pending = cargarFixturesDesdeApi(opts, targetCache).finally(() => {
+        const pending = cargarFixturesDesdeApi(opts, {
+            soloEnVivo, fecha: requestedDate, timeZone, cacheKey
+        }).finally(() => {
             if (soloEnVivo) fixturesLiveEnVuelo = null;
-            else fixturesEnVuelo = null;
+            else if (fixturesEnVuelo.get(inFlightKey) === pending) fixturesEnVuelo.delete(inFlightKey);
         });
         if (soloEnVivo) fixturesLiveEnVuelo = pending;
-        else fixturesEnVuelo = pending;
+        else fixturesEnVuelo.set(inFlightKey, pending);
     }
-    const todos = await (soloEnVivo ? fixturesLiveEnVuelo : fixturesEnVuelo);
+    const todos = await (soloEnVivo ? fixturesLiveEnVuelo : fixturesEnVuelo.get(inFlightKey));
     return soloEnVivo ? todos.filter(esFixtureEnVivo) : todos;
 }
 
@@ -730,6 +914,15 @@ function normalizarCuotasFiveDollar(oddsData) {
     };
 }
 
+function normalizarCuotasFixture(fixture) {
+    const odds = fixture?.oddsFull || fixture?.odds;
+    if (!odds || typeof odds !== 'object') return null;
+    if (Array.isArray(odds.bookmakers)) return normalizarCuotasFiveDollar(odds);
+    return normalizarCuotasFiveDollar({
+        bookmakers: [{ name: 'Bet365', slug: 'bet365', odds }]
+    });
+}
+
 /**
  * Normaliza `/fixtures/{id}/statistics` + fixture resumen (`corners`, `cards`)
  * al formato de `statsL`/`statsV` consumido por `modelo_estado.js`.
@@ -799,22 +992,61 @@ function normalizarStatsFiveDollar(statsData, fixture = null) {
 }
 
 async function obtenerCuotasMatch(local, visita, {
-    esEnVivo = false, soloCache = false, fecha = null, opts = {}, fixtureOverride = null
+    esEnVivo = false, soloCache = false, fecha = null, opts = {}, fixtureOverride = null,
+    forceEndpoint = false
 } = {}) {
     const fix = fixtureOverride || await buscarFixtureMatch(local, visita, { esEnVivo, soloCache, fecha, opts });
     if (!fix?.id) return null;
     const id = String(fix.id);
     const ttl = esEnVivo ? TTL_ODDS_LIVE_MS : TTL_ODDS_PRE_MS;
     const cacheKey = `${esEnVivo ? 'live' : 'prematch'}:${id}`;
+    if (!esEnVivo && !forceEndpoint && fixtureOverride) {
+        const inlineOdds = normalizarCuotasFixture(fixtureOverride);
+        if (inlineOdds?.markets?.length) {
+            cacheOdds.set(`${cacheKey}:inline`, { ts: Date.now(), data: inlineOdds });
+            return inlineOdds;
+        }
+    }
     const cached = cacheOdds.get(cacheKey);
     if (!opts?.bypassCache && cached
         && (Date.now() - cached.ts) < ttl) return cached.data;
     if (soloCache) return null;
     if (!opts?.bypassCache && oddsEnVuelo.has(cacheKey)) return oddsEnVuelo.get(cacheKey);
     const pending = (async () => {
-        const raw = await fetchFiveDollar(`/fixtures/${id}/odds`, opts);
+        const prematchDiagnostics = esEnVivo ? null : {
+            fixturesReceived: Number(opts?.prematchFixturesCount) || 0,
+            logger: opts?.logger
+        };
+        const raw = await fetchFiveDollar(`/fixtures/${id}/odds`, {
+            ...opts,
+            prematchDiagnostics
+        });
         if (!raw) return null;
+        if (!Array.isArray(raw.bookmakers)) {
+            logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_error', {
+                status: 200,
+                endpoint: `/fixtures/${id}/odds`,
+                reason: 'unexpected_odds_format'
+            });
+            return null;
+        }
+        if (raw.bookmakers.length === 0) {
+            logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_empty', {
+                status: 200,
+                endpoint: `/fixtures/${id}/odds`,
+                reason: 'empty_bookmakers'
+            });
+            return null;
+        }
         const norm = normalizarCuotasFiveDollar(raw);
+        if (!norm?.markets?.length) {
+            logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_empty', {
+                status: 200,
+                endpoint: `/fixtures/${id}/odds`,
+                reason: 'no_prematch_markets'
+            });
+            return null;
+        }
         cacheOdds.set(cacheKey, { ts: Date.now(), data: norm });
         return norm;
     })().finally(() => {
@@ -871,5 +1103,9 @@ module.exports = {
     obtenerCuotasMatch,
     obtenerStatsMatch,
     obtenerEventosMatch,
-    puedeConsumirCuota
+    puedeConsumirCuota,
+    fechaLocal,
+    inicioDiaLocalEpoch,
+    fixturesEndpoint,
+    normalizarCuotasFixture
 };

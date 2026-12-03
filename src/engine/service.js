@@ -176,6 +176,40 @@ function attachMarketEdges(verdict, availableOdds) {
     return verdict;
 }
 
+function marketPicks(verdict) {
+    const groups = verdict?.markets || {};
+    const picks = Object.values(groups).flatMap(group => {
+        if (!group || typeof group !== 'object') return [];
+        if (group === groups.OVER_UNDER) {
+            return Object.values(group).flatMap(pair => [pair?.OVER, pair?.UNDER].filter(Boolean));
+        }
+        return Object.values(group).filter(pick => pick && typeof pick === 'object');
+    });
+    return picks.length ? picks : (Array.isArray(verdict?.top_picks) ? verdict.top_picks : []);
+}
+
+function localDateFor(value, timeZone = process.env.LA_TIMEZONE || 'America/Lima') {
+    const date = value ? new Date(value) : new Date();
+    if (!Number.isFinite(date.getTime())) return new Date().toISOString().slice(0, 10);
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).formatToParts(date);
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+}
+
+function logFiveDollarPrematchError({ status = null, fixturesReceived = 0, reason }) {
+    console.warn(JSON.stringify({
+        event: 'five_dollar_prematch_error',
+        status,
+        fixtures_received: Number(fixturesReceived) || 0,
+        reason
+    }));
+}
+
 function compareTopPicks(left, right) {
     const convictionRank = { ALTA: 0, MEDIA: 1, DESCARTAR: 2 };
     const convictionDifference = (convictionRank[left.conviction] ?? 2)
@@ -389,16 +423,22 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     const fiveDollarApiAvailable = Boolean(fiveDollar.obtenerFiveDollarApiKey?.());
     const bypassCache = Boolean(input.bypassCache || dependencies.providerOptions?.bypassCache);
     let fiveDollarFixture = null;
+    let fiveDollarPrematchFixture = null;
+    let fiveDollarFixturesCount = 0;
     let fiveDollarLiveInfo = null;
     let fiveDollarPrematchOdds = null;
+    const timeZone = input.timeZone || process.env.LA_TIMEZONE || 'America/Lima';
     const isPrematchFixture = match.state !== 'in' && match.state !== 'post';
     if (fiveDollarApiAvailable && (isPrematchFixture || match.state === 'in')) {
         try {
             const fixtureOptions = { ...(dependencies.providerOptions || {}), bypassCache };
             const fixtures = await fiveDollar.obtenerFixturesHoy({
                 soloEnVivo: match.state === 'in',
+                fecha: isPrematchFixture ? (input.prematchDate || localDateFor(match.kickoff, timeZone)) : null,
+                timeZone,
                 opts: fixtureOptions
             });
+            fiveDollarFixturesCount = Array.isArray(fixtures) ? fixtures.length : 0;
             const homeName = match.home?.name || match.homeName || input.homeTeamName;
             const awayName = match.away?.name || match.awayName || input.awayTeamName;
             let matchedFixture = null;
@@ -435,16 +475,17 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                     }
                 );
             } else if (matchedFixture && isPrematchFixture) {
-                fiveDollarPrematchOdds = await fiveDollar.obtenerCuotasMatch(homeName, awayName, {
-                    esEnVivo: false,
-                    fecha: match.kickoff || null,
-                    opts: fixtureOptions,
-                    fixtureOverride: matchedFixture
-                });
+                fiveDollarPrematchFixture = matchedFixture;
+                fiveDollarPrematchOdds = fiveDollar.normalizarCuotasFixture?.(matchedFixture) || null;
             }
         } catch (error) {
             if (match.state === 'in') {
                 console.warn(`[multimarket-v1] No se pudo consultar el feed live 5Dollar: ${error.message}`);
+            } else {
+                logFiveDollarPrematchError({
+                    fixturesReceived: fiveDollarFixturesCount,
+                    reason: 'provider_exception'
+                });
             }
         }
     }
@@ -625,7 +666,54 @@ async function analyzeMatch(input = {}, dependencies = {}) {
             live: liveEvidence
         }
     });
+    if (!isLive && fiveDollarPrematchFixture && fiveDollarApiAvailable
+        && typeof fiveDollar.obtenerCuotasMatch === 'function') {
+        const currentOdds = mergePrematchMarketOdds(context.openingOdds, fiveDollarPrematchOdds);
+        const candidatesMissingOdds = marketPicks(verdict).filter(pick => {
+            const strong = pick?.conviction === 'ALTA'
+                || (pick?.conviction === 'MEDIA' && Number(pick.probability) >= 0.60);
+            return verdict.data_quality === 'complete'
+                && strong
+                && exactOddsForPick(pick, currentOdds) === null;
+        });
+        if (candidatesMissingOdds.length) {
+            try {
+                const fullOdds = await fiveDollar.obtenerCuotasMatch(
+                    match.home?.name || match.homeName || input.homeTeamName,
+                    match.away?.name || match.awayName || input.awayTeamName,
+                    {
+                        esEnVivo: false,
+                        fecha: match.kickoff || null,
+                        opts: {
+                            ...(dependencies.providerOptions || {}),
+                            bypassCache,
+                            prematchFixturesCount: fiveDollarFixturesCount
+                        },
+                        fixtureOverride: fiveDollarPrematchFixture,
+                        forceEndpoint: true
+                    }
+                );
+                if (fullOdds?.markets?.length) {
+                    fiveDollarPrematchOdds = mergePrematchMarketOdds(fiveDollarPrematchOdds, fullOdds);
+                }
+            } catch (_) {
+                logFiveDollarPrematchError({
+                    fixturesReceived: fiveDollarFixturesCount,
+                    reason: 'odds_provider_exception'
+                });
+            }
+        }
+    }
+    if (!isLive) {
+        availableMarketOdds = mergePrematchMarketOdds(context.openingOdds, fiveDollarPrematchOdds);
+    }
     verdict.available_market_odds = availableMarketOdds;
+    verdict.five_dollar_diagnostics = {
+        key_present: fiveDollarApiAvailable,
+        fixtures_count: fiveDollarFixturesCount,
+        fixture_matched: Boolean(fiveDollarPrematchFixture || fiveDollarFixture),
+        odds_markets_count: Number(fiveDollarPrematchOdds?.markets?.length) || 0
+    };
     attachMarketEdges(verdict, availableMarketOdds);
     if (input.persistPredictions) {
         verdict.persisted = await persistVerdict(verdict, dependencies);

@@ -42,6 +42,12 @@ function logError(logger, event, error, extra = {}) {
     }));
 }
 
+function logInfo(logger, event, fields = {}) {
+    const write = logger.info || logger.log || logger.warn || logger.error;
+    if (typeof write !== 'function') return;
+    write.call(logger, JSON.stringify({ event, ...fields }));
+}
+
 function todayLocal(timeZone = process.env.LA_TIMEZONE || 'America/Lima', date = new Date()) {
     const parts = new Intl.DateTimeFormat('en-CA', {
         timeZone,
@@ -300,7 +306,7 @@ function createBotHandler(dependencies = {}) {
 
     async function getAnalysis(fixture, { bypassCache = false } = {}) {
         const live = fixtureIsLive(fixture);
-        const input = { ...fixtureMatchInput(fixture), bypassCache };
+        const input = { ...fixtureMatchInput(fixture), bypassCache, timeZone };
         const key = `analysis:${live ? 'live' : 'prematch'}:${input.leagueSlug}:${input.matchId}`;
         if (bypassCache) return predictor.analyzeMatch(input);
         return cached(key, live ? LIVE_CACHE_MS : PREMATCH_CACHE_MS,
@@ -501,8 +507,33 @@ function createBotHandler(dependencies = {}) {
 
     async function showTickets(chatId) {
         await telegram.sendMessage(chatId, 'Armando tickets con las mejores jugadas de hoy...');
-        const fixtures = (await getFixtures('today')).filter(fixture => !fixture.esFinal);
+        const logFunnel = ({ fixtures = [], analyzed = [], legs = [], tickets = [], failed = 0, result = 'complete' } = {}) => {
+            const prematchAnalyzed = analyzed.filter(item => item.verdict?.mode === 'prematch');
+            const diagnostics = prematchAnalyzed.map(item => item.verdict?.five_dollar_diagnostics || {});
+            logInfo(logger, 'tickets_funnel', {
+                prematch_total: fixtures.filter(fixture => !fixtureIsLive(fixture)).length,
+                complete_count: prematchAnalyzed.filter(item => item.verdict.data_quality === 'complete').length,
+                five_dollar_key_present: fiveDollarConfigured(),
+                five_dollar_fixtures_count: diagnostics.reduce((maximum, item) =>
+                    Math.max(maximum, Number(item.fixtures_count) || 0), 0),
+                five_dollar_matched_count: diagnostics.filter(item => item.fixture_matched).length,
+                legs_with_odds_count: legs.length,
+                tickets_built_count: tickets.length,
+                analysis_failed_count: failed,
+                analysis_timed_out: result === 'timeout'
+            });
+        };
+        let fixtures;
+        try {
+            fixtures = (await getFixtures('today')).filter(fixture => !fixture.esFinal);
+        } catch (error) {
+            logError(logger, 'telegram_tickets_fixtures_failed', error);
+            logFunnel({ failed: 1, result: 'failed' });
+            await telegram.sendMessage(chatId, NO_TICKETS_MESSAGE);
+            return;
+        }
         if (!fixtures.length) {
+            logFunnel({ fixtures });
             await telegram.sendMessage(chatId, NO_TICKETS_MESSAGE);
             return;
         }
@@ -511,6 +542,7 @@ function createBotHandler(dependencies = {}) {
         });
         const legs = analyzed.flatMap(item => legsFromVerdict(item.verdict));
         const tickets = buildTickets(legs);
+        logFunnel({ fixtures, analyzed, legs, tickets, failed, result });
         if (!tickets.length) {
             await telegram.sendMessage(chatId, NO_TICKETS_MESSAGE);
             return;

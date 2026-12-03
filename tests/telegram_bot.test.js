@@ -84,6 +84,7 @@ function createHarness({
     topPickOverrides = {},
     fiveDollarKey = false,
     fiveDollarFixtures = [],
+    analysisDiagnostics = {},
     editNotModified = false
 } = {}) {
     const fixtures = suppliedFixtures || [
@@ -103,6 +104,7 @@ function createHarness({
     const scoreboardCalls = [];
     const dbCalls = [];
     const events = [];
+    const logs = [];
     let activeAnalysis = 0;
     let maxConcurrentAnalysis = 0;
     const telegram = {
@@ -126,7 +128,7 @@ function createHarness({
     };
     const handler = createBotHandler({
         env: { LA_CHAT_ID: '99', LA_BOT_TOKEN: 'unit-test-token' },
-        logger: { error() {} },
+        logger: { error() {}, info(line) { logs.push(JSON.parse(line)); } },
         telegram,
         espn: {
             norm: value => String(value || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
@@ -154,7 +156,10 @@ function createHarness({
                 try {
                     if (neverResolveAnalysis) await new Promise(() => {});
                     if (analysisDelayMs) await new Promise(resolve => setTimeout(resolve, analysisDelayMs));
-                    return verdict(input, hasPick, topPickOverrides[String(input.matchId)]);
+                    const result = verdict(input, hasPick, topPickOverrides[String(input.matchId)]);
+                    result.five_dollar_diagnostics = analysisDiagnostics[String(input.matchId)]
+                        || { fixtures_count: 0, fixture_matched: false };
+                    return result;
                 } finally {
                     activeAnalysis--;
                 }
@@ -181,7 +186,7 @@ function createHarness({
         topTimeoutMs
     });
     const fiveDollarCalls = [];
-    return { handler, sent, edited, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
+    return { handler, sent, edited, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, logs, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
 }
 
 // "Cuota alta" es el nombre humano del tercer perfil de tickets y no es el token
@@ -461,6 +466,43 @@ test('/tickets responde claro cuando no hay jugadas con cuota verificada', async
     await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
     assert.equal(harness.sent[0].text, 'Armando tickets con las mejores jugadas de hoy...');
     assert.equal(harness.sent.at(-1).text, 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.');
+    const funnel = harness.logs.filter(item => item.event === 'tickets_funnel');
+    assert.equal(funnel.length, 1);
+    assert.deepEqual({
+        prematch_total: funnel[0].prematch_total,
+        complete_count: funnel[0].complete_count,
+        five_dollar_key_present: funnel[0].five_dollar_key_present,
+        five_dollar_fixtures_count: funnel[0].five_dollar_fixtures_count,
+        five_dollar_matched_count: funnel[0].five_dollar_matched_count,
+        legs_with_odds_count: funnel[0].legs_with_odds_count,
+        tickets_built_count: funnel[0].tickets_built_count
+    }, {
+        prematch_total: 3,
+        complete_count: 3,
+        five_dollar_key_present: false,
+        five_dollar_fixtures_count: 0,
+        five_dollar_matched_count: 0,
+        legs_with_odds_count: 0,
+        tickets_built_count: 0
+    });
+});
+
+test('/tickets funnel counts the 5Dollar catalog and successful name matches', async () => {
+    const harness = createHarness({
+        fiveDollarKey: true,
+        analysisDiagnostics: {
+            '401': { fixtures_count: 8, fixture_matched: true },
+            '402': { fixtures_count: 8, fixture_matched: false },
+            '404': { fixtures_count: 8, fixture_matched: true }
+        }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    const funnel = harness.logs.filter(item => item.event === 'tickets_funnel');
+    assert.equal(funnel.length, 1);
+    assert.equal(funnel[0].five_dollar_key_present, true);
+    assert.equal(funnel[0].five_dollar_fixtures_count, 8);
+    assert.equal(funnel[0].five_dollar_matched_count, 2);
+    assert.equal(funnel[0].prematch_total, 3);
 });
 
 test('empty live scoreboard and unmatched free text get clear responses', async () => {

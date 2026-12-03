@@ -67,8 +67,14 @@ test('prematch 5Dollar enriches exact markets and still combines real-price sele
         }
     });
     assert.equal(listOptions.soloEnVivo, false);
+    assert.equal(listOptions.fecha, '2026-12-20');
+    assert.equal(listOptions.timeZone, 'America/Lima');
     assert.equal(oddsOptions.esEnVivo, false);
     assert.equal(oddsOptions.fixtureOverride, fixture);
+    assert.equal(analyzed.five_dollar_diagnostics.key_present, true);
+    assert.equal(analyzed.five_dollar_diagnostics.fixtures_count, 1);
+    assert.equal(analyzed.five_dollar_diagnostics.fixture_matched, true);
+    assert.ok(analyzed.five_dollar_diagnostics.odds_markets_count > 0);
     assert.equal(analyzed.mode, 'prematch');
     assert.equal(service.exactOddsForPick({ market_key: '1X2', selection: 'HOME' }, analyzed.available_market_odds), 2.25);
     assert.equal(service.exactOddsForPick({ market_key: 'DNB', selection: 'HOME' }, analyzed.available_market_odds), 1.62);
@@ -97,8 +103,10 @@ test('prematch 5Dollar enriches exact markets and still combines real-price sele
 test('5Dollar prematch fixtures and event odds use the ten-minute cache', async () => {
     let fixtureRequests = 0;
     let oddsRequests = 0;
+    const requestRecords = [];
     const fixture = { id: 'pre-cache-fixture-2030', status: 'scheduled' };
-    const fetchOverride = async url => {
+    const fetchOverride = async (url, options) => {
+        requestRecords.push({ url, headers: options.headers });
         if (url.includes('/fixtures?')) {
             fixtureRequests++;
             return { ok: true, json: async () => ({ success: 1, data: [fixture], pagination: { has_more: false } }) };
@@ -115,8 +123,12 @@ test('5Dollar prematch fixtures and event odds use the ten-minute cache', async 
         }] } }) };
     };
     const opts = { apiKeyOverride: 'cache-test-key', fetchOverride };
-    await FIVE_DOLLAR.obtenerFixturesHoy({ soloEnVivo: false, opts });
-    await FIVE_DOLLAR.obtenerFixturesHoy({ soloEnVivo: false, opts });
+    await FIVE_DOLLAR.obtenerFixturesHoy({
+        soloEnVivo: false, fecha: '2040-06-01', timeZone: 'America/Lima', opts
+    });
+    await FIVE_DOLLAR.obtenerFixturesHoy({
+        soloEnVivo: false, fecha: '2040-06-01', timeZone: 'America/Lima', opts
+    });
     const quoteOptions = { esEnVivo: false, fixtureOverride: fixture, opts };
     const [first, second] = await Promise.all([
         FIVE_DOLLAR.obtenerCuotasMatch('Local', 'Visita', quoteOptions),
@@ -127,11 +139,83 @@ test('5Dollar prematch fixtures and event odds use the ten-minute cache', async 
     assert.equal(oddsRequests, 1);
     assert.equal(first, second);
     assert.equal(first, third);
+    const catalogUrl = new URL(requestRecords[0].url);
+    const startTime = Date.UTC(2040, 5, 1, 5) / 1000;
+    assert.equal(catalogUrl.pathname, '/v1/fixtures');
+    assert.equal(catalogUrl.searchParams.get('start_time'), String(startTime));
+    assert.equal(catalogUrl.searchParams.get('end_time'), String(startTime + 86400));
+    assert.equal(catalogUrl.searchParams.get('status'), 'scheduled');
+    assert.equal(catalogUrl.searchParams.get('include'), 'odds');
+    assert.equal(catalogUrl.searchParams.get('per_page'), '50');
+    assert.equal(requestRecords[0].headers.Authorization, 'Bearer cache-test-key');
+    assert.equal(requestRecords[0].headers.Accept, 'application/json');
     assert.ok(first.markets.some(item => item.market_key === 'BTTS' && item.phase === 'opening' && item.derived === false));
     assert.ok(first.markets.some(item => item.market_key === 'DNB' && item.selection === 'home'
         && item.phase === 'opening' && item.derived === false && item.price === 1.62));
     assert.ok(first.markets.some(item => item.market_key === 'DOUBLE_CHANCE' && item.selection === '1x'
         && item.phase === 'opening' && item.derived === false && item.price === 1.28));
+});
+
+test('5Dollar prematch logs bulk-plan errors and empty fixture catalogs without secrets', async () => {
+    const logs = [];
+    const requests = [];
+    const secret = 'never-log-this-key';
+    const fetchOverride = async (url, options) => {
+        requests.push({ url, authorization: options.headers.Authorization });
+        if (url.includes('include=odds')) {
+            return {
+                ok: false,
+                status: 403,
+                json: async () => ({ success: 0, error: { code: 'insufficient_plan' } })
+            };
+        }
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({ success: 1, data: [], pagination: { has_more: false } })
+        };
+    };
+    const fixtures = await FIVE_DOLLAR.obtenerFixturesHoy({
+        fecha: '2041-04-02',
+        timeZone: 'America/Lima',
+        opts: {
+            apiKeyOverride: secret,
+            bypassCache: true,
+            fetchOverride,
+            logger: { warn: line => logs.push(JSON.parse(line)) }
+        }
+    });
+    assert.deepEqual(fixtures, []);
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1].url.includes('status=scheduled'));
+    assert.ok(!logs.map(item => JSON.stringify(item)).join('\n').includes(secret));
+    assert.ok(logs.some(item => item.event === 'five_dollar_prematch_error'
+        && item.status === 403 && item.fixtures_received === 0
+        && item.reason === 'insufficient_plan'));
+    assert.ok(logs.some(item => item.event === 'five_dollar_prematch_empty'
+        && item.status === 200 && item.fixtures_received === 0));
+});
+
+test('5Dollar prematch logs a successful HTTP response with an unexpected payload format', async () => {
+    const logs = [];
+    const fixtures = await FIVE_DOLLAR.obtenerFixturesHoy({
+        fecha: '2042-04-02',
+        timeZone: 'America/Lima',
+        opts: {
+            apiKeyOverride: 'format-test-key',
+            bypassCache: true,
+            fetchOverride: async () => ({
+                ok: true,
+                status: 200,
+                json: async () => ({ success: 1, data: { fixtures: [] } })
+            }),
+            logger: { warn: line => logs.push(JSON.parse(line)) }
+        }
+    });
+    assert.deepEqual(fixtures, []);
+    assert.ok(logs.some(item => item.event === 'five_dollar_prematch_error'
+        && item.status === 200 && item.reason === 'unexpected_fixture_format'
+        && item.fixtures_received === 0));
 });
 
 test('prematch 5Dollar fallback keeps ESPN odds when key or matching fixture is absent', async () => {
