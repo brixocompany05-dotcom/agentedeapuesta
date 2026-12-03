@@ -960,15 +960,44 @@ test('formatter translates table, form, head-to-head and all market selections i
         ],
         markets: {}
     });
-    assert.match(text, /Gana Chelsea/);
     assert.match(text, /Chelsea gana o empata/);
-    assert.match(text, /si empatan se devuelve/);
+    assert.equal((text.match(/Chelsea gana o empata/g) || []).length, 1);
+    assert.doesNotMatch(text, /Gana Chelsea|si empatan se devuelve/);
     assert.match(text, /Ambos equipos anotan/);
     assert.match(text, /Más de 2\.5 goles/);
     assert.match(text, /En la tabla, Chelsea está en el puesto 11/);
     assert.match(text, /En sus últimos 5 partidos en casa/);
     assert.match(text, /En los últimos 5 cruces/);
     assertHumanText(text);
+});
+
+test('formatter colapsa variantes direccionales según convicción, ventaja y probabilidad', () => {
+    const picks = [
+        { market_key: '1X2', selection: 'HOME', probability: 0.95, edge: 0.10, conviction: 'ALTA' },
+        { market_key: 'DNB', selection: 'HOME', probability: 0.80, edge: 0.30, conviction: 'ALTA' },
+        { market_key: 'DOUBLE_CHANCE', selection: '1X', probability: 0.99, edge: 0.90, conviction: 'MEDIA' },
+        { market_key: '1X2', selection: 'AWAY', probability: 0.90, edge: 0.25, conviction: 'ALTA' },
+        { market_key: 'DNB', selection: 'AWAY', probability: 0.60, edge: 0.15, conviction: 'ALTA' },
+        { market_key: 'DOUBLE_CHANCE', selection: 'X2', probability: 0.80, edge: 0.40, conviction: 'ALTA' },
+        { market_key: 'BTTS', selection: 'YES', probability: 0.66, conviction: 'ALTA' },
+        { market_key: 'OVER_UNDER', selection: 'OVER', line: 2.5, probability: 0.65, conviction: 'MEDIA' }
+    ];
+    const text = formatVerdict({
+        mode: 'prematch',
+        data_quality: 'complete',
+        match: { home: 'Chelsea', away: 'Crystal Palace', league: 'Premier League' },
+        expected_goals: { home: 1.8, away: 0.9 },
+        top_picks: picks,
+        markets: {},
+        reasons: []
+    });
+    assert.match(text, /Gana Chelsea \(si empatan se devuelve\) · 80%/);
+    assert.match(text, /Crystal Palace gana o empata · 80%/);
+    assert.equal((text.match(/Chelsea gana o empata|Gana Chelsea/g) || []).length, 1);
+    assert.equal((text.match(/Crystal Palace gana o empata|Gana Crystal Palace/g) || []).length, 1);
+    assert.match(text, /Ambos equipos anotan/);
+    assert.match(text, /Más de 2\.5 goles/);
+    assert.doesNotMatch(text, /95%|90%|99%/);
 });
 
 test('formatter uses LA_TIMEZONE and renders expected goals once with the total', () => {
@@ -1096,6 +1125,35 @@ test('avoid list never contradicts away or over recommendations', () => {
     });
     const drawAvoid = recommendedDraw.split('<b>Mejor evitar</b>\n')[1] || '';
     assert.match(drawAvoid, /Cualquiera gana \(sin empate\)/);
+});
+
+test('formatter muestra solo la variante direccional peor puntuada y conserva mercados independientes', () => {
+    const discarded = [
+        { market_key: '1X2', selection: 'AWAY', probability: 0.40, edge: -0.10, conviction: 'DESCARTAR' },
+        { market_key: 'DNB', selection: 'AWAY', probability: 0.20, edge: 0.20, conviction: 'DESCARTAR' },
+        { market_key: 'DOUBLE_CHANCE', selection: 'X2', probability: 0.35, edge: -0.40, conviction: 'DESCARTAR' },
+        { market_key: 'BTTS', selection: 'YES', probability: 0.10, edge: -0.80, conviction: 'DESCARTAR' }
+    ];
+    const text = formatVerdict({
+        mode: 'prematch',
+        data_quality: 'complete',
+        match: { home: { name: 'Chelsea' }, away: { name: 'Crystal Palace' }, leagueName: 'Premier League' },
+        expected_goals: { home: 1.8, away: 0.9 },
+        top_picks: [],
+        markets: {
+            '1X2': { AWAY: discarded[0] },
+            DNB: { AWAY: discarded[1] },
+            DOUBLE_CHANCE: { X2: discarded[2] },
+            BTTS: { YES: discarded[3] }
+        },
+        avoid: discarded,
+        reasons: []
+    });
+    const avoid = text.split('<b>Mejor evitar</b>\n')[1] || '';
+    assert.match(avoid, /Crystal Palace gana o empata/);
+    assert.doesNotMatch(avoid, /Gana Crystal Palace/);
+    assert.equal((avoid.match(/Crystal Palace/g) || []).length, 1);
+    assert.match(avoid, /Ambos equipos anotan/);
 });
 
 test('live quality warning identifies missing data and lists only available facts', () => {

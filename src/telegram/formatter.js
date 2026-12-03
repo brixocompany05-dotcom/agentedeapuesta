@@ -1,6 +1,7 @@
 'use strict';
 
 const { filterAvoidPicks } = require('../engine/verdict');
+const { compareTopPicks } = require('../engine/service');
 
 const MAX_MESSAGE_LENGTH = 4096;
 
@@ -233,13 +234,46 @@ function redCardsText(stats = {}, home = 'el local', away = 'la visita') {
     return ` · expulsiones: ${home} ${homeCards ?? 'sin dato'}, ${away} ${awayCards ?? 'sin dato'}`;
 }
 
+function directionalTeams(pick) {
+    const market = String(pick?.market_key || '').toUpperCase();
+    const selection = String(pick?.selection || '').toUpperCase();
+    if (['1X2', 'DNB'].includes(market) && ['HOME', 'AWAY'].includes(selection)) {
+        return [selection];
+    }
+    if (market === 'DOUBLE_CHANCE') {
+        if (selection === '1X') return ['HOME'];
+        if (selection === 'X2') return ['AWAY'];
+    }
+    return [];
+}
+
+function collapseDirectionalPicks(picks, { worstFirst = false } = {}) {
+    const ranked = [...picks].sort(compareTopPicks);
+    if (worstFirst) ranked.reverse();
+    const coveredTeams = new Set();
+    const result = [];
+    for (const pick of ranked) {
+        const teams = directionalTeams(pick);
+        if (!teams.length) {
+            result.push(pick);
+            continue;
+        }
+        if (teams.some(team => !coveredTeams.has(team))) {
+            result.push(pick);
+            for (const team of teams) coveredTeams.add(team);
+        }
+    }
+    return result;
+}
+
 function avoidPicks(picks, match, recommendations = [], precomputed) {
     const discarded = Array.isArray(precomputed)
         ? precomputed
         : filterAvoidPicks(picks, recommendations);
+    const collapsed = collapseDirectionalPicks(discarded, { worstFirst: true });
     const seen = new Set();
     const result = [];
-    for (const pick of discarded) {
+    for (const pick of collapsed) {
         const label = selectionName(pick, match);
         if (seen.has(label)) continue;
         seen.add(label);
@@ -424,7 +458,9 @@ function formatVerdict(verdict, { dryRun = false } = {}) {
     ];
     const picks = Array.isArray(verdict.top_picks) ? verdict.top_picks : [];
     const allPicks = flattenMarkets(verdict.markets);
-    const supported = picks.filter(pick => pick.conviction === 'ALTA' || pick.conviction === 'MEDIA');
+    const supported = collapseDirectionalPicks(
+        picks.filter(pick => pick.conviction === 'ALTA' || pick.conviction === 'MEDIA')
+    );
     if (!supported.length) {
         lines.push('Sin jugada clara en este partido — mejor no entrar.');
     } else {
