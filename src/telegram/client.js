@@ -106,6 +106,51 @@ function createTelegramClient({
         throw lastError || new Error(`telegram_request_failed:${method}`);
     }
 
+    async function requestMultipart(method, chatId, fieldName, content, filename, mimeType, options = {}) {
+        if (!token) throw new Error('missing_LA_BOT_TOKEN');
+        if (typeof fetchImpl !== 'function') throw new Error('fetch_unavailable');
+        if (typeof globalThis.FormData !== 'function' || typeof globalThis.Blob !== 'function') {
+            throw new Error('telegram_multipart_unavailable');
+        }
+        const form = new FormData();
+        form.set('chat_id', String(chatId));
+        form.set(fieldName, new Blob([content], { type: mimeType }), filename);
+        for (const [key, value] of Object.entries(options)) {
+            if (value === undefined || value === null) continue;
+            form.set(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+        }
+        try {
+            const response = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
+                method: 'POST',
+                body: form,
+                signal: AbortSignal.timeout(requestTimeoutMs)
+            });
+            let result;
+            try {
+                result = await response.json();
+            } catch (cause) {
+                const error = new Error(`telegram_invalid_json:${method}`, { cause });
+                error.httpStatus = response?.status ?? null;
+                throw error;
+            }
+            if (!response?.ok || result?.ok !== true) {
+                const error = new Error(result?.description || `telegram_http_${response?.status || 'no_response'}`);
+                error.httpStatus = response?.status ?? null;
+                error.telegramErrorCode = result?.error_code ?? null;
+                throw error;
+            }
+            return result;
+        } catch (error) {
+            logger.error(JSON.stringify({
+                event: 'telegram_api_error', method, attempt: 1,
+                http_status: error.httpStatus ?? null,
+                telegram_error_code: error.telegramErrorCode ?? null,
+                error: String(error.message || error)
+            }));
+            throw error;
+        }
+    }
+
     return {
         webhookSecret,
         request,
@@ -132,6 +177,15 @@ function createTelegramClient({
                 callback_query_id: callbackQueryId,
                 ...options
             }, options);
+        },
+        sendPhoto(chatId, photo, options = {}) {
+            const { filename = 'historial.png', ...telegramOptions } = options;
+            return requestMultipart('sendPhoto', chatId, 'photo', photo, filename, 'image/png', telegramOptions);
+        },
+        sendDocument(chatId, document, options = {}) {
+            const { filename = 'document.xlsx', ...telegramOptions } = options;
+            return requestMultipart('sendDocument', chatId, 'document', document, filename,
+                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', telegramOptions);
         },
         sendChatAction(chatId, action = 'typing') {
             return request('sendChatAction', { chat_id: chatId, action });

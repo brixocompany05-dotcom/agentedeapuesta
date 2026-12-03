@@ -84,6 +84,8 @@ function createHarness({
     openPrematchCount = 0,
     neverResolveOpenPrematchCount = false,
     persistPrematchPredictions,
+    renderHistoryPngBuffer,
+    renderHistoryXlsxBuffer,
     settlePrematchPredictions,
     historySettlementTimeoutMs,
     now,
@@ -108,6 +110,8 @@ function createHarness({
         })
     ];
     const sent = [];
+    const sentPhotos = [];
+    const sentDocuments = [];
     const edited = [];
     const analyzed = [];
     const scoreboardCalls = [];
@@ -122,6 +126,16 @@ function createHarness({
             const messageId = sent.length + 1;
             sent.push({ chatId, text, options, messageId });
             return { ok: true, result: { message_id: messageId } };
+        },
+        async sendPhoto(chatId, photo, options) {
+            events.push('sendPhoto');
+            sentPhotos.push({ chatId, photo, options });
+            return { ok: true };
+        },
+        async sendDocument(chatId, document, options) {
+            events.push('sendDocument');
+            sentDocuments.push({ chatId, document, options });
+            return { ok: true };
         },
         async editMessageText(chatId, messageId, text, options) {
             events.push('editMessageText');
@@ -176,6 +190,8 @@ function createHarness({
             ...(persistPrematchPredictions ? { persistPrematchPredictions } : {})
         },
         settlePrematchPredictions,
+        renderHistoryPngBuffer,
+        renderHistoryXlsxBuffer,
         historySettlementTimeoutMs,
         now,
         db: {
@@ -207,7 +223,7 @@ function createHarness({
         topTimeoutMs
     });
     const fiveDollarCalls = [];
-    return { handler, sent, edited, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, logs, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
+    return { handler, sent, sentPhotos, sentDocuments, edited, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, logs, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
 }
 
 // "Cuota alta" es el nombre humano del tercer perfil de tickets y no es el token
@@ -354,6 +370,7 @@ test('history formats singular counts correctly and handles zero rows without pe
 });
 
 test('/historial compara aciertos y promedio estimado de prepartido por mercado', async () => {
+    let reportInput;
     const harness = createHarness({
         historyRows: [],
         prematchHistoryRows: [{
@@ -362,12 +379,13 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
             decided_count: 2,
             void_count: 0,
             estimated_avg: 0.75
-        }]
+        }],
+        renderHistoryPngBuffer: async input => { reportInput = input; return Buffer.from('png'); }
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
-    const text = harness.sent.at(-1).text;
-    assert.match(text, /Prepartido por mercado \(jugadas recomendadas\)/);
-    assert.match(text, /- Total de goles: 1 de 2 ganadas \(50\.0%\) · Bot estimaba: 75\.0%/);
+    assert.equal(harness.sentPhotos.length, 1);
+    assert.equal(harness.sentPhotos[0].options.reply_markup.inline_keyboard[0][0].callback_data, 'historial_xlsx');
+    assert.equal(reportInput.summaries[0].estimated_avg, 0.75);
     const prematchSummaryQuery = harness.dbCalls.find(([kind, sql]) => kind === 'query'
         && /AS estimated_avg/.test(sql))?.[1] || '';
     assert.match(prematchSummaryQuery,
@@ -399,10 +417,10 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
     } finally {
         aggregateDb.close();
     }
-    assertHumanText(text);
 });
 
 test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y devueltas', async () => {
+    let reportInput;
     const recentPrematchRows = [
         {
             id: 'void-row', home_team: 'Almería', away_team: 'Eibar', market: 'DNB',
@@ -422,22 +440,19 @@ test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y dev
         prematchHistoryRows: [{
             market: '1X2', won_count: 1, decided_count: 1, void_count: 0, estimated_avg: 0.74
         }],
-        recentPrematchRows
+        recentPrematchRows,
+        renderHistoryPngBuffer: async input => { reportInput = input; return Buffer.from('png'); }
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
-    const text = harness.sent.at(-1).text;
-    assert.match(text, /<b>Últimas jugadas cerradas<\/b>/);
-    assert.match(text, /⚪ Almería vs Eibar · Gana Almería \(si empatan se devuelve\) · cuota 2\.05 \(51%\)/);
-    assert.match(text, /❌ Celta vs Getafe · Más de 2\.5 goles \(63%\)/);
-    assert.match(text, /✅ Arsenal vs Chelsea · Gana Arsenal · cuota 1\.40 \(74%\)/);
-    assert.doesNotMatch(text, /OVER_UNDER|\bDNB\b|BAJA|EVITAR/);
+    assert.equal(harness.sentPhotos.length, 1);
+    assert.deepEqual(reportInput.rows.map(row => row.id), ['void-row', 'lost-row', 'won-row']);
 
     const recentQuery = harness.dbCalls.find(([kind, sql]) => kind === 'query'
         && /ORDER BY settled_at DESC/.test(sql))?.[1] || '';
     assert.match(recentQuery, /conviction IN \('ALTA', 'MEDIA'\)/);
     assert.match(recentQuery, /status IN \('won', 'lost', 'void'\)/);
     assert.match(recentQuery, /ORDER BY settled_at DESC, kickoff_at DESC, id DESC/);
-    assert.match(recentQuery, /LIMIT 10/);
+    assert.match(recentQuery, /LIMIT 30/);
 
     const queryDb = new DatabaseSync(':memory:');
     try {
@@ -459,10 +474,54 @@ test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y dev
     } finally {
         queryDb.close();
     }
-    assertHumanText(text);
+});
+
+test('/historial ofrece una imagen y el callback entrega el Excel generado en memoria', async () => {
+    const generated = [];
+    const harness = createHarness({
+        historyRows: [],
+        prematchHistoryRows: [{ market: 'BTTS', won_count: 1, decided_count: 2, void_count: 0, estimated_avg: 0.7 }],
+        recentPrematchRows: [{
+            id: 'row', home_team: 'Inter', away_team: 'Milan', kickoff_at: '2026-12-03T01:00:00Z',
+            market: 'BTTS', selection: 'YES', odds: 1.8, probability: 0.7, status: 'won'
+        }],
+        renderHistoryPngBuffer: async () => Buffer.from('valid-png'),
+        renderHistoryXlsxBuffer: async input => { generated.push(input); return Buffer.from('valid-xlsx'); }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    const photo = harness.sentPhotos.at(-1);
+    assert.equal(photo.options.filename, 'historial_jugadas.png');
+    assert.match(photo.options.caption, /Historial prepartido/);
+    assert.deepEqual(photo.options.reply_markup.inline_keyboard, [[{
+        text: '📥 Descargar Excel (.xlsx)', callback_data: 'historial_xlsx'
+    }]]);
+
+    await harness.handler({ callback_query: {
+        id: 'history-xlsx', data: 'historial_xlsx', message: { chat: { id: 99 } }
+    } });
+    assert.equal(harness.sentDocuments.length, 1);
+    assert.equal(harness.sentDocuments[0].options.filename, 'historial_jugadas.xlsx');
+    assert.equal(harness.sentDocuments[0].document.toString(), 'valid-xlsx');
+    assert.equal(generated.length, 1);
+    assert.equal(generated[0].rows[0].id, 'row');
+    assert.ok(harness.dbCalls.some(call => call[0] === 'callback' && call[1] === 'history-xlsx'));
+});
+
+test('/historial vuelve a texto limpio cuando el render del PNG falla', async () => {
+    const harness = createHarness({
+        historyRows: [],
+        prematchHistoryRows: [{ market: 'DNB', won_count: 0, decided_count: 0, void_count: 1, estimated_avg: null }],
+        renderHistoryPngBuffer: async () => { throw new Error('render failed'); }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    assert.equal(harness.sentPhotos.length, 0);
+    assert.match(harness.sent.at(-1).text, /Sin empate: 1 devuelta por empate/);
+    assert.ok(harness.logs.some(entry => entry.event === 'history_png_generation_failed'));
+    assertHumanText(harness.sent.at(-1).text);
 });
 
 test('/historial explica claramente los mercados con todas las jugadas devueltas', async () => {
+    let reportInput;
     const harness = createHarness({
         historyRows: [],
         prematchHistoryRows: [{
@@ -477,13 +536,12 @@ test('/historial explica claramente los mercados con todas las jugadas devueltas
             decided_count: 0,
             void_count: 2,
             estimated_avg: null
-        }]
+        }],
+        renderHistoryPngBuffer: async input => { reportInput = input; return Buffer.from('png'); }
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
-    const text = harness.sent.at(-1).text;
-    assert.match(text, /- Sin empate: 1 devuelta por empate \(sin ganadas ni perdidas aún\)/);
-    assert.match(text, /- Ambos equipos anotan: 2 devueltas \(sin ganadas ni perdidas aún\)/);
-    assertHumanText(text);
+    assert.equal(harness.sentPhotos.length, 1);
+    assert.deepEqual(reportInput.summaries.map(row => row.market), ['DNB', 'BTTS']);
 });
 
 test('/top y /tickets delegan el guardado prematch sin esperar la escritura', async () => {
@@ -541,7 +599,8 @@ test('/historial intenta liquidar prematch vencidas y usa caché de cinco minuto
     assert.equal(calls[0].minAgeMs, 150 * 60 * 1000);
     assert.equal(calls[0].maxMatches, 1);
     assert.equal(calls[0].timeoutMs, 4000);
-    assert.match(harness.sent.at(-1).text, /Prepartido por mercado/);
+    assert.equal(harness.sentPhotos.length, 2);
+    assert.match(harness.sentPhotos.at(-1).options.caption, /Historial prepartido/);
 });
 
 test('/historial no queda bloqueado si la liquidación automática supera el timeout', async () => {
@@ -1286,6 +1345,35 @@ test('formatter and Telegram client keep messages within the 4096-character limi
     await client.sendMessage('99', 'x'.repeat(5000), { parse_mode: 'HTML' });
     assert.equal(requestBody.text.length, 4096);
     assert.equal(requestBody.parse_mode, 'HTML');
+});
+
+test('Telegram client uploads PNG and XLSX using native multipart bodies', async () => {
+    const requests = [];
+    const client = createTelegramClient({
+        token: 'unit-test-token',
+        logger: { error() {} },
+        fetchImpl: async (url, options) => {
+            requests.push({ url, options });
+            return { ok: true, json: async () => ({ ok: true, result: {} }) };
+        }
+    });
+    await client.sendPhoto('99', Buffer.from('png'), {
+        filename: 'historial_jugadas.png', caption: 'Historial',
+        reply_markup: { inline_keyboard: [[{ text: 'Descargar', callback_data: 'historial_xlsx' }]] }
+    });
+    await client.sendDocument('99', Buffer.from('xlsx'), { filename: 'historial_jugadas.xlsx' });
+    assert.equal(requests.length, 2);
+    const [photo, document] = requests.map(item => item.options.body);
+    assert.ok(photo instanceof FormData);
+    assert.ok(document instanceof FormData);
+    assert.equal(photo.get('chat_id'), '99');
+    assert.equal(photo.get('photo').name, 'historial_jugadas.png');
+    assert.equal(photo.get('photo').type, 'image/png');
+    assert.equal(photo.get('caption'), 'Historial');
+    assert.equal(JSON.parse(photo.get('reply_markup')).inline_keyboard[0][0].callback_data, 'historial_xlsx');
+    assert.equal(document.get('document').name, 'historial_jugadas.xlsx');
+    assert.match(document.get('document').type, /spreadsheetml\.sheet/);
+    assert.doesNotMatch(requests[0].options.headers?.['Content-Type'] || '', /application\/json/);
 });
 
 test('webhook secret is stable and URL-safe; Telegram API errors are surfaced', async () => {

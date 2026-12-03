@@ -8,6 +8,7 @@ const { settlePendingPrematchPredictions } = require('../live/settlement');
 const { compareTopPicks } = predictionService;
 const { buildTickets, legsFromVerdict } = require('../engine/tickets');
 const { createTelegramClient } = require('./client');
+const historyReport = require('./history_report');
 const {
     escapeHtml,
     fixtureButtonLabel,
@@ -220,6 +221,8 @@ function createBotHandler(dependencies = {}) {
         fetchImpl: dependencies.fetchImpl,
         logger
     });
+    const renderHistoryPngBuffer = dependencies.renderHistoryPngBuffer || historyReport.renderHistoryPngBuffer;
+    const renderHistoryXlsxBuffer = dependencies.renderHistoryXlsxBuffer || historyReport.renderHistoryXlsxBuffer;
     const normalize = espn.norm || (value => String(value || '').toLowerCase());
 
     async function cached(key, ttl, loader) {
@@ -657,6 +660,32 @@ function createBotHandler(dependencies = {}) {
             reply_markup: { inline_keyboard: keyboard }
         });
     }
+    async function queryPrematchHistory(connection) {
+        const [summary, recent] = await Promise.all([
+            db.query(connection, `
+                SELECT market,
+                       SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won_count,
+                       SUM(CASE WHEN status IN ('won', 'lost') THEN 1 ELSE 0 END) AS decided_count,
+                       SUM(CASE WHEN status = 'void' THEN 1 ELSE 0 END) AS void_count,
+                       AVG(CASE WHEN status IN ('won', 'lost') THEN probability ELSE NULL END) AS estimated_avg
+                FROM prematch_predictions
+                WHERE status IN ('won', 'lost', 'void')
+                  AND conviction IN ('ALTA', 'MEDIA')
+                GROUP BY market
+                ORDER BY decided_count DESC, market
+            `),
+            db.query(connection, `
+                SELECT id, home_team, away_team, kickoff_at, market, selection, line, odds, probability, status
+                FROM prematch_predictions
+                WHERE conviction IN ('ALTA', 'MEDIA')
+                  AND status IN ('won', 'lost', 'void')
+                ORDER BY settled_at DESC, kickoff_at DESC, id DESC
+                LIMIT 30
+            `)
+        ]);
+        return { summary: summary.rows || [], recent: recent.rows || [] };
+    }
+
     async function showPerformance(chatId) {
         // El historial lee columnas nuevas (conviction): se migra el esquema
         // antes de abrir la conexion en modo solo lectura.
@@ -664,7 +693,7 @@ function createBotHandler(dependencies = {}) {
         const connection = await db.openDb({ readOnly: true });
         try {
             await settleOldPrematchBeforeHistory(connection);
-            const [result, prematchResult, recentPrematchResult] = await Promise.all([
+            const [result, prematchHistory] = await Promise.all([
                 db.query(connection, `
                 SELECT market_key, conviction,
                        COUNT(*) AS settled,
@@ -678,30 +707,11 @@ function createBotHandler(dependencies = {}) {
                 GROUP BY market_key, conviction
                 ORDER BY settled DESC, market_key, conviction
                 `),
-                db.query(connection, `
-                    SELECT market,
-                           SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won_count,
-                           SUM(CASE WHEN status IN ('won', 'lost') THEN 1 ELSE 0 END) AS decided_count,
-                           SUM(CASE WHEN status = 'void' THEN 1 ELSE 0 END) AS void_count,
-                           AVG(CASE WHEN status IN ('won', 'lost') THEN probability ELSE NULL END) AS estimated_avg
-                    FROM prematch_predictions
-                    WHERE status IN ('won', 'lost', 'void')
-                      AND conviction IN ('ALTA', 'MEDIA')
-                    GROUP BY market
-                    ORDER BY decided_count DESC, market
-                `),
-                db.query(connection, `
-                    SELECT id, home_team, away_team, market, selection, line, odds, probability, status
-                    FROM prematch_predictions
-                    WHERE conviction IN ('ALTA', 'MEDIA')
-                      AND status IN ('won', 'lost', 'void')
-                    ORDER BY settled_at DESC, kickoff_at DESC, id DESC
-                    LIMIT 10
-                `)
+                queryPrematchHistory(connection)
             ]);
             const rows = result.rows || [];
-            const prematchRows = prematchResult.rows || [];
-            const recentPrematchRows = recentPrematchResult.rows || [];
+            const prematchRows = prematchHistory.summary;
+            const recentPrematchRows = prematchHistory.recent;
             if (!rows.length && !prematchRows.length && !recentPrematchRows.length) {
                 await telegram.sendMessage(chatId, '<b>Historial de aciertos</b>\nAún no hay partidos con resultado confirmado para estas jugadas.', { parse_mode: 'HTML' });
                 return;
@@ -775,7 +785,29 @@ function createBotHandler(dependencies = {}) {
                     lines.push(`${resultIcons[row.status] || '⚪'} ${escapeHtml(home)} vs ${escapeHtml(away)} · ${escapeHtml(selection)}${oddsLabel} (${escapeHtml(percent(row.probability))})`);
                 }
             }
-            await telegram.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
+            const fallbackText = lines.join('\n');
+            if (prematchRows.length || recentPrematchRows.length) {
+                try {
+                    const image = await renderHistoryPngBuffer({
+                        rows: recentPrematchRows, summaries: prematchRows, timeZone
+                    });
+                    if (typeof telegram.sendPhoto !== 'function') throw new Error('telegram_send_photo_unavailable');
+                    await telegram.sendPhoto(chatId, image, {
+                        filename: 'historial_jugadas.png',
+                        caption: 'Historial prepartido · últimas jugadas cerradas',
+                        reply_markup: {
+                            inline_keyboard: [[{
+                                text: '📥 Descargar Excel (.xlsx)',
+                                callback_data: 'historial_xlsx'
+                            }]]
+                        }
+                    });
+                    return;
+                } catch (error) {
+                    logError(logger, 'history_png_generation_failed', error);
+                }
+            }
+            await telegram.sendMessage(chatId, fallbackText, { parse_mode: 'HTML' });
         } finally {
             await connection.close();
         }
@@ -837,6 +869,29 @@ function createBotHandler(dependencies = {}) {
             }
         };
         const data = String(callback.data || '');
+        if (data === 'historial_xlsx') {
+            await answerCallback('Preparando el Excel');
+            await database.ensureSchemaSafe(db, logger);
+            const connection = await db.openDb({ readOnly: true });
+            try {
+                await settleOldPrematchBeforeHistory(connection);
+                const history = await queryPrematchHistory(connection);
+                const document = await renderHistoryXlsxBuffer({
+                    rows: history.recent, summaries: history.summary, timeZone
+                });
+                if (typeof telegram.sendDocument !== 'function') throw new Error('telegram_send_document_unavailable');
+                await telegram.sendDocument(chatId, document, {
+                    filename: 'historial_jugadas.xlsx',
+                    caption: 'Historial de jugadas prepartido'
+                });
+            } catch (error) {
+                logError(logger, 'history_xlsx_generation_failed', error);
+                await telegram.sendMessage(chatId, 'No pude preparar el Excel del historial. Intentá nuevamente en unos minutos.');
+            } finally {
+                await connection.close();
+            }
+            return;
+        }
         const refreshLivePage = data.match(/^v:([1-9]\d*)$/);
         if (refreshLivePage) {
             try {
