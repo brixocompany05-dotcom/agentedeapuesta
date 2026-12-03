@@ -15,6 +15,7 @@ const {
     formatVerdict,
     flattenMarkets,
     marketName,
+    percent,
     selectionName
 } = require('./formatter');
 
@@ -663,7 +664,7 @@ function createBotHandler(dependencies = {}) {
         const connection = await db.openDb({ readOnly: true });
         try {
             await settleOldPrematchBeforeHistory(connection);
-            const [result, prematchResult] = await Promise.all([
+            const [result, prematchResult, recentPrematchResult] = await Promise.all([
                 db.query(connection, `
                 SELECT market_key, conviction,
                        COUNT(*) AS settled,
@@ -688,11 +689,20 @@ function createBotHandler(dependencies = {}) {
                       AND conviction IN ('ALTA', 'MEDIA')
                     GROUP BY market
                     ORDER BY decided_count DESC, market
+                `),
+                db.query(connection, `
+                    SELECT id, home_team, away_team, market, selection, line, odds, probability, status
+                    FROM prematch_predictions
+                    WHERE conviction IN ('ALTA', 'MEDIA')
+                      AND status IN ('won', 'lost', 'void')
+                    ORDER BY settled_at DESC, kickoff_at DESC, id DESC
+                    LIMIT 10
                 `)
             ]);
             const rows = result.rows || [];
             const prematchRows = prematchResult.rows || [];
-            if (!rows.length && !prematchRows.length) {
+            const recentPrematchRows = recentPrematchResult.rows || [];
+            if (!rows.length && !prematchRows.length && !recentPrematchRows.length) {
                 await telegram.sendMessage(chatId, '<b>Historial de aciertos</b>\nAún no hay partidos con resultado confirmado para estas jugadas.', { parse_mode: 'HTML' });
                 return;
             }
@@ -736,7 +746,7 @@ function createBotHandler(dependencies = {}) {
                     const name = escapeHtml(marketName(row.market));
                     if (!decided && voided > 0) {
                         const reason = row.market === 'DNB' ? ' por empate' : '';
-                        lines.push(`- ${name}: ${voided} devueltas${reason} (sin ganadas ni perdidas aún)`);
+                        lines.push(`- ${name}: ${countLabel(voided, 'devuelta', 'devueltas')}${reason} (sin ganadas ni perdidas aún)`);
                         continue;
                     }
                     const accuracy = decided ? `${(100 * won / decided).toFixed(1)}%` : 'sin datos';
@@ -744,8 +754,25 @@ function createBotHandler(dependencies = {}) {
                         ? null : Number(row.estimated_avg);
                     const estimated = average !== null && Number.isFinite(average)
                         ? `${(100 * average).toFixed(1)}%` : 'sin datos';
-                    const voidLabel = voided > 0 ? ` · ${voided} devueltas` : '';
+                    const voidLabel = voided > 0 ? ` · ${countLabel(voided, 'devuelta', 'devueltas')}` : '';
                     lines.push(`- ${name}: ${won} de ${decided} ganadas (${accuracy}) · Bot estimaba: ${estimated}${voidLabel}`);
+                }
+            }
+            if (recentPrematchRows.length) {
+                lines.push('', '<b>Últimas jugadas cerradas</b>');
+                const resultIcons = { won: '✅', lost: '❌', void: '⚪' };
+                for (const row of recentPrematchRows) {
+                    const home = String(row.home_team || 'Local');
+                    const away = String(row.away_team || 'Visita');
+                    const selection = selectionName({
+                        market_key: row.market,
+                        selection: row.selection,
+                        line: row.line
+                    }, { home, away });
+                    const odds = Number(row.odds);
+                    const oddsLabel = Number.isFinite(odds) && odds > 1
+                        ? ` · cuota ${odds.toFixed(2)}` : '';
+                    lines.push(`${resultIcons[row.status] || '⚪'} ${escapeHtml(home)} vs ${escapeHtml(away)} · ${escapeHtml(selection)}${oddsLabel} (${escapeHtml(percent(row.probability))})`);
                 }
             }
             await telegram.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });

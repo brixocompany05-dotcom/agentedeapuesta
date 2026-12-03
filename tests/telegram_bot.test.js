@@ -80,6 +80,7 @@ function createHarness({
     fixtures: suppliedFixtures,
     historyRows,
     prematchHistoryRows = [],
+    recentPrematchRows = [],
     openPrematchCount = 0,
     neverResolveOpenPrematchCount = false,
     persistPrematchPredictions,
@@ -188,7 +189,10 @@ function createHarness({
                     if (neverResolveOpenPrematchCount) return new Promise(() => {});
                     return { rows: [{ open_count: openPrematchCount }] };
                 }
-                if (/FROM\s+prematch_predictions/i.test(sql)) return { rows: prematchHistoryRows };
+                if (/FROM\s+prematch_predictions/i.test(sql)) {
+                    if (/ORDER BY settled_at DESC/i.test(sql)) return { rows: recentPrematchRows };
+                    return { rows: prematchHistoryRows };
+                }
                 return { rows: historyRows === undefined ? [{
                         market_key: '1X2',
                         conviction: 'ALTA',
@@ -398,11 +402,77 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
     assertHumanText(text);
 });
 
+test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y devueltas', async () => {
+    const recentPrematchRows = [
+        {
+            id: 'void-row', home_team: 'Almería', away_team: 'Eibar', market: 'DNB',
+            selection: 'HOME', line: null, odds: 2.05, probability: 0.51, status: 'void'
+        },
+        {
+            id: 'lost-row', home_team: 'Celta', away_team: 'Getafe', market: 'OVER_UNDER',
+            selection: 'OVER', line: 2.5, odds: null, probability: 0.63, status: 'lost'
+        },
+        {
+            id: 'won-row', home_team: 'Arsenal', away_team: 'Chelsea', market: '1X2',
+            selection: 'HOME', line: null, odds: 1.4, probability: 0.74, status: 'won'
+        }
+    ];
+    const harness = createHarness({
+        historyRows: [],
+        prematchHistoryRows: [{
+            market: '1X2', won_count: 1, decided_count: 1, void_count: 0, estimated_avg: 0.74
+        }],
+        recentPrematchRows
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    const text = harness.sent.at(-1).text;
+    assert.match(text, /<b>Últimas jugadas cerradas<\/b>/);
+    assert.match(text, /⚪ Almería vs Eibar · Gana Almería \(si empatan se devuelve\) · cuota 2\.05 \(51%\)/);
+    assert.match(text, /❌ Celta vs Getafe · Más de 2\.5 goles \(63%\)/);
+    assert.match(text, /✅ Arsenal vs Chelsea · Gana Arsenal · cuota 1\.40 \(74%\)/);
+    assert.doesNotMatch(text, /OVER_UNDER|\bDNB\b|BAJA|EVITAR/);
+
+    const recentQuery = harness.dbCalls.find(([kind, sql]) => kind === 'query'
+        && /ORDER BY settled_at DESC/.test(sql))?.[1] || '';
+    assert.match(recentQuery, /conviction IN \('ALTA', 'MEDIA'\)/);
+    assert.match(recentQuery, /status IN \('won', 'lost', 'void'\)/);
+    assert.match(recentQuery, /ORDER BY settled_at DESC, kickoff_at DESC, id DESC/);
+    assert.match(recentQuery, /LIMIT 10/);
+
+    const queryDb = new DatabaseSync(':memory:');
+    try {
+        queryDb.exec(`
+            CREATE TABLE prematch_predictions (
+                id TEXT, home_team TEXT, away_team TEXT, market TEXT, selection TEXT,
+                line REAL, odds REAL, probability REAL, status TEXT, conviction TEXT,
+                settled_at TEXT, kickoff_at TEXT
+            );
+            INSERT INTO prematch_predictions VALUES
+                ('void-row', 'Almería', 'Eibar', 'DNB', 'HOME', NULL, 2.05, 0.51, 'void', 'MEDIA', '2026-12-03T03:00:00.000Z', '2026-12-03T01:00:00.000Z'),
+                ('lost-row', 'Celta', 'Getafe', 'OVER_UNDER', 'OVER', 2.5, NULL, 0.63, 'lost', 'ALTA', '2026-12-03T02:00:00.000Z', '2026-12-03T00:00:00.000Z'),
+                ('won-row', 'Arsenal', 'Chelsea', '1X2', 'HOME', NULL, 1.4, 0.74, 'won', 'ALTA', '2026-12-03T01:00:00.000Z', '2026-12-02T23:00:00.000Z'),
+                ('low-row', 'Descartado', 'Local', '1X2', 'HOME', NULL, 1.9, 0.99, 'won', 'BAJA', '2026-12-03T04:00:00.000Z', '2026-12-03T02:00:00.000Z'),
+                ('avoid-row', 'Evitado', 'Visitante', '1X2', 'AWAY', NULL, 2.1, 0.05, 'lost', 'EVITAR', '2026-12-03T05:00:00.000Z', '2026-12-03T03:00:00.000Z');
+        `);
+        const sqlRows = queryDb.prepare(recentQuery).all();
+        assert.deepEqual(sqlRows.map(row => row.id), ['void-row', 'lost-row', 'won-row']);
+    } finally {
+        queryDb.close();
+    }
+    assertHumanText(text);
+});
+
 test('/historial explica claramente los mercados con todas las jugadas devueltas', async () => {
     const harness = createHarness({
         historyRows: [],
         prematchHistoryRows: [{
             market: 'DNB',
+            won_count: 0,
+            decided_count: 0,
+            void_count: 1,
+            estimated_avg: null
+        }, {
+            market: 'BTTS',
             won_count: 0,
             decided_count: 0,
             void_count: 2,
@@ -411,7 +481,8 @@ test('/historial explica claramente los mercados con todas las jugadas devueltas
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     const text = harness.sent.at(-1).text;
-    assert.match(text, /- Sin empate: 2 devueltas por empate \(sin ganadas ni perdidas aún\)/);
+    assert.match(text, /- Sin empate: 1 devuelta por empate \(sin ganadas ni perdidas aún\)/);
+    assert.match(text, /- Ambos equipos anotan: 2 devueltas \(sin ganadas ni perdidas aún\)/);
     assertHumanText(text);
 });
 

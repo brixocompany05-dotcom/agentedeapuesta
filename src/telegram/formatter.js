@@ -609,5 +609,6 @@ module.exports = {
     humanLeagueName,
     localTimeText,
     marketName,
+    percent,
     selectionName
 };
