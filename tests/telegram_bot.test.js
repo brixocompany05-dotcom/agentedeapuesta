@@ -353,17 +353,24 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
         historyRows: [],
         prematchHistoryRows: [{
             market: 'OVER_UNDER',
-            closed: 3,
+            closed: 2,
             won: 1,
             lost: 1,
-            void: 1,
-            avg_probability: 0.65
+            void: 0,
+            actual_rate: 0.5,
+            estimated_avg: 0.75
         }]
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     const text = harness.sent.at(-1).text;
     assert.match(text, /Prepartido por mercado/);
-    assert.match(text, /Total de goles: 3 jugadas cerradas; acierto real 50\.0% frente a 65\.0% promedio estimado \(1 anuladas\)/);
+    assert.match(text, /Total de goles: 2 jugadas cerradas; acierto real 50\.0% frente a 75\.0% promedio estimado \(0 anuladas\)/);
+    const prematchSummaryQuery = harness.dbCalls.find(([kind, sql]) => kind === 'query'
+        && /AS estimated_avg/.test(sql))?.[1] || '';
+    assert.match(prematchSummaryQuery,
+        /SUM\(CASE WHEN status = 'won' THEN 1 ELSE 0 END\) \* 1\.0\s*\/ NULLIF\(SUM\(CASE WHEN status IN \('won', 'lost'\) THEN 1 ELSE 0 END\), 0\) AS actual_rate/);
+    assert.match(prematchSummaryQuery,
+        /AVG\(CASE WHEN status IN \('won', 'lost'\) THEN probability ELSE NULL END\) AS estimated_avg/);
     assertHumanText(text);
 });
 

@@ -683,7 +683,9 @@ function createBotHandler(dependencies = {}) {
                            SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won,
                            SUM(CASE WHEN status = 'lost' THEN 1 ELSE 0 END) AS lost,
                            SUM(CASE WHEN status = 'void' THEN 1 ELSE 0 END) AS void,
-                           AVG(CASE WHEN status IN ('won', 'lost') THEN probability END) AS avg_probability
+                           SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) * 1.0
+                               / NULLIF(SUM(CASE WHEN status IN ('won', 'lost') THEN 1 ELSE 0 END), 0) AS actual_rate,
+                           AVG(CASE WHEN status IN ('won', 'lost') THEN probability ELSE NULL END) AS estimated_avg
                     FROM prematch_predictions
                     WHERE status IN ('won', 'lost', 'void')
                     GROUP BY market
@@ -732,11 +734,13 @@ function createBotHandler(dependencies = {}) {
                 for (const row of prematchRows) {
                     const won = Number(row.won) || 0;
                     const lost = Number(row.lost) || 0;
-                    const resolved = won + lost;
                     const closed = Number(row.closed) || 0;
-                    const accuracy = resolved ? `${(100 * won / resolved).toFixed(1)}%` : 'sin datos';
-                    const average = row.avg_probability === null || row.avg_probability === undefined
-                        ? null : Number(row.avg_probability);
+                    const actualRate = row.actual_rate === null || row.actual_rate === undefined
+                        ? null : Number(row.actual_rate);
+                    const accuracy = actualRate !== null && Number.isFinite(actualRate)
+                        ? `${(100 * actualRate).toFixed(1)}%` : 'sin datos';
+                    const average = row.estimated_avg === null || row.estimated_avg === undefined
+                        ? null : Number(row.estimated_avg);
                     const estimated = average !== null && Number.isFinite(average)
                         ? `${(100 * average).toFixed(1)}%` : 'sin datos';
                     const voided = Number(row.void) || 0;
