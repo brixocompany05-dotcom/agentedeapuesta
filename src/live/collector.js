@@ -30,7 +30,7 @@ const ESPN = require('../providers/espn_cliente');
 const { estimatePrematch } = require('../engine/prematch_model');
 const { estimateLive } = require('../engine/live_model');
 const { buildVerdict } = require('../engine/verdict');
-const { liveGoalLineMetadata } = require('./settlement');
+const { liveGoalLineMetadata, settlePendingPrematchPredictions } = require('./settlement');
 
 const P1 = new Set([
     'eng.1', 'esp.1', 'ita.1', 'ger.1', 'fra.1',
@@ -1500,6 +1500,20 @@ async function runCycle(dbConn, opts = {}) {
         snapshotsWritten += pending.length;
     } catch (err) {
         errors.push(`pending: ${err.message}`);
+    }
+
+    try {
+        const settledPrematch = await settlePendingPrematchPredictions(dbConn, {
+            db,
+            espn: opts.espn || ESPN,
+            now: opts.now,
+            deadline
+        });
+        notes.prematch_predictions_settled = settledPrematch.settled;
+        notes.prematch_matches_checked = settledPrematch.checked_matches;
+        if (settledPrematch.errors) notes.prematch_settlement_errors = settledPrematch.errors;
+    } catch (err) {
+        errors.push(`prematch_settlement: ${err.message}`);
     }
 
     const finishedAt = nowIso();

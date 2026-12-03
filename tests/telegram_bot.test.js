@@ -78,6 +78,8 @@ function createHarness({
     hasPick = true,
     fixtures: suppliedFixtures,
     historyRows,
+    prematchHistoryRows = [],
+    persistPrematchPredictions,
     topTimeoutMs,
     analysisDelayMs = 0,
     neverResolveAnalysis = false,
@@ -163,7 +165,8 @@ function createHarness({
                 } finally {
                     activeAnalysis--;
                 }
-            }
+            },
+            ...(persistPrematchPredictions ? { persistPrematchPredictions } : {})
         },
         db: {
             async openDb(options) {
@@ -172,6 +175,7 @@ function createHarness({
             },
             async query(_connection, sql) {
                 dbCalls.push(['query', sql]);
+                if (/FROM\s+prematch_predictions/i.test(sql)) return { rows: prematchHistoryRows };
                 return { rows: historyRows === undefined ? [{
                         market_key: '1X2',
                         conviction: 'ALTA',
@@ -330,6 +334,45 @@ test('history formats singular counts correctly and handles zero rows without pe
     await single.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     assert.match(single.sent.at(-1).text, /1 resultado, 1 acierto, 0 fallos, 0 anulados/);
     assertHumanText(single.sent.at(-1).text);
+});
+
+test('/historial compara aciertos y promedio estimado de prepartido por mercado', async () => {
+    const harness = createHarness({
+        historyRows: [],
+        prematchHistoryRows: [{
+            market: 'OVER_UNDER',
+            closed: 3,
+            won: 1,
+            lost: 1,
+            void: 1,
+            avg_probability: 0.65
+        }]
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    const text = harness.sent.at(-1).text;
+    assert.match(text, /Prepartido por mercado/);
+    assert.match(text, /Total de goles: 3 jugadas cerradas; acierto real 50\.0% frente a 65\.0% promedio estimado \(1 anuladas\)/);
+    assertHumanText(text);
+});
+
+test('/top y /tickets delegan el guardado prematch sin esperar la escritura', async () => {
+    const calls = [];
+    const harness = createHarness({
+        persistPrematchPredictions: async analyzed => {
+            calls.push(analyzed);
+            return new Promise(() => {});
+        }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/top' } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, 1);
+    assert.ok(calls[0].every(item => item.verdict.mode === 'prematch'));
+    assert.ok(calls[0].length > 0);
+
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls.length, 2);
+    assert.ok(calls[1].every(item => item.verdict.mode === 'prematch'));
 });
 
 test('callback acknowledgement is sent before scoreboard or analysis work', async () => {

@@ -175,6 +175,83 @@ function settleByMarket(marketKey, selection, line, scores) {
     return _void(odds);
 }
 
+/**
+ * Liquida pronosticos prepartido abiertos cuando ESPN confirma el cierre
+ * y han pasado al menos dos horas desde el inicio programado.
+ */
+async function settlePendingPrematchPredictions(conn, options = {}) {
+    const database = options.db || require('../db/db');
+    const espn = options.espn || require('../providers/espn_cliente');
+    const nowMs = typeof options.now === 'function' ? Number(options.now()) : Date.now();
+    const cutoff = new Date(nowMs - 2 * 60 * 60 * 1000).toISOString();
+    const predictions = await database.getPendingPrematchPredictions(
+        conn,
+        cutoff,
+        options.limit || 100
+    );
+    const byMatch = new Map();
+    for (const prediction of predictions || []) {
+        const key = String(prediction.match_id || '');
+        if (!key) continue;
+        if (!byMatch.has(key)) byMatch.set(key, []);
+        byMatch.get(key).push(prediction);
+    }
+
+    const summary = { checked_matches: 0, settled: 0, deferred: 0, errors: 0 };
+    for (const [matchId, rows] of byMatch) {
+        if (summary.checked_matches >= Math.max(1, Number(options.maxMatches) || 6)) break;
+        if (options.deadline && Date.now() > options.deadline) break;
+        summary.checked_matches++;
+        let info;
+        try {
+            info = await espn.obtenerResumenEnVivoESPN(matchId, {
+                usarFiveDollar: false,
+                omitirExtrasLentos: true,
+                omitirAlineaciones: true
+            });
+        } catch (_) {
+            summary.errors++;
+            continue;
+        }
+        if (!info) {
+            summary.deferred++;
+            continue;
+        }
+
+        const state = String(info.estado || '');
+        const abandoned = /abandon|postpon|cancel|suspend/i.test(state);
+        const extraTime = /\b(AET|ET|Pens|Penalties|Shootout)\b/i.test(state);
+        const home = info.local?.goles === null || info.local?.goles === undefined
+            ? null : Number(info.local.goles);
+        const away = info.visitante?.goles === null || info.visitante?.goles === undefined
+            ? null : Number(info.visitante.goles);
+        const validScore = Number.isInteger(home) && home >= 0 && Number.isInteger(away) && away >= 0;
+        if (!abandoned && (!info.esFinal || extraTime || !validScore)) {
+            summary.deferred++;
+            continue;
+        }
+
+        for (const prediction of rows) {
+            const result = abandoned || extraTime
+                ? _void(prediction.odds)
+                : settleByMarket(prediction.market, prediction.selection, prediction.line, {
+                    ft90Home: home,
+                    ft90Away: away,
+                    marketOdds: prediction.odds
+                });
+            const update = await database.settlePrematchPrediction(
+                conn,
+                prediction.id,
+                result.status,
+                result.profit_1u,
+                new Date(nowMs).toISOString()
+            );
+            summary.settled += Number(update?.changes) || 0;
+        }
+    }
+    return summary;
+}
+
 module.exports = {
     settleM1,
     settleM2,
@@ -182,5 +259,6 @@ module.exports = {
     settleAbandoned,
     liveGoalDelta,
     liveGoalLineMetadata,
-    settleByMarket
+    settleByMarket,
+    settlePendingPrematchPredictions
 };

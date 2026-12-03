@@ -188,6 +188,132 @@ function marketPicks(verdict) {
     return picks.length ? picks : (Array.isArray(verdict?.top_picks) ? verdict.top_picks : []);
 }
 
+function prematchQuoteGroup(verdict, pick) {
+    const root = verdict?.available_market_odds;
+    if (!root || typeof root !== 'object') return [];
+    const odds = root.live || root;
+    const line = Number(pick.line ?? 0);
+    const quotes = [...(odds.markets || []), ...(odds.snapshotMarkets || [])]
+        .filter(item => item && item.derived !== true
+            && item.market_key === pick.market_key
+            && Number(item.line ?? 0) === line
+            && Number(item.price) > 1)
+        .sort((left, right) => (right.phase === 'closing' ? 1 : 0) - (left.phase === 'closing' ? 1 : 0));
+    const bySelection = new Map();
+    for (const quote of quotes) {
+        const selection = String(quote.selection || '').toUpperCase();
+        if (selection && !bySelection.has(selection)) bySelection.set(selection, Number(quote.price));
+    }
+    if (bySelection.size >= 2) return [...bySelection].map(([selection, price]) => ({ selection, price }));
+
+    const opening = odds.apertura || odds;
+    const fallback = [];
+    if (pick.market_key === '1X2') {
+        for (const [selection, keys] of Object.entries({ HOME: ['H', 'HOME', 'home'], DRAW: ['D', 'DRAW', 'draw'], AWAY: ['A', 'AWAY', 'away'] })) {
+            const value = keys.map(key => opening[key]).find(price => Number(price) > 1);
+            if (value !== undefined) fallback.push({ selection, price: Number(value) });
+        }
+    } else if (pick.market_key === 'BTTS') {
+        for (const [selection, keys] of Object.entries({ YES: ['bttsSi', 'btts_yes'], NO: ['bttsNo', 'btts_no'] })) {
+            const value = keys.map(key => opening[key]).find(price => Number(price) > 1);
+            if (value !== undefined) fallback.push({ selection, price: Number(value) });
+        }
+    } else if (pick.market_key === 'OVER_UNDER') {
+        const lineKey = String(line);
+        const exactLine = (opening.totalesPorLinea || opening.fiveDollarTotalesPorLinea || {})[lineKey]
+            || (opening.totalesPorLinea || opening.fiveDollarTotalesPorLinea || {})[lineKey.replace('.', '_')];
+        const publishedLine = Number(opening.line ?? opening.lineaTotales ?? opening.lineaOverUnder);
+        if (exactLine || publishedLine === line) {
+            for (const [selection, keys] of Object.entries({ OVER: ['Over', 'over'], UNDER: ['Under', 'under'] })) {
+                const value = keys.map(key => exactLine?.[key] ?? opening[key]).find(price => Number(price) > 1);
+                if (value !== undefined) fallback.push({ selection, price: Number(value) });
+            }
+        }
+    }
+    return fallback.length >= 2 ? fallback : [];
+}
+
+function fairOddsMarketForPick(verdict, pick) {
+    const group = prematchQuoteGroup(verdict, pick);
+    const selection = String(pick.selection || '').toUpperCase();
+    const chosen = group.find(quote => quote.selection === selection);
+    if (!chosen || group.length < 2 || group.length > 3) return null;
+    const impliedTotal = group.reduce((sum, quote) => sum + (1 / quote.price), 0);
+    if (!Number.isFinite(impliedTotal) || impliedTotal <= 0) return null;
+    return Number((chosen.price * impliedTotal).toFixed(6));
+}
+
+function isoDate(value) {
+    const date = value instanceof Date ? value : new Date(value || '');
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+/** Guarda una sola copia de cada probabilidad prematch analizada por /top o /tickets. */
+async function persistPrematchPredictions(analyzed, dependencies = {}) {
+    const database = dependencies.db || db;
+    const now = dependencies.now || (() => Date.now());
+    const createdAt = new Date(now()).toISOString();
+    const rows = [];
+    for (const item of Array.isArray(analyzed) ? analyzed : []) {
+        const verdict = item?.verdict;
+        const fixture = item?.fixture || {};
+        if (!verdict || verdict.mode !== 'prematch' || !verdict.match_id) continue;
+        const kickoffAt = isoDate(verdict.match?.kickoff || fixture.fecha);
+        if (!kickoffAt || Date.parse(kickoffAt) <= Date.parse(createdAt)) continue;
+        const homeValue = verdict.match?.home;
+        const awayValue = verdict.match?.away;
+        const homeTeam = String((typeof homeValue === 'string' ? homeValue : homeValue?.name)
+            || fixture.local?.nombre || '').trim();
+        const awayTeam = String((typeof awayValue === 'string' ? awayValue : awayValue?.name)
+            || fixture.visitante?.nombre || '').trim();
+        if (!homeTeam || !awayTeam) continue;
+        for (const pick of marketPicks(verdict)) {
+            const probability = Number(pick?.probability);
+            if (!pick?.market_key || !pick?.selection || !Number.isFinite(probability)
+                || probability < 0 || probability > 1) continue;
+            const line = pick.line === null || pick.line === undefined || pick.line === ''
+                ? null : Number(pick.line);
+            if (line !== null && !Number.isFinite(line)) continue;
+            const odds = Number(pick.market_odds);
+            const row = {
+                match_id: String(verdict.match_id),
+                league_slug: String(verdict.match?.leagueSlug || fixture.ligaId || 'unknown'),
+                home_team: homeTeam,
+                away_team: awayTeam,
+                kickoff_at: kickoffAt,
+                market: String(pick.market_key),
+                selection: String(pick.selection),
+                line,
+                probability,
+                odds: Number.isFinite(odds) && odds > 1 ? odds : null,
+                fair_odds_market: fairOddsMarketForPick(verdict, pick),
+                conviction: pick.conviction || null,
+                model_version: String(verdict.model_version || 'multimarket-v1'),
+                data_quality: verdict.data_quality || null,
+                status: 'open',
+                profit_1u: null,
+                settled_at: null,
+                created_at: createdAt
+            };
+            row.id = database.prematchPredictionId(row);
+            rows.push(row);
+        }
+    }
+    if (!rows.length) return { inserted: 0, candidates: 0 };
+
+    const conn = await database.openDb();
+    try {
+        let inserted = 0;
+        for (const row of rows) {
+            const result = await database.insertPrematchPrediction(conn, row);
+            inserted += Number(result?.changes) || 0;
+        }
+        return { inserted, candidates: rows.length };
+    } finally {
+        await conn.close();
+    }
+}
+
 function localDateFor(value, timeZone = process.env.LA_TIMEZONE || 'America/Lima') {
     const date = value ? new Date(value) : new Date();
     if (!Number.isFinite(date.getTime())) return new Date().toISOString().slice(0, 10);
@@ -751,5 +877,6 @@ module.exports = {
     exactOddsForPick,
     mergePrematchMarketOdds,
     attachMarketEdges,
-    compareTopPicks
+    compareTopPicks,
+    persistPrematchPredictions
 };

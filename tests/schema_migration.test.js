@@ -255,11 +255,25 @@ test('la migracion es idempotente: repetarla no cambia nada', async () => {
     const conn = await db.openDb(file);
     try {
         const before = await columnsOf(conn, 'snapshot_markets');
+        const prematchBefore = await columnsOf(conn, 'prematch_predictions');
         await db.initSchema(conn);
         await db.initSchema(conn);
         await db.ensureSchema(conn);
         const after = await columnsOf(conn, 'snapshot_markets');
+        const prematchAfter = await columnsOf(conn, 'prematch_predictions');
         assert.deepEqual(after.sort(), before.sort());
+        assert.deepEqual(prematchAfter.sort(), prematchBefore.sort());
+        for (const column of [
+            'id', 'match_id', 'league_slug', 'home_team', 'away_team', 'kickoff_at',
+            'market', 'selection', 'line', 'probability', 'odds', 'fair_odds_market',
+            'conviction', 'model_version', 'data_quality', 'status', 'profit_1u',
+            'settled_at', 'created_at'
+        ]) {
+            assert.ok(prematchAfter.includes(column), `falta prematch_predictions.${column}`);
+        }
+        const dedupeIndex = await db.query(conn,
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_prematch_predictions_dedupe'");
+        assert.match(dedupeIndex.rows[0].sql, /COALESCE\(line,\s*-1\)/i);
         assert.equal((await db.summary(conn)).predictions, 1);
     } finally {
         await conn.close();

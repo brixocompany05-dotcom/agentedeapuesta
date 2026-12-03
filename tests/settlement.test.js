@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const S = require('../src/live/settlement');
+const db = require('../src/db/db');
 
 test('M1 gana con un gol más y pierde si el total queda igual a la línea', () => {
     assert.deepEqual(S.settleM1(1.5, 2, 0), { status: 'won', profit_1u: null });
@@ -91,4 +92,66 @@ test('liquida 1X2, doble oportunidad, DNB, BTTS y totales con push correcto', ()
     assert.deepEqual(S.settleByMarket('DNB', 'HOME', 0, {
         ft90Home: 1, ft90Away: 1
     }), { status: 'void', profit_1u: 0 });
+});
+
+test('liquidacion prematch consulta ESPN y cierra ganadas, perdidas y anuladas tras dos horas', async () => {
+    const conn = await db.openDb({ dbPath: ':memory:' });
+    const now = Date.parse('2026-12-02T12:00:00.000Z');
+    const rows = [
+        { match_id: 'prematch-win', market: '1X2', selection: 'HOME', line: null, odds: 1.8 },
+        { match_id: 'prematch-loss', market: '1X2', selection: 'HOME', line: null, odds: 1.9 },
+        { match_id: 'prematch-void', market: 'BTTS', selection: 'YES', line: null, odds: 2 }
+    ];
+    for (const [index, row] of rows.entries()) {
+        const prediction = {
+            ...row,
+            id: db.prematchPredictionId({ ...row, model_version: 'multimarket-v1' }),
+            league_slug: 'eng.1',
+            home_team: 'Local',
+            away_team: 'Visita',
+            kickoff_at: new Date(now - 3 * 60 * 60 * 1000).toISOString(),
+            probability: 0.6,
+            fair_odds_market: null,
+            conviction: 'ALTA',
+            model_version: 'multimarket-v1',
+            data_quality: 'complete',
+            status: 'open',
+            profit_1u: null,
+            settled_at: null,
+            created_at: new Date(now - 4 * 60 * 60 * 1000 + index).toISOString()
+        };
+        await db.insertPrematchPrediction(conn, prediction);
+    }
+    const espn = {
+        async obtenerResumenEnVivoESPN(matchId) {
+            if (matchId === 'prematch-win') return {
+                esFinal: true, estado: 'FT', local: { goles: 2 }, visitante: { goles: 1 }
+            };
+            if (matchId === 'prematch-loss') return {
+                esFinal: true, estado: 'FT', local: { goles: 0 }, visitante: { goles: 1 }
+            };
+            return {
+                esFinal: false, estado: 'Postponed', local: { goles: null }, visitante: { goles: null }
+            };
+        }
+    };
+    try {
+        const result = await S.settlePendingPrematchPredictions(conn, { db, espn, now: () => now });
+        assert.deepEqual(result, { checked_matches: 3, settled: 3, deferred: 0, errors: 0 });
+        const settled = await db.query(conn,
+            'SELECT match_id, status, profit_1u, settled_at FROM prematch_predictions ORDER BY match_id');
+        assert.deepEqual(settled.rows.map(row => [row.match_id, row.status]), [
+            ['prematch-loss', 'lost'],
+            ['prematch-void', 'void'],
+            ['prematch-win', 'won']
+        ]);
+        assert.equal(Number(settled.rows.find(row => row.match_id === 'prematch-win').profit_1u), 0.8);
+        assert.equal(Number(settled.rows.find(row => row.match_id === 'prematch-loss').profit_1u), -1);
+        assert.equal(Number(settled.rows.find(row => row.match_id === 'prematch-void').profit_1u), 0);
+        assert.ok(settled.rows.every(row => row.settled_at));
+        const repeated = await S.settlePendingPrematchPredictions(conn, { db, espn, now: () => now });
+        assert.equal(repeated.settled, 0);
+    } finally {
+        await conn.close();
+    }
 });

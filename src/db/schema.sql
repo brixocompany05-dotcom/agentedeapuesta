@@ -177,6 +177,30 @@ CREATE TABLE IF NOT EXISTS model_predictions (
   created_at      TEXT NOT NULL
 );
 
+-- Pronósticos prepartido originados por /top y /tickets. Se mantienen
+-- separados de model_predictions, que sigue ligado a snapshots en vivo.
+CREATE TABLE IF NOT EXISTS prematch_predictions (
+  id                TEXT PRIMARY KEY,
+  match_id          TEXT NOT NULL,
+  league_slug       TEXT NOT NULL,
+  home_team         TEXT NOT NULL,
+  away_team         TEXT NOT NULL,
+  kickoff_at        TEXT NOT NULL,
+  market            TEXT NOT NULL,
+  selection         TEXT NOT NULL,
+  line              REAL,
+  probability       REAL NOT NULL,
+  odds              REAL,
+  fair_odds_market  REAL,
+  conviction        TEXT,
+  model_version     TEXT NOT NULL,
+  data_quality      TEXT,
+  status            TEXT NOT NULL DEFAULT 'open',
+  profit_1u         REAL,
+  settled_at        TEXT,
+  created_at        TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS alerts (
   alert_id          TEXT PRIMARY KEY,
   prediction_id     TEXT NOT NULL,
@@ -268,6 +292,12 @@ CREATE INDEX IF NOT EXISTS idx_snap_period
   ON snapshots(match_id, period, minute);
 CREATE INDEX IF NOT EXISTS idx_pred_market
   ON model_predictions(market_key, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_prematch_predictions_dedupe
+  ON prematch_predictions(match_id, market, selection, COALESCE(line, -1), model_version);
+CREATE INDEX IF NOT EXISTS idx_prematch_predictions_pending
+  ON prematch_predictions(status, kickoff_at);
+CREATE INDEX IF NOT EXISTS idx_prematch_predictions_history
+  ON prematch_predictions(status, market, created_at);
 CREATE INDEX IF NOT EXISTS idx_alert_status
   ON alerts(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_alert_match

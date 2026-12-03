@@ -194,6 +194,16 @@ const SCHEMA_COLUMNS = {
         ['settlement_basis', 'TEXT'],
         ['profit_1u', 'REAL'],
     ],
+    prematch_predictions: [
+        ['line', 'REAL'],
+        ['odds', 'REAL'],
+        ['fair_odds_market', 'REAL'],
+        ['conviction', 'TEXT'],
+        ['data_quality', 'TEXT'],
+        ["status", "TEXT NOT NULL DEFAULT 'open'"],
+        ['profit_1u', 'REAL'],
+        ['settled_at', 'TEXT'],
+    ],
     alerts: [
         ['fair_odds', 'REAL'],
         ['min_odds', 'REAL'],
@@ -677,6 +687,49 @@ async function upsertPrediction(conn, row) {
     return upsert(conn, 'model_predictions', row, ['prediction_id']);
 }
 
+function prematchPredictionId(row) {
+    const line = row.line === null || row.line === undefined ? -1 : Number(row.line);
+    return crypto.createHash('sha256')
+        .update([
+            String(row.match_id), String(row.market), String(row.selection),
+            String(line), String(row.model_version)
+        ].join('|'))
+        .digest('hex');
+}
+
+/** Inserta una prediccion prematch solo si no existe la misma señal/modelo. */
+async function insertPrematchPrediction(conn, row) {
+    const cols = Object.keys(row).filter(key => row[key] !== undefined);
+    if (!cols.length) throw new Error('insert prematch_predictions: fila vacía');
+    return query(conn, `
+        INSERT INTO prematch_predictions (${cols.join(', ')})
+        VALUES (${cols.map(() => '?').join(', ')})
+        ON CONFLICT DO NOTHING
+    `, cols.map(key => _clean(row[key])));
+}
+
+async function getPendingPrematchPredictions(conn, cutoffIso, limit = 30) {
+    const safeLimit = Math.max(1, Math.min(100, Math.trunc(Number(limit) || 30)));
+    return _rows(conn, `
+        SELECT id, match_id, kickoff_at, market, selection, line, odds
+        FROM prematch_predictions
+        WHERE status = 'open' AND kickoff_at <= ?
+        ORDER BY kickoff_at ASC, match_id ASC
+        LIMIT ${safeLimit}
+    `, [String(cutoffIso)]);
+}
+
+async function settlePrematchPrediction(conn, id, status, profit1u, settledAt) {
+    if (!['won', 'lost', 'void'].includes(status)) {
+        throw new Error(`invalid prematch prediction status: ${status}`);
+    }
+    return query(conn, `
+        UPDATE prematch_predictions
+        SET status = ?, profit_1u = ?, settled_at = ?
+        WHERE id = ? AND status = 'open'
+    `, [status, profit1u, String(settledAt || nowIso()), String(id)]);
+}
+
 /**
  * Idempotente por la PK real de snapshot_markets:
  * (snapshot_id, market_key, selection, bookmaker).
@@ -1109,6 +1162,10 @@ module.exports = {
     upsertMatch,
     upsertSnapshot,
     upsertPrediction,
+    prematchPredictionId,
+    insertPrematchPrediction,
+    getPendingPrematchPredictions,
+    settlePrematchPrediction,
     upsertMarket,
     ensureModelRegistry,
     getModelRegistry,

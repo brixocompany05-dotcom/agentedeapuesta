@@ -2,7 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const service = require('../src/engine/service');
+const database = require('../src/db/db');
 
 function context(matchId, state = 'pre') {
     return {
@@ -105,4 +109,82 @@ test('analyzeTodayMatches skips finished fixtures', async () => {
     const result = await service.analyzeTodayMatches({ date: '2026-11-28' }, { espn });
     assert.equal(result.scanned, 1);
     assert.equal(result.matches.every(match => match.match_id === 'scheduled'), true);
+});
+
+test('persistPrematchPredictions guarda todos los mercados, calcula cuota justa y deduplica', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'la-prematch-predictions-'));
+    const dbPath = path.join(dir, 'prematch.sqlite');
+    const now = Date.now();
+    const pick = (market_key, selection, probability, line = null, market_odds = null) => ({
+        market_key, selection, probability, line, market_odds, conviction: 'ALTA'
+    });
+    const verdict = {
+        match_id: 'prematch-100',
+        mode: 'prematch',
+        model_version: 'multimarket-v1',
+        data_quality: 'complete',
+        match: {
+            leagueSlug: 'eng.1',
+            home: 'Arsenal',
+            away: 'Chelsea',
+            kickoff: new Date(now + 24 * 60 * 60 * 1000).toISOString()
+        },
+        markets: {
+            '1X2': {
+                HOME: pick('1X2', 'HOME', 0.55, null, 2),
+                DRAW: pick('1X2', 'DRAW', 0.25, null, 3.8),
+                AWAY: pick('1X2', 'AWAY', 0.20, null, 4.5)
+            },
+            DNB: {
+                HOME: pick('DNB', 'HOME', 0.68, null, 1.48),
+                AWAY: pick('DNB', 'AWAY', 0.32, null, 2.9)
+            },
+            BTTS: {
+                YES: pick('BTTS', 'YES', 0.61, null, 1.75),
+                NO: pick('BTTS', 'NO', 0.39, null, 2.05)
+            },
+            OVER_UNDER: {
+                '2.5': {
+                    OVER: pick('OVER_UNDER', 'OVER', 0.57, 2.5, 1.85),
+                    UNDER: pick('OVER_UNDER', 'UNDER', 0.43, 2.5, 2.0)
+                }
+            }
+        },
+        available_market_odds: {
+            markets: [
+                ['1X2', 'HOME', 0, 2], ['1X2', 'DRAW', 0, 3.8], ['1X2', 'AWAY', 0, 4.5],
+                ['DNB', 'HOME', 0, 1.48], ['DNB', 'AWAY', 0, 2.9],
+                ['BTTS', 'YES', 0, 1.75], ['BTTS', 'NO', 0, 2.05],
+                ['OVER_UNDER', 'OVER', 2.5, 1.85], ['OVER_UNDER', 'UNDER', 2.5, 2.0]
+            ].map(([market_key, selection, line, price]) => ({ market_key, selection, line, price }))
+        }
+    };
+    const analyzed = [{
+        fixture: { id: 'prematch-100', ligaId: 'eng.1', local: { nombre: 'Arsenal' }, visitante: { nombre: 'Chelsea' } },
+        verdict
+    }];
+    const db = { ...database, openDb: () => database.openDb({ dbPath }) };
+    try {
+        const first = await service.persistPrematchPredictions(analyzed, { db, now: () => now });
+        const second = await service.persistPrematchPredictions(analyzed, { db, now: () => now + 1000 });
+        assert.equal(first.candidates, 9);
+        assert.equal(first.inserted, 9);
+        assert.equal(second.candidates, 9);
+        assert.equal(second.inserted, 0);
+
+        const conn = await database.openDb({ dbPath });
+        try {
+            const rows = await database.query(conn,
+                'SELECT market, selection, line, probability, odds, fair_odds_market, status FROM prematch_predictions ORDER BY market, selection');
+            assert.equal(rows.rows.length, 9);
+            const home = rows.rows.find(row => row.market === '1X2' && row.selection === 'HOME');
+            assert.equal(Number(home.odds), 2);
+            assert.equal(Number(home.fair_odds_market), 1.97076);
+            assert.equal(home.status, 'open');
+        } finally {
+            await conn.close();
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

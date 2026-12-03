@@ -313,6 +313,19 @@ function createBotHandler(dependencies = {}) {
             () => predictor.analyzeMatch(input));
     }
 
+    function persistPrematchInBackground(analyzed) {
+        if (typeof predictor.persistPrematchPredictions !== 'function') return;
+        const prematch = analyzed.filter(item => item.verdict?.mode === 'prematch');
+        if (!prematch.length) return;
+        setImmediate(() => {
+            Promise.resolve()
+                .then(() => predictor.persistPrematchPredictions(prematch, { db }))
+                .catch(error => logError(logger, 'telegram_prematch_persist_failed', error, {
+                    analyzed_count: prematch.length
+                }));
+        });
+    }
+
     async function sendAnalysis(chatId, fixture, { editMessageId, currentText, bypassCache = false } = {}) {
         if (typeof telegram.sendChatAction === 'function') {
             await telegram.sendChatAction(chatId, 'typing');
@@ -430,6 +443,7 @@ function createBotHandler(dependencies = {}) {
         const { analyzed, result, failed } = await analyzeTodayFixtures(fixtures, {
             event: 'telegram_top_match_failed'
         });
+        persistPrematchInBackground(analyzed);
         const hasHigh = analyzed.some(item => item.verdict.top_picks?.some(pick => pick.conviction === 'ALTA'));
         const wantedConviction = hasHigh ? 'ALTA' : 'MEDIA';
         const qualifying = analyzed.map(item => ({
@@ -540,6 +554,7 @@ function createBotHandler(dependencies = {}) {
         const { analyzed, result, failed } = await analyzeTodayFixtures(fixtures, {
             event: 'telegram_tickets_match_failed'
         });
+        persistPrematchInBackground(analyzed);
         const legs = analyzed.flatMap(item => legsFromVerdict(item.verdict));
         const tickets = buildTickets(legs);
         logFunnel({ fixtures, analyzed, legs, tickets, failed, result });
@@ -577,7 +592,8 @@ function createBotHandler(dependencies = {}) {
         await database.ensureSchemaSafe(db, logger);
         const connection = await db.openDb({ readOnly: true });
         try {
-            const result = await db.query(connection, `
+            const [result, prematchResult] = await Promise.all([
+                db.query(connection, `
                 SELECT market_key, conviction,
                        COUNT(*) AS settled,
                        SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won,
@@ -589,25 +605,43 @@ function createBotHandler(dependencies = {}) {
                   AND status IN ('won', 'lost', 'void')
                 GROUP BY market_key, conviction
                 ORDER BY settled DESC, market_key, conviction
-            `);
+                `),
+                db.query(connection, `
+                    SELECT market,
+                           COUNT(*) AS closed,
+                           SUM(CASE WHEN status = 'won' THEN 1 ELSE 0 END) AS won,
+                           SUM(CASE WHEN status = 'lost' THEN 1 ELSE 0 END) AS lost,
+                           SUM(CASE WHEN status = 'void' THEN 1 ELSE 0 END) AS void,
+                           AVG(CASE WHEN status IN ('won', 'lost') THEN probability END) AS avg_probability
+                    FROM prematch_predictions
+                    WHERE status IN ('won', 'lost', 'void')
+                    GROUP BY market
+                    ORDER BY closed DESC, market
+                `)
+            ]);
             const rows = result.rows || [];
-            if (!rows.length) {
+            const prematchRows = prematchResult.rows || [];
+            if (!rows.length && !prematchRows.length) {
                 await telegram.sendMessage(chatId, '<b>Historial de aciertos</b>\nAún no hay partidos con resultado confirmado para estas jugadas.', { parse_mode: 'HTML' });
                 return;
             }
-            const count = key => rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0);
-            const totalSettled = count('settled');
-            const won = count('won');
-            const lost = count('lost');
-            const voided = count('void');
-            const accuracy = won + lost ? `${(100 * won / (won + lost)).toFixed(1)}%` : 'sin datos';
-            const lines = [
-                '<b>Historial de aciertos</b>',
-                `Con resultado confirmado: ${totalSettled} · Aciertos: ${won} · Fallos: ${lost} · Anulados: ${voided}`,
-                `Precisión (sin anulados): ${accuracy}`,
-                '',
-                '<b>Por tipo de jugada</b>'
-            ];
+            const lines = ['<b>Historial de aciertos</b>'];
+            if (!rows.length) {
+                lines.push('Aún no hay partidos con resultado confirmado para las jugadas en vivo.');
+            } else {
+                const count = key => rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0);
+                const totalSettled = count('settled');
+                const won = count('won');
+                const lost = count('lost');
+                const voided = count('void');
+                const accuracy = won + lost ? `${(100 * won / (won + lost)).toFixed(1)}%` : 'sin datos';
+                lines.push(
+                    `Con resultado confirmado: ${totalSettled} · Aciertos: ${won} · Fallos: ${lost} · Anulados: ${voided}`,
+                    `Precisión (sin anulados): ${accuracy}`,
+                    '',
+                    '<b>Por tipo de jugada</b>'
+                );
+            }
             for (const row of rows) {
                 const rowWon = Number(row.won) || 0;
                 const rowLost = Number(row.lost) || 0;
@@ -621,6 +655,22 @@ function createBotHandler(dependencies = {}) {
                     ? `${profitValue > 0 ? '+' : ''}${profitValue.toFixed(2)} unidades`
                     : 'sin datos';
                 lines.push(`• ${escapeHtml(marketName(row.market_key))} · ${escapeHtml(convictionName(row.conviction))}: ${countLabel(row.settled, 'resultado', 'resultados')}, ${countLabel(rowWon, 'acierto', 'aciertos')}, ${countLabel(rowLost, 'fallo', 'fallos')}, ${countLabel(rowVoid, 'anulado', 'anulados')} (${rowAccuracy}; balance ${profit}).`);
+            }
+            if (prematchRows.length) {
+                lines.push('', '<b>Prepartido por mercado</b>');
+                for (const row of prematchRows) {
+                    const won = Number(row.won) || 0;
+                    const lost = Number(row.lost) || 0;
+                    const resolved = won + lost;
+                    const closed = Number(row.closed) || 0;
+                    const accuracy = resolved ? `${(100 * won / resolved).toFixed(1)}%` : 'sin datos';
+                    const average = row.avg_probability === null || row.avg_probability === undefined
+                        ? null : Number(row.avg_probability);
+                    const estimated = average !== null && Number.isFinite(average)
+                        ? `${(100 * average).toFixed(1)}%` : 'sin datos';
+                    const voided = Number(row.void) || 0;
+                    lines.push(`• ${escapeHtml(marketName(row.market))}: ${countLabel(closed, 'jugada cerrada', 'jugadas cerradas')}; acierto real ${accuracy} frente a ${estimated} promedio estimado (${voided} anuladas).`);
+                }
             }
             await telegram.sendMessage(chatId, lines.join('\n'), { parse_mode: 'HTML' });
         } finally {
