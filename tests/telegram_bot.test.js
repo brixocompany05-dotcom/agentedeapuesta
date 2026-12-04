@@ -91,14 +91,18 @@ function createHarness({
     historySettlementTimeoutMs,
     now,
     topTimeoutMs,
+    matchAnalysisTimeoutMs,
     analysisDelayMs = 0,
     neverResolveAnalysis = false,
+    analysisErrors = [],
+    neverResolveMatches = [],
     topPickOverrides = {},
     fiveDollarKey = false,
     fiveDollarFixtures = [],
     analysisDiagnostics = {},
     editNotModified = false,
-    editMediaFailure = false
+    editMediaFailure = false,
+    sendMessageErrorOnce = null
 } = {}) {
     const fixtures = suppliedFixtures || [
         fixture(401, 'Chelsea', 'Crystal Palace'),
@@ -127,6 +131,11 @@ function createHarness({
     const telegram = {
         async sendMessage(chatId, text, options) {
             events.push('sendMessage');
+            if (sendMessageErrorOnce) {
+                const error = sendMessageErrorOnce;
+                sendMessageErrorOnce = null;
+                throw error;
+            }
             const messageId = sent.length + 1;
             sent.push({ chatId, text, options, messageId });
             return { ok: true, result: { message_id: messageId } };
@@ -192,7 +201,12 @@ function createHarness({
                 maxConcurrentAnalysis = Math.max(maxConcurrentAnalysis, activeAnalysis);
                 analyzed.push(input);
                 try {
-                    if (neverResolveAnalysis) await new Promise(() => {});
+                    if (neverResolveAnalysis || neverResolveMatches.includes(String(input.matchId))) {
+                        await new Promise(() => {});
+                    }
+                    if (analysisErrors.includes(String(input.matchId))) {
+                        throw new Error('analysis failed for ' + input.matchId);
+                    }
                     if (analysisDelayMs) await new Promise(resolve => setTimeout(resolve, analysisDelayMs));
                     const result = verdict(input, hasPick, topPickOverrides[String(input.matchId)]);
                     result.five_dollar_diagnostics = analysisDiagnostics[String(input.matchId)]
@@ -237,7 +251,8 @@ function createHarness({
                     }] : historyRows };
             }
         },
-        topTimeoutMs
+        topTimeoutMs,
+        matchAnalysisTimeoutMs
     });
     const fiveDollarCalls = [];
     return { handler, sent, sentPhotos, sentDocuments, edited, editedMedia, editedMarkups, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, logs, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
@@ -665,7 +680,9 @@ test('/historial vuelve a texto limpio cuando el render del PNG falla', async ()
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     assert.equal(harness.sentPhotos.length, 0);
     assert.match(harness.sent.at(-1).text, /Sin empate: 1 devuelta por empate/);
-    assert.ok(harness.logs.some(entry => entry.event === 'history_png_generation_failed'));
+    const pngFailure = harness.logs.find(entry => entry.event === 'history_png_failed');
+    assert.equal(pngFailure.error, 'render failed');
+    assert.match(pngFailure.stack, /render failed/);
     assertHumanText(harness.sent.at(-1).text);
 });
 
@@ -905,6 +922,51 @@ test('/tickets arma tickets combinados con cuota verificada y botones sin duplic
         assert.ok(Buffer.byteLength(button.callback_data, 'utf8') <= 64);
         assert.match(button.callback_data, /^m:/);
     }
+});
+
+test('/tickets conserva los partidos válidos si un análisis individual falla', async () => {
+    const harness = createHarness({
+        analysisErrors: ['402'],
+        topPickOverrides: {
+            '401': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.85 }],
+            '402': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.10 }],
+            '404': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.90 }]
+        }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    const result = harness.sent.at(-1);
+    assert.match(result.text, /Tickets de hoy/);
+    assert.match(result.text, /Gana Chelsea/);
+    assert.ok(!result.text.includes('Gana Manchester City'));
+    assert.ok(harness.logs.some(entry => entry.event === 'telegram_tickets_match_failed'
+        && entry.match_id === '402'));
+    const funnel = harness.logs.find(entry => entry.event === 'tickets_funnel');
+    assert.equal(funnel.analysis_failed_count, 1);
+});
+
+test('/tickets conserva los partidos válidos cuando una consulta de cuotas se cuelga', async () => {
+    const harness = createHarness({
+        neverResolveMatches: ['402'],
+        matchAnalysisTimeoutMs: 10,
+        topPickOverrides: {
+            '401': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.85 }],
+            '402': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.10 }],
+            '404': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.90 }]
+        }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    assert.match(harness.sent.at(-1).text, /Tickets de hoy/);
+    const funnel = harness.logs.find(entry => entry.event === 'tickets_funnel');
+    assert.equal(funnel.analysis_failed_count, 1);
+});
+
+test('/tickets logs the full unexpected command error and replies with its fallback', async () => {
+    const harness = createHarness({ sendMessageErrorOnce: new Error('telegram transport failed') });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    const failure = harness.logs.find(entry => entry.event === 'tickets_command_failed');
+    assert.equal(failure.error, 'telegram transport failed');
+    assert.match(failure.stack, /telegram transport failed/);
+    assert.equal(harness.sent.at(-1).text, 'No pude completar esa consulta. Intentá nuevamente en unos minutos.');
 });
 
 test('/tickets responde claro cuando no hay jugadas con cuota verificada', async () => {

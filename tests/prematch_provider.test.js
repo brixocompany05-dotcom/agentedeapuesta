@@ -299,6 +299,25 @@ test('ESPN resolves a canonical league when the scoreboard supplies a season slu
     assert.equal(context.match.leagueSlug, 'eng.1');
 });
 
+test('ESPN prematch context applies a bounded timeout to each HTTP request', async () => {
+    const options = [];
+    await ESPN.fetchPrematchContext({
+        matchId: 'timeout-context',
+        leagueSlug: 'eng.1',
+        homeTeamId: '363',
+        awayTeamId: '384'
+    }, {
+        timeoutMs: 2500,
+        fetchImpl: async (_url, requestOptions) => {
+            options.push(requestOptions);
+            return { ok: true, status: 200, json: async () => ({}) };
+        }
+    });
+    assert.ok(options.length >= 1);
+    assert.ok(options.every(item => item.signal instanceof AbortSignal));
+    assert.ok(options.every(item => item.signal.aborted === false));
+});
+
 test('ESPN scoreboard requests have a bounded timeout', async () => {
     let requestOptions;
     await ESPN.obtenerPartidosPorFecha('2026-12-02', {

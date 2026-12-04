@@ -542,12 +542,17 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     const fiveDollar = dependencies.fiveDollar || FIVE_DOLLAR;
     const matchId = String(input.matchId || '');
     if (!matchId) throw new Error('matchId is required');
+    const providerOptions = {
+        timeoutMs: 8000,
+        fiveDollarTimeoutMs: 5000,
+        ...(dependencies.providerOptions || {})
+    };
     const context = await espn.fetchPrematchContext({
         matchId,
         leagueSlug: input.leagueSlug,
         homeTeamId: input.homeTeamId,
         awayTeamId: input.awayTeamId
-    }, dependencies.providerOptions || {});
+    }, providerOptions);
     const match = context.match || {};
     const fiveDollarApiAvailable = Boolean(fiveDollar.obtenerFiveDollarApiKey?.());
     const bypassCache = Boolean(input.bypassCache || dependencies.providerOptions?.bypassCache);
@@ -560,7 +565,11 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     const isPrematchFixture = match.state !== 'in' && match.state !== 'post';
     if (fiveDollarApiAvailable && (isPrematchFixture || match.state === 'in')) {
         try {
-            const fixtureOptions = { ...(dependencies.providerOptions || {}), bypassCache };
+            const fixtureOptions = {
+                ...providerOptions,
+                timeoutMs: providerOptions.fiveDollarTimeoutMs,
+                bypassCache
+            };
             const fixtures = await fiveDollar.obtenerFixturesHoy({
                 soloEnVivo: match.state === 'in',
                 fecha: isPrematchFixture ? (input.prematchDate || localDateFor(match.kickoff, timeZone)) : null,

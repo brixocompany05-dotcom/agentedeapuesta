@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const ExcelJS = require('exceljs');
 const {
     GROUPS,
+    MAX_VISIBLE_ROWS,
     prepareHistorySections,
     buildHistorySvg,
     renderHistoryPngBuffer,
@@ -36,6 +37,48 @@ test('historial PNG is valid and report sections stay split into the four market
     const png = await renderHistoryPngBuffer({ rows, summaries, timeZone: 'America/Lima' });
     assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
     assert.ok(png.length > 1024);
+});
+
+test('PNG escapes dynamic text and limits large reports while XLSX keeps every row', async () => {
+    const escapedTeam = 'A&B < > " \' >';
+    const manyRows = Array.from({ length: 30 }, (_, index) => ({
+        id: 'large-' + index,
+        kickoff_at: '2026-12-03T08:00:00Z',
+        home_team: index === 0 ? escapedTeam : 'Equipo ' + index,
+        away_team: 'Visitante ' + index,
+        market: '1X2',
+        selection: 'HOME',
+        odds: 1.8,
+        probability: 0.7,
+        status: 'open'
+    }));
+    const sections = prepareHistorySections(manyRows, [], {
+        timeZone: 'America/Lima', selectedDate: '2026-12-03'
+    });
+    const svg = buildHistorySvg(sections, 'Historial "especial" & <día>');
+    assert.equal(MAX_VISIBLE_ROWS, 25);
+    assert.match(svg, /Mostrando 25 de 30 jugadas · Descargá el Excel para ver todas/);
+    assert.match(svg, /A&amp;B &lt; &gt; &quot; &#39; &gt;/);
+    assert.doesNotMatch(svg, /A&B < >/);
+    assert.ok(!svg.includes('Equipo 29 vs Visitante 29'));
+
+    const png = await renderHistoryPngBuffer({
+        rows: manyRows, timeZone: 'America/Lima', selectedDate: '2026-12-03'
+    });
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+
+    const xlsx = await renderHistoryXlsxBuffer({
+        rows: manyRows, timeZone: 'America/Lima', selectedDate: '2026-12-03'
+    });
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(xlsx);
+    const sheet = workbook.getWorksheet('Historial');
+    const matchNames = [];
+    sheet.eachRow(row => {
+        if (String(row.getCell(2).value || '').startsWith('Equipo ')
+            || String(row.getCell(2).value || '').startsWith('A&B ')) matchNames.push(row.getCell(2).value);
+    });
+    assert.equal(matchNames.length, 30);
 });
 
 test('historial XLSX is readable and contains separate market blocks and status fills', async () => {

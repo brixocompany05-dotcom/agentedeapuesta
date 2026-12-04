@@ -986,8 +986,11 @@ function extractH2H(summary, homeTeamId, awayTeamId) {
 async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamId } = {}, options = {}) {
     if (!matchId) throw new Error('matchId is required');
     const fetchImpl = options.fetchImpl || globalThis.fetch;
+    const requestedTimeout = Number(options.timeoutMs);
+    const timeoutMs = Math.max(1000, Math.min(15000, Number.isFinite(requestedTimeout) && requestedTimeout > 0
+        ? requestedTimeout : 8000));
     const getJson = async url => {
-        const response = await fetchImpl(url);
+        const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
         if (!response?.ok) throw new Error(`ESPN HTTP ${response?.status || 'no_response'}`);
         return response.json();
     };

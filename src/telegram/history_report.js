@@ -1,11 +1,18 @@
 'use strict';
 
 const path = require('node:path');
+const fs = require('node:fs');
 const { Resvg } = require('@resvg/resvg-js');
 const ExcelJS = require('exceljs');
 const { selectionName } = require('./formatter');
 
-const FONT_PATH = path.join(__dirname, 'assets', 'DejaVuSans.ttf');
+const FONT_CANDIDATES = [
+    path.resolve(__dirname, 'assets', 'DejaVuSans.ttf'),
+    path.resolve(process.cwd(), 'src', 'telegram', 'assets', 'DejaVuSans.ttf'),
+    path.resolve(process.cwd(), 'assets', 'DejaVuSans.ttf')
+];
+const FONT_PATH = FONT_CANDIDATES.find(candidate => fs.existsSync(candidate));
+const MAX_VISIBLE_ROWS = 25;
 const HISTORY_TIME_ZONE = 'America/Lima';
 const GROUPS = [
     { key: 'resultado', title: 'Ganadores y Doble Oportunidad', markets: ['1X2', 'DOUBLE_CHANCE'] },
@@ -46,7 +53,7 @@ function escapeXml(value) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
-        .replace(/'/g, '&apos;');
+        .replace(/'/g, '&#39;');
 }
 
 function text(value, max = 100) {
@@ -129,7 +136,15 @@ function svgText(x, y, value, { size = 18, fill = '#0F172A', weight = 400, ancho
 }
 
 function buildHistorySvg(sections, title = 'Historial de jugadas') {
-    const visibleSections = sections.filter(section => section.rows.length);
+    const totalRows = sections.reduce((total, section) => total + section.rows.length, 0);
+    const visibleRows = new Set(sections.flatMap(section => section.rows)
+        .sort((left, right) => Date.parse(right.kickoff_at) - Date.parse(left.kickoff_at))
+        .slice(0, MAX_VISIBLE_ROWS));
+    const visibleSections = sections.map(section => ({
+        ...section,
+        rows: section.rows.filter(row => visibleRows.has(row))
+    })).filter(section => section.rows.length);
+    const hasHiddenRows = totalRows > MAX_VISIBLE_ROWS;
     const width = 860;
     const margin = 12;
     const cardWidth = width - margin * 2;
@@ -141,7 +156,7 @@ function buildHistorySvg(sections, title = 'Historial de jugadas') {
     let currentY = summaryRows.length ? summaryTop + summaryHeight + 14 : summaryTop;
     const tableHeight = section => 38 + 34 + section.rows.length * 48 + 14;
     const height = currentY + visibleSections.reduce((sum, section) => sum + tableHeight(section) + 12, 0)
-        + (visibleSections.length ? 20 : 42);
+        + (visibleSections.length ? 20 : 42) + (hasHiddenRows ? 30 : 0);
     const pieces = [
         `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
         '<rect width="100%" height="100%" fill="#F8FAFC"/>',
@@ -216,11 +231,17 @@ function buildHistorySvg(sections, title = 'Historial de jugadas') {
     if (!visibleSections.length) {
         pieces.push(svgText(margin + 24, currentY + 28, 'Todavía no hay jugadas prepartido para mostrar.', { size: 17, fill: '#475569' }));
     }
+    if (hasHiddenRows) {
+        pieces.push(svgText(margin, currentY + 6, 'Mostrando ' + MAX_VISIBLE_ROWS + ' de ' + totalRows + ' jugadas · Descargá el Excel para ver todas', {
+            size: 13, fill: '#475569'
+        }));
+    }
     pieces.push('</svg>');
     return pieces.join('');
 }
 
 async function renderHistoryPngBuffer({ rows = [], summaries = [], timeZone, selectedDate } = {}) {
+    if (!FONT_PATH) throw new Error('No se encontró DejaVuSans.ttf en: ' + FONT_CANDIDATES.join(', '));
     const sections = prepareHistorySections(rows, summaries, { timeZone, selectedDate });
     const svg = buildHistorySvg(sections, historyTitle(selectedDate, timeZone));
     const renderer = new Resvg(svg, {
@@ -318,6 +339,7 @@ async function renderHistoryXlsxBuffer({ rows = [], summaries = [], timeZone, se
 
 module.exports = {
     GROUPS,
+    MAX_VISIBLE_ROWS,
     buildHistorySvg,
     prepareHistorySections,
     renderHistoryPngBuffer,

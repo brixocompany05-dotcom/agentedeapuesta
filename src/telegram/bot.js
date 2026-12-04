@@ -26,6 +26,7 @@ const MAX_FIXTURES_PER_MESSAGE = 12;
 const MAX_TOP_MATCHES = 10;
 const TOP_CONCURRENCY = 4;
 const TOP_TIMEOUT_MS = 30 * 1000;
+const MATCH_ANALYSIS_TIMEOUT_MS = 20 * 1000;
 const PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS = 12 * 1000;
 const HISTORY_TIME_ZONE = 'America/Lima';
 const NO_TICKETS_MESSAGE = 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.';
@@ -233,6 +234,7 @@ function createBotHandler(dependencies = {}) {
     const timeZone = env.LA_TIMEZONE || 'America/Lima';
     const topConcurrency = dependencies.topConcurrency || TOP_CONCURRENCY;
     const topTimeoutMs = dependencies.topTimeoutMs || TOP_TIMEOUT_MS;
+    const matchAnalysisTimeoutMs = dependencies.matchAnalysisTimeoutMs || MATCH_ANALYSIS_TIMEOUT_MS;
     const settlePrematch = dependencies.settlePrematchPredictions || settlePendingPrematchPredictions;
     const historySettlementTimeoutMs = dependencies.historySettlementTimeoutMs
         || PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS;
@@ -588,20 +590,31 @@ function createBotHandler(dependencies = {}) {
         let next = 0;
         let timedOut = false;
         let failed = 0;
+        const matchTimeouts = new Set();
         const workers = Array.from({ length: Math.min(topConcurrency, fixtures.length) }, async () => {
             while (!timedOut && next < fixtures.length) {
                 const index = next++;
+                let matchTimeout;
                 try {
-                    verdicts[index] = await getAnalysis(fixtures[index]);
+                    verdicts[index] = await Promise.race([
+                        getAnalysis(fixtures[index]),
+                        new Promise((_, reject) => {
+                            matchTimeout = setTimeout(() => reject(new Error('match_analysis_timeout')), matchAnalysisTimeoutMs);
+                            matchTimeouts.add(matchTimeout);
+                        })
+                    ]);
                 } catch (error) {
                     failed++;
                     logError(logger, event, error, { match_id: fixtures[index].id });
+                } finally {
+                    clearTimeout(matchTimeout);
+                    matchTimeouts.delete(matchTimeout);
                 }
             }
         });
         let timeout;
         const result = await Promise.race([
-            Promise.all(workers).then(() => 'complete'),
+            Promise.allSettled(workers).then(() => 'complete'),
             new Promise(resolve => {
                 timeout = setTimeout(() => {
                     timedOut = true;
@@ -610,6 +623,8 @@ function createBotHandler(dependencies = {}) {
             })
         ]);
         clearTimeout(timeout);
+        for (const handle of matchTimeouts) clearTimeout(handle);
+        matchTimeouts.clear();
         return {
             analyzed: fixtures.map((fixture, index) => ({ fixture, verdict: verdicts[index] }))
                 .filter(item => item.verdict),
@@ -892,7 +907,11 @@ function createBotHandler(dependencies = {}) {
                 await updateHistoryPhoto(chatId, messageId, image, photoOptions);
                 return;
             } catch (error) {
-                logError(logger, 'history_png_generation_failed', error);
+                logger.error(JSON.stringify({
+                    event: 'history_png_failed',
+                    error: String(error?.message || error),
+                    stack: error?.stack || null
+                }));
             }
             await telegram.sendMessage(chatId, fallbackText, {
                 parse_mode: 'HTML', reply_markup: historyKeyboard(selectedDate)
@@ -915,7 +934,19 @@ function createBotHandler(dependencies = {}) {
         if (['hoy', 'partidos'].includes(command)) return showToday(chatId);
         if (command === 'vivo') return showLive(chatId);
         if (command === 'top') return showTop(chatId);
-        if (command === 'tickets') return showTickets(chatId);
+        if (command === 'tickets') {
+            try {
+                return await showTickets(chatId);
+            } catch (error) {
+                logger.error(JSON.stringify({
+                    event: 'tickets_command_failed',
+                    error: String(error?.message || error),
+                    stack: error?.stack || null
+                }));
+                await telegram.sendMessage(chatId, 'No pude completar esa consulta. Intentá nuevamente en unos minutos.');
+                return;
+            }
+        }
         if (['rendimiento', 'historial'].includes(command)) {
             const argument = text.replace(/^\/[^\s@]+(?:@[^\s]+)?\s*/, '').trim().toLowerCase();
             if (!argument) return showPerformance(chatId);
@@ -1107,6 +1138,7 @@ module.exports = {
     TELEGRAM_COMMANDS,
     TOP_CONCURRENCY,
     TOP_TIMEOUT_MS,
+    MATCH_ANALYSIS_TIMEOUT_MS,
     createBotHandler,
     handleTelegramUpdate: update => defaultHandler(update),
 };

@@ -56,6 +56,31 @@ test('analyzeMatch returns a consistent prematch multimarket verdict', async () 
     assert.ok(result.reasons.length >= 2 && result.reasons.length <= 3);
 });
 
+test('analyzeMatch keeps ESPN analysis when the 5Dollar odds catalog fails', async () => {
+    let providerOptions;
+    let fiveDollarOptions;
+    const result = await service.analyzeMatch({ matchId: 'odds-failure', leagueSlug: 'eng.1' }, {
+        espn: {
+            fetchPrematchContext: async (_input, options) => {
+                providerOptions = options;
+                return context('odds-failure');
+            }
+        },
+        fiveDollar: {
+            obtenerFiveDollarApiKey: () => 'test-key',
+            async obtenerFixturesHoy({ opts }) {
+                fiveDollarOptions = opts;
+                throw new Error('odds timeout');
+            }
+        }
+    });
+    assert.equal(providerOptions.timeoutMs, 8000);
+    assert.equal(providerOptions.fiveDollarTimeoutMs, 5000);
+    assert.equal(fiveDollarOptions.timeoutMs, 5000);
+    assert.equal(result.mode, 'prematch');
+    assert.ok(result.top_picks.length > 0);
+});
+
 test('analyzeMatch refuses recommendations when no usable prior data exists', async () => {
     const result = await service.analyzeMatch({ matchId: 'without-data' }, {
         espn: {
