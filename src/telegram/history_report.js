@@ -31,7 +31,6 @@ function localDate(kickoff, timeZone = HISTORY_TIME_ZONE) {
 }
 
 function historyTitle(selectedDate, timeZone) {
-    if (selectedDate === 'all') return 'Historial prepartido · Todo';
     if (!selectedDate) return 'Historial de jugadas';
     const [year, month, day] = selectedDate.split('-').map(Number);
     const date = new Date(Date.UTC(year, month - 1, day, 12));
@@ -91,7 +90,7 @@ function marketSummaryForGroup(group, summaries = []) {
 }
 
 function prepareHistorySections(rows = [], summaries = [], { timeZone = HISTORY_TIME_ZONE, selectedDate } = {}) {
-    const filteredRows = selectedDate && selectedDate !== 'all'
+    const filteredRows = selectedDate
         ? (rows || []).filter(row => localDate(row.kickoff_at, timeZone) === selectedDate)
         : (rows || []);
     const sections = GROUPS.map(group => ({
@@ -131,63 +130,64 @@ function svgText(x, y, value, { size = 18, fill = '#0F172A', weight = 400, ancho
 
 function buildHistorySvg(sections, title = 'Historial de jugadas') {
     const visibleSections = sections.filter(section => section.rows.length);
-    const width = 1600;
-    const margin = 32;
+    const width = 860;
+    const margin = 12;
     const cardWidth = width - margin * 2;
-    const innerX = margin + 24;
-    const innerWidth = cardWidth - 48;
+    const innerX = margin + 8;
+    const innerWidth = cardWidth - 16;
     const summaryRows = sections.filter(section => section.summary.decided || section.summary.voided);
-    const summaryHeight = summaryRows.length ? 45 + Math.ceil(summaryRows.length / 2) * 100 : 0;
-    const summaryTop = 122;
-    let currentY = summaryRows.length ? summaryTop + summaryHeight + 26 : summaryTop;
-    const tableHeight = section => 48 + 48 + section.rows.length * 58 + 20;
-    const height = currentY + visibleSections.reduce((sum, section) => sum + tableHeight(section) + 18, 0) + 34;
+    const summaryHeight = summaryRows.length ? 36 + Math.ceil(summaryRows.length / 2) * 72 : 0;
+    const summaryTop = 90;
+    let currentY = summaryRows.length ? summaryTop + summaryHeight + 14 : summaryTop;
+    const tableHeight = section => 38 + 34 + section.rows.length * 48 + 14;
+    const height = currentY + visibleSections.reduce((sum, section) => sum + tableHeight(section) + 12, 0)
+        + (visibleSections.length ? 20 : 42);
     const pieces = [
         `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
         '<rect width="100%" height="100%" fill="#F8FAFC"/>',
-        svgText(margin, 56, title, { size: 32, weight: 700 }),
-        svgText(margin, 88, 'Pronósticos prepartido recomendados · resultados confirmados y pendientes', { size: 17, fill: '#475569' })
+        svgText(margin, 30, title, { size: 22, weight: 700 }),
+        svgText(margin, 52, 'Pronósticos prepartido recomendados · resultados confirmados y pendientes', { size: 12, fill: '#475569' })
     ];
 
     if (summaryRows.length) {
-        const boxGap = 14;
-        const boxWidth = (cardWidth - 2 * 24 - boxGap) / 2;
-        pieces.push(svgText(margin + 24, summaryTop + 24, 'Resumen acumulado', { size: 19, weight: 700 }));
+        const boxGap = 8;
+        const boxWidth = (cardWidth - 2 * 8 - boxGap) / 2;
+        pieces.push(svgText(margin + 8, summaryTop + 14, 'Resumen del día', { size: 14, weight: 700 }));
         summaryRows.forEach((section, index) => {
             const column = index % 2;
             const row = Math.floor(index / 2);
-            const x = margin + 24 + column * (boxWidth + boxGap);
-            const y = summaryTop + 38 + row * 100;
+            const x = margin + 8 + column * (boxWidth + boxGap);
+            const y = summaryTop + 20 + row * 72;
             const stats = section.summary;
             pieces.push(
-                `<rect x="${x}" y="${y}" width="${boxWidth}" height="88" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>`,
-                svgText(x + 18, y + 29, section.title, { size: 16, weight: 700 }),
-                svgText(x + 18, y + 58, `${stats.won} de ${stats.decided} ganadas · Real ${percent(stats.actual)} · Bot ${percent(stats.estimated)}${stats.voided ? ` · ${stats.voided} devueltas` : ''}`, { size: 14, fill: '#334155' })
+                `<rect x="${x}" y="${y}" width="${boxWidth}" height="64" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>`,
+                svgText(x + 12, y + 22, section.title, { size: 12, weight: 700 }),
+                svgText(x + 12, y + 45, `${stats.won}/${stats.decided} ganadas · Real ${percent(stats.actual)} · Bot ${percent(stats.estimated)}${stats.voided ? ` · ${stats.voided} devueltas` : ''}`, { size: 11, fill: '#334155' })
             );
         });
     }
 
-    const widths = [140, 350, 520, 120, 120, 238];
+    const widths = [105, 160, 250, 75, 95, 135];
     const headers = ['Fecha', 'Partido', 'Jugada', 'Cuota', 'Est. Bot', 'Estado'];
     visibleSections.forEach(section => {
         const cardY = currentY;
         pieces.push(
             `<rect x="${margin}" y="${cardY}" width="${cardWidth}" height="${tableHeight(section)}" rx="14" fill="#FFFFFF" stroke="#E2E8F0"/>`,
-            svgText(innerX, cardY + 32, section.title, { size: 20, weight: 700 }),
-            `<rect x="${innerX}" y="${cardY + 48}" width="${innerWidth}" height="48" rx="7" fill="#0F172A"/>`
+            svgText(innerX, cardY + 24, section.title, { size: 16, weight: 700 }),
+            `<rect x="${innerX}" y="${cardY + 34}" width="${innerWidth}" height="34" rx="6" fill="#0F172A"/>`
         );
         let x = innerX;
         headers.forEach((header, index) => {
-            pieces.push(svgText(x + 14, cardY + 78, header, { size: 14, fill: '#FFFFFF', weight: 700 }));
+            pieces.push(svgText(x + 8, cardY + 57, header, { size: 18, fill: '#FFFFFF', weight: 700 }));
             x += widths[index];
         });
         section.rows.forEach((item, rowIndex) => {
-            const rowY = cardY + 96 + rowIndex * 58;
-            pieces.push(`<rect x="${innerX}" y="${rowY}" width="${innerWidth}" height="58" fill="${rowIndex % 2 ? '#F1F5F9' : '#FFFFFF'}"/>`);
+            const rowY = cardY + 68 + rowIndex * 48;
+            pieces.push(`<rect x="${innerX}" y="${rowY}" width="${innerWidth}" height="48" fill="${rowIndex % 2 ? '#F1F5F9' : '#FFFFFF'}"/>`);
             const values = [
-                text(item.dateLabel, 24),
-                text(item.matchLabel, 38),
-                text(item.selectionLabel, 62),
+                text(item.dateLabel, 20),
+                text(item.matchLabel, 20),
+                text(item.selectionLabel, 32),
                 item.oddsLabel,
                 item.probabilityLabel,
                 item.statusLabel
@@ -195,15 +195,15 @@ function buildHistorySvg(sections, title = 'Historial de jugadas') {
             let columnX = innerX;
             values.forEach((value, columnIndex) => {
                 if (columnIndex === 5) {
-                    const pillWidth = 112;
-                    const pillX = columnX + 14;
+                    const pillWidth = 118;
+                    const pillX = columnX + 8;
                     pieces.push(
-                        `<rect x="${pillX}" y="${rowY + 15}" width="${pillWidth}" height="28" rx="14" fill="${item.statusBackground}"/>`,
-                        svgText(pillX + pillWidth / 2, rowY + 34, value, { size: 12, fill: item.statusColor, weight: 700, anchor: 'middle' })
+                        `<rect x="${pillX}" y="${rowY + 10}" width="${pillWidth}" height="28" rx="14" fill="${item.statusBackground}"/>`,
+                        svgText(pillX + pillWidth / 2, rowY + 29, value, { size: 14, fill: item.statusColor, weight: 700, anchor: 'middle' })
                     );
                 } else {
-                    pieces.push(svgText(columnX + 14, rowY + 35, value, {
-                        size: 13,
+                    pieces.push(svgText(columnX + 8, rowY + 30, value, {
+                        size: 16,
                         fill: columnIndex === 4 ? '#334155' : '#0F172A',
                         weight: columnIndex === 2 ? 600 : 400
                     }));
@@ -256,7 +256,7 @@ async function renderHistoryXlsxBuffer({ rows = [], summaries = [], timeZone, se
 
     sheet.addRow([]);
     sheet.mergeCells('A3:F3');
-    sheet.getCell('A3').value = 'Resumen acumulado por mercado';
+    sheet.getCell('A3').value = 'Resumen del día por mercado';
     sheet.getCell('A3').font = { bold: true, size: 12 };
     const summaryHeader = sheet.addRow(['Mercado', 'Ganadas', 'Decididas', 'Acierto real', 'Estimación bot', 'Devueltas']);
     applyHeaderStyle(summaryHeader);

@@ -97,7 +97,8 @@ function createHarness({
     fiveDollarKey = false,
     fiveDollarFixtures = [],
     analysisDiagnostics = {},
-    editNotModified = false
+    editNotModified = false,
+    editMediaFailure = false
 } = {}) {
     const fixtures = suppliedFixtures || [
         fixture(401, 'Chelsea', 'Crystal Palace'),
@@ -114,6 +115,8 @@ function createHarness({
     const sentPhotos = [];
     const sentDocuments = [];
     const edited = [];
+    const editedMedia = [];
+    const editedMarkups = [];
     const analyzed = [];
     const scoreboardCalls = [];
     const dbCalls = [];
@@ -142,6 +145,17 @@ function createHarness({
             events.push('editMessageText');
             if (editNotModified) throw new Error('Bad Request: message is not modified');
             edited.push({ chatId, messageId, text, options });
+            return { ok: true };
+        },
+        async editMessageMedia(chatId, messageId, photo, options) {
+            events.push('editMessageMedia');
+            if (editMediaFailure) throw new Error('edit media failed');
+            editedMedia.push({ chatId, messageId, photo, options });
+            return { ok: true };
+        },
+        async editMessageReplyMarkup(chatId, messageId, replyMarkup) {
+            events.push('editMessageReplyMarkup');
+            editedMarkups.push({ chatId, messageId, replyMarkup });
             return { ok: true };
         },
         async sendChatAction() { events.push('chatAction'); },
@@ -226,7 +240,7 @@ function createHarness({
         topTimeoutMs
     });
     const fiveDollarCalls = [];
-    return { handler, sent, sentPhotos, sentDocuments, edited, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, logs, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
+    return { handler, sent, sentPhotos, sentDocuments, edited, editedMedia, editedMarkups, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, logs, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
 }
 
 // "Cuota alta" es el nombre humano del tercer perfil de tickets y no es el token
@@ -282,8 +296,9 @@ test('interactive commands, team search, callbacks, and read-only performance fl
     assert.equal(harness.sent.at(-1).options.reply_markup.inline_keyboard[0][0].text, 'Chelsea vs Crystal Palace');
 
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
-    assert.match(harness.sent.at(-1).text, /Historial de aciertos/);
-    assert.match(harness.sent.at(-1).text, /balance \+1\.50 unidades/);
+    assert.equal(harness.sentPhotos.length, 1);
+    assert.match(harness.sentPhotos[0].options.caption, /Historial prepartido/);
+    assert.equal(harness.sentPhotos[0].options.reply_markup.inline_keyboard.length, 2);
     assert.deepEqual(harness.dbCalls[0], ['openDb', { readOnly: true }]);
     assert.match(harness.dbCalls[1][1], /^\s*SELECT/i);
 
@@ -350,13 +365,20 @@ test('interactive commands, team search, callbacks, and read-only performance fl
     assert.ok(allButtons(harness.sent).every(button => button.text !== 'Ver análisis'));
 });
 
-test('history formats singular counts correctly and handles zero rows without percentages', async () => {
-    const empty = createHarness({ historyRows: [] });
+test('history keeps the date selector visible without rows and text fallback omits empty percentages', async () => {
+    const empty = createHarness({
+        historyRows: [],
+        now: () => Date.parse('2026-12-04T12:00:00Z'),
+        renderHistoryPngBuffer: async () => { throw new Error('render unavailable'); }
+    });
     await empty.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    assert.equal(empty.sentPhotos.length, 0);
+    assert.equal(empty.sent.at(-1).options.reply_markup.inline_keyboard.length, 2);
     assert.match(empty.sent.at(-1).text, /Aún no hay partidos con resultado confirmado/);
     assert.doesNotMatch(empty.sent.at(-1).text, /NaN|Por tipo de jugada/);
 
     const single = createHarness({
+        renderHistoryPngBuffer: async () => { throw new Error('render unavailable'); },
         historyRows: [{
             market_key: '1X2',
             conviction: 'ALTA',
@@ -500,9 +522,13 @@ test('/historial ofrece una imagen y el callback entrega el Excel generado en me
     assert.equal(photo.options.filename, 'historial_jugadas.png');
     assert.match(photo.options.caption, /Historial prepartido/);
     assert.deepEqual(photo.options.reply_markup.inline_keyboard, [[
-        { text: '📅 02/12', callback_data: 'historial_date:2026-12-02' },
-        { text: '📊 Todo', callback_data: 'historial_date:all' }
+        { text: '◀️', callback_data: 'historial_date:2026-12-01' },
+        { text: '📅 02/12/2026', callback_data: 'historial_cal:2026-12:2026-12-02' },
+        { text: '▶️', callback_data: 'historial_date:2026-12-03' }
     ], [{ text: '📥 Descargar Excel (.xlsx)', callback_data: 'historial_xlsx:2026-12-02' }]]);
+    assert.equal(photo.options.reply_markup.inline_keyboard.length, 2);
+    assert.ok(photo.options.reply_markup.inline_keyboard.flat().every(button =>
+        !/Ayer|Hoy|Todo/.test(button.text)));
 
     await harness.handler({ callback_query: {
         id: 'history-xlsx', data: 'historial_xlsx:2026-12-02', message: { chat: { id: 99 } }
@@ -536,7 +562,98 @@ test('/historial_date actualiza la vista diaria y confirma el callback', async (
     const filteredQuery = harness.dbCalls.filter(([kind, sql]) => kind === 'query')
         .find(([, sql]) => /SELECT id, home_team/.test(sql))[1];
     assert.match(filteredQuery, /DATE\(datetime\(kickoff_at, '-5 hours'\)\) = \?/);
+    assert.equal(harness.sentPhotos.length, 0);
+    assert.equal(harness.editedMedia.length, 1);
+    assert.equal(harness.editedMedia[0].messageId, 5);
+    assert.equal(harness.editedMedia[0].options.reply_markup.inline_keyboard[0][1].text, '📅 03/12/2026');
+});
+
+test('/historial usa un único selector y permite abrir el calendario, navegar meses y cambiar día', async () => {
+    const rendered = [];
+    const harness = createHarness({
+        historyRows: [],
+        now: () => Date.parse('2026-12-04T12:00:00Z'),
+        prematchHistoryDates: ['2026-12-03'],
+        prematchHistoryRows: [{ market: '1X2', won_count: 1, decided_count: 1, void_count: 0, estimated_avg: 0.7 }],
+        recentPrematchRows: [{
+            id: 'match', kickoff_at: '2026-12-03T20:00:00Z', home_team: 'Local', away_team: 'Visita',
+            market: '1X2', selection: 'HOME', odds: 1.8, probability: 0.7, status: 'won'
+        }],
+        renderHistoryPngBuffer: async input => { rendered.push(input); return Buffer.from('png'); }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    const keyboard = harness.sentPhotos[0].options.reply_markup.inline_keyboard;
+    assert.deepEqual(keyboard, [[
+        { text: '◀️', callback_data: 'historial_date:2026-12-02' },
+        { text: '📅 03/12/2026', callback_data: 'historial_cal:2026-12:2026-12-03' },
+        { text: '▶️', callback_data: 'historial_date:2026-12-04' }
+    ], [{ text: '📥 Descargar Excel (.xlsx)', callback_data: 'historial_xlsx:2026-12-03' }]]);
+
+    await harness.handler({ callback_query: {
+        id: 'open-calendar', data: 'historial_cal:2026-12:2026-12-03',
+        message: { chat: { id: 99 }, message_id: 77 }
+    } });
+    const calendar = harness.editedMarkups.at(-1).replyMarkup.inline_keyboard;
+    assert.deepEqual(calendar[1].map(button => button.text), ['Lu', 'Ma', 'Mi', 'Ju', 'Vi', 'Sa', 'Do']);
+    assert.ok(calendar.flat().some(button => button.callback_data === 'historial_date:2026-12-01'));
+    assert.ok(calendar.flat().some(button => button.callback_data === 'historial_date:2026-12-31'));
+    assert.equal(calendar.at(-1)[0].text, '↩️ Volver');
     assert.equal(harness.sentPhotos.length, 1);
+
+    await harness.handler({ callback_query: {
+        id: 'calendar-next-month', data: 'historial_cal:2027-01:2026-12-03',
+        message: { chat: { id: 99 }, message_id: 77 }
+    } });
+    assert.match(harness.editedMarkups.at(-1).replyMarkup.inline_keyboard[0][1].text, /enero de 2027/i);
+
+    await harness.handler({ callback_query: {
+        id: 'close-calendar', data: 'historial_back:2026-12-03',
+        message: { chat: { id: 99 }, message_id: 77 }
+    } });
+    assert.equal(harness.editedMarkups.at(-1).replyMarkup.inline_keyboard.length, 2);
+    assert.equal(harness.editedMarkups.at(-1).replyMarkup.inline_keyboard[0][1].text, '📅 03/12/2026');
+
+    await harness.handler({ callback_query: {
+        id: 'select-day', data: 'historial_date:2026-12-02',
+        message: { chat: { id: 99 }, message_id: 77 }
+    } });
+    assert.equal(rendered.at(-1).selectedDate, '2026-12-02');
+    assert.equal(harness.editedMedia.length, 1);
+    assert.deepEqual(harness.editedMedia[0].options.reply_markup.inline_keyboard[0], [
+        { text: '◀️', callback_data: 'historial_date:2026-12-01' },
+        { text: '📅 02/12/2026', callback_data: 'historial_cal:2026-12:2026-12-02' },
+        { text: '▶️', callback_data: 'historial_date:2026-12-03' }
+    ]);
+    await harness.handler({ callback_query: {
+        id: 'previous-day', data: 'historial_date:2026-12-01',
+        message: { chat: { id: 99 }, message_id: 77 }
+    } });
+    assert.equal(rendered.at(-1).selectedDate, '2026-12-01');
+    await harness.handler({ callback_query: {
+        id: 'next-day', data: 'historial_date:2026-12-02',
+        message: { chat: { id: 99 }, message_id: 77 }
+    } });
+    assert.equal(rendered.at(-1).selectedDate, '2026-12-02');
+    assert.equal(harness.editedMedia.length, 3);
+});
+
+test('/historial mantiene el selector si editar la imagen falla y desactiva siguiente en hoy', async () => {
+    const harness = createHarness({
+        now: () => Date.parse('2026-12-04T12:00:00Z'),
+        prematchHistoryDates: ['2026-12-04'],
+        renderHistoryPngBuffer: async () => Buffer.from('png'),
+        editMediaFailure: true
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    const buttons = harness.sentPhotos[0].options.reply_markup.inline_keyboard[0];
+    assert.equal(buttons[2].text, '·');
+    assert.equal(buttons[2].callback_data, 'historial_noop');
+    await harness.handler({ callback_query: {
+        id: 'back-day', data: 'historial_date:2026-12-03', message: { chat: { id: 99 }, message_id: 78 }
+    } });
+    assert.equal(harness.editedMedia.length, 0);
+    assert.equal(harness.sentPhotos.length, 2);
+    assert.ok(harness.logs.some(entry => entry.event === 'history_photo_edit_failed'));
 });
 
 test('/historial vuelve a texto limpio cuando el render del PNG falla', async () => {
@@ -646,7 +763,7 @@ test('/historial no queda bloqueado si la liquidación automática supera el tim
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     assert.ok(Date.now() - startedAt < 500);
     assert.ok(harness.logs.some(entry => entry.event === 'prematch_settlement_timeout'));
-    assert.match(harness.sent.at(-1).text, /Historial de aciertos/);
+    assert.match(harness.sentPhotos.at(-1).options.caption, /Historial prepartido/);
 });
 
 test('/historial también aplica el timeout a la consulta de pendientes', async () => {
@@ -658,7 +775,7 @@ test('/historial también aplica el timeout a la consulta de pendientes', async 
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     assert.ok(Date.now() - startedAt < 500);
     assert.ok(harness.logs.some(entry => entry.event === 'prematch_settlement_timeout'));
-    assert.match(harness.sent.at(-1).text, /Historial de aciertos/);
+    assert.match(harness.sentPhotos.at(-1).options.caption, /Historial prepartido/);
 });
 
 test('callback acknowledgement is sent before scoreboard or analysis work', async () => {
@@ -755,8 +872,8 @@ test('help and start stay within five clean lines while compatibility aliases st
     await harness.handler({ message: { chat: { id: 99 }, text: '/partidos' } });
     assert.match(harness.sent.at(-1).text, /Partidos de hoy/);
     await harness.handler({ message: { chat: { id: 99 }, text: '/rendimiento' } });
-    assert.match(harness.sent.at(-1).text, /Aún no hay partidos con resultado confirmado/);
-    assertHumanText(harness.sent.at(-1).text);
+    assert.equal(harness.sentPhotos.length, 1);
+    assert.equal(harness.sentPhotos[0].options.reply_markup.inline_keyboard.length, 2);
 });
 
 test('/tickets arma tickets combinados con cuota verificada y botones sin duplicar', async () => {
@@ -1392,20 +1509,34 @@ test('Telegram client uploads PNG and XLSX using native multipart bodies', async
     });
     await client.sendPhoto('99', Buffer.from('png'), {
         filename: 'historial_jugadas.png', caption: 'Historial',
-        reply_markup: { inline_keyboard: [[{ text: 'Descargar', callback_data: 'historial_xlsx' }]] }
+        reply_markup: { inline_keyboard: [[{ text: 'Descargar', callback_data: 'historial_xlsx:2026-12-04' }]] }
+    });
+    await client.editMessageMedia('99', 42, Buffer.from('new-png'), {
+        filename: 'historial_jugadas.png', caption: 'Historial actualizado',
+        reply_markup: { inline_keyboard: [[{ text: 'Fecha', callback_data: 'historial_cal:2026-12:2026-12-04' }]] }
     });
     await client.sendDocument('99', Buffer.from('xlsx'), { filename: 'historial_jugadas.xlsx' });
-    assert.equal(requests.length, 2);
-    const [photo, document] = requests.map(item => item.options.body);
+    await client.editMessageReplyMarkup('99', 42, { inline_keyboard: [[{ text: 'Volver', callback_data: 'historial_back:2026-12-04' }]] });
+    assert.equal(requests.length, 4);
+    const [photo, editedPhoto, document] = requests.slice(0, 3).map(item => item.options.body);
     assert.ok(photo instanceof FormData);
+    assert.ok(editedPhoto instanceof FormData);
     assert.ok(document instanceof FormData);
     assert.equal(photo.get('chat_id'), '99');
     assert.equal(photo.get('photo').name, 'historial_jugadas.png');
     assert.equal(photo.get('photo').type, 'image/png');
     assert.equal(photo.get('caption'), 'Historial');
-    assert.equal(JSON.parse(photo.get('reply_markup')).inline_keyboard[0][0].callback_data, 'historial_xlsx');
+    assert.equal(JSON.parse(photo.get('reply_markup')).inline_keyboard[0][0].callback_data, 'historial_xlsx:2026-12-04');
+    assert.match(requests[1].url, /\/editMessageMedia$/);
+    assert.equal(editedPhoto.get('message_id'), '42');
+    assert.equal(JSON.parse(editedPhoto.get('media')).media, 'attach://photo');
+    assert.equal(editedPhoto.get('photo').name, 'historial_jugadas.png');
+    assert.equal(JSON.parse(editedPhoto.get('reply_markup')).inline_keyboard[0][0].callback_data,
+        'historial_cal:2026-12:2026-12-04');
     assert.equal(document.get('document').name, 'historial_jugadas.xlsx');
     assert.match(document.get('document').type, /spreadsheetml\.sheet/);
+    assert.match(requests[3].url, /\/editMessageReplyMarkup$/);
+    assert.equal(JSON.parse(requests[3].options.body).message_id, 42);
     assert.doesNotMatch(requests[0].options.headers?.['Content-Type'] || '', /application\/json/);
 });
 

@@ -64,6 +64,29 @@ function todayLocal(timeZone = process.env.LA_TIMEZONE || 'America/Lima', date =
     return `${values.year}-${values.month}-${values.day}`;
 }
 
+function isIsoCalendarDate(value) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
+    const date = new Date(`${value}T12:00:00.000Z`);
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function shiftCalendarDay(value, offset) {
+    const date = new Date(`${value}T12:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() + offset);
+    return date.toISOString().slice(0, 10);
+}
+
+function shiftCalendarMonth(value, offset) {
+    const date = new Date(`${value}-01T12:00:00.000Z`);
+    date.setUTCMonth(date.getUTCMonth() + offset);
+    return date.toISOString().slice(0, 7);
+}
+
+function historyDateLabel(value) {
+    const [year, month, day] = value.split('-');
+    return `${day}/${month}/${year}`;
+}
+
 function fixtureIsLive(fixture) {
     return Boolean(fixture?.esEnVivo);
 }
@@ -692,68 +715,81 @@ function createBotHandler(dependencies = {}) {
         return { summary: summary.rows || [], recent: recent.rows || [] };
     }
 
-    async function queryPrematchHistoryDates(connection) {
+    async function queryLatestPrematchHistoryDate(connection) {
         const result = await db.query(connection, `
-            SELECT DISTINCT DATE(datetime(kickoff_at, '-5 hours')) AS local_date
+            SELECT MAX(DATE(datetime(kickoff_at, '-5 hours'))) AS local_date
             FROM prematch_predictions
             WHERE conviction IN ('ALTA', 'MEDIA')
               AND status IN ('won', 'lost', 'void', 'open')
               AND DATE(datetime(kickoff_at, '-5 hours')) IS NOT NULL
-            ORDER BY local_date DESC
-            LIMIT 6
         `);
-        return (result.rows || []).map(row => row.local_date).filter(value => /^\d{4}-\d{2}-\d{2}$/.test(value));
+        const value = result.rows?.[0]?.local_date;
+        return isIsoCalendarDate(value) ? value : null;
     }
 
-    function dateButtonLabel(date) {
-        const parts = new Intl.DateTimeFormat('en-CA', {
-            day: '2-digit', month: '2-digit', timeZone: HISTORY_TIME_ZONE
-        }).formatToParts(new Date(`${date}T12:00:00Z`));
-        const dateParts = Object.fromEntries(parts.map(part => [part.type, part.value]));
-        const dateLabel = `${dateParts.day.padStart(2, '0')}/${dateParts.month.padStart(2, '0')}`;
-        const todayParts = new Intl.DateTimeFormat('en-CA', {
-            year: 'numeric', month: '2-digit', day: '2-digit', timeZone: HISTORY_TIME_ZONE
-        }).formatToParts(new Date(Number(now())));
-        const today = Object.fromEntries(todayParts.map(part => [part.type, part.value]));
-        const todayIso = `${today.year}-${today.month}-${today.day}`;
-        const yesterdayDate = new Date(`${todayIso}T12:00:00Z`);
-        yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
-        const yesterday = yesterdayDate.toISOString().slice(0, 10);
-        if (date === todayIso) return `📅 Hoy (${dateLabel})`;
-        if (date === yesterday) return `📅 Ayer (${dateLabel})`;
-        return `📅 ${dateLabel}`;
+    function historyKeyboard(selectedDate) {
+        const today = todayLocal(HISTORY_TIME_ZONE, new Date(Number(now())));
+        return { inline_keyboard: [
+            [
+                { text: '◀️', callback_data: `historial_date:${shiftCalendarDay(selectedDate, -1)}` },
+                { text: `📅 ${historyDateLabel(selectedDate)}`, callback_data: `historial_cal:${selectedDate.slice(0, 7)}:${selectedDate}` },
+                selectedDate === today
+                    ? { text: '·', callback_data: 'historial_noop' }
+                    : { text: '▶️', callback_data: `historial_date:${shiftCalendarDay(selectedDate, 1)}` }
+            ],
+            [{ text: '📥 Descargar Excel (.xlsx)', callback_data: `historial_xlsx:${selectedDate}` }]
+        ] };
     }
 
-    function historyKeyboard(dates, selectedDate) {
-        const buttons = dates.map(date => ({
-            text: dateButtonLabel(date), callback_data: `historial_date:${date}`
-        }));
-        buttons.push({ text: '📊 Todo', callback_data: 'historial_date:all' });
-        const rows = [];
-        for (let index = 0; index < buttons.length; index += 2) rows.push(buttons.slice(index, index + 2));
-        rows.push([{
-            text: '📥 Descargar Excel (.xlsx)',
-            callback_data: `historial_xlsx:${selectedDate || 'all'}`
-        }]);
+    function historyCalendarKeyboard(month, selectedDate) {
+        const [year, monthNumber] = month.split('-').map(Number);
+        const monthStart = new Date(Date.UTC(year, monthNumber - 1, 1, 12));
+        const dayCount = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
+        const firstWeekday = (monthStart.getUTCDay() + 6) % 7;
+        const monthLabel = new Intl.DateTimeFormat('es-PE', {
+            month: 'long', year: 'numeric', timeZone: 'UTC'
+        }).format(monthStart);
+        const calendarData = (targetMonth, targetDate = selectedDate) => `historial_cal:${targetMonth}:${targetDate}`;
+        const rows = [[
+            { text: '‹', callback_data: calendarData(shiftCalendarMonth(month, -1)) },
+            { text: monthLabel, callback_data: 'historial_noop' },
+            { text: '›', callback_data: calendarData(shiftCalendarMonth(month, 1)) }
+        ], 'Lu Ma Mi Ju Vi Sa Do'.split(' ').map(day => ({ text: day, callback_data: 'historial_noop' }))];
+        const cells = Array(firstWeekday).fill(null);
+        for (let day = 1; day <= dayCount; day++) cells.push(day);
+        while (cells.length % 7) cells.push(null);
+        for (let index = 0; index < cells.length; index += 7) {
+            rows.push(cells.slice(index, index + 7).map(day => day
+                ? { text: String(day).padStart(2, '0'), callback_data: `historial_date:${year}-${String(monthNumber).padStart(2, '0')}-${String(day).padStart(2, '0')}` }
+                : { text: '·', callback_data: 'historial_noop' }));
+        }
+        rows.push([{ text: '↩️ Volver', callback_data: `historial_back:${selectedDate}` }]);
         return { inline_keyboard: rows };
     }
 
-    async function showPerformance(chatId, requestedDate) {
+    async function updateHistoryPhoto(chatId, messageId, photo, options) {
+        if (messageId !== undefined && messageId !== null && typeof telegram.editMessageMedia === 'function') {
+            try {
+                await telegram.editMessageMedia(chatId, messageId, photo, options);
+                return;
+            } catch (error) {
+                logInfo(logger, 'history_photo_edit_failed', { error: String(error?.message || error) });
+            }
+        }
+        await telegram.sendPhoto(chatId, photo, options);
+    }
+
+    async function showPerformance(chatId, requestedDate, messageId) {
         // El historial lee columnas nuevas (conviction): se migra el esquema
         // antes de abrir la conexion en modo solo lectura.
         await database.ensureSchemaSafe(db, logger);
         const connection = await db.openDb({ readOnly: true });
         try {
-            const dates = await queryPrematchHistoryDates(connection);
-            const todayParts = new Intl.DateTimeFormat('en-CA', {
-                year: 'numeric', month: '2-digit', day: '2-digit', timeZone: HISTORY_TIME_ZONE
-            }).formatToParts(new Date(Number(now())));
-            const todayPartsMap = Object.fromEntries(todayParts.map(part => [part.type, part.value]));
-            const todayIso = `${todayPartsMap.year}-${todayPartsMap.month}-${todayPartsMap.day}`;
-            const selectedDate = requestedDate === 'all' ? 'all'
-                : /^\d{4}-\d{2}-\d{2}$/.test(String(requestedDate || ''))
-                    ? requestedDate : (dates[0] || todayIso);
-            if (selectedDate !== 'all') await settleOldPrematchBeforeHistory(connection, selectedDate);
+            const latestDate = await queryLatestPrematchHistoryDate(connection);
+            const todayIso = todayLocal(HISTORY_TIME_ZONE, new Date(Number(now())));
+            const selectedDate = isIsoCalendarDate(requestedDate)
+                ? requestedDate : (latestDate || todayIso);
+            await settleOldPrematchBeforeHistory(connection, selectedDate);
             const [result, prematchHistory] = await Promise.all([
                 db.query(connection, `
                 SELECT market_key, conviction,
@@ -773,10 +809,6 @@ function createBotHandler(dependencies = {}) {
             const rows = result.rows || [];
             const prematchRows = prematchHistory.summary;
             const recentPrematchRows = prematchHistory.recent;
-            if (!rows.length && !prematchRows.length && !recentPrematchRows.length) {
-                await telegram.sendMessage(chatId, '<b>Historial de aciertos</b>\nAún no hay partidos con resultado confirmado para estas jugadas.', { parse_mode: 'HTML' });
-                return;
-            }
             const lines = ['<b>Historial de aciertos</b>'];
             if (!rows.length) {
                 lines.push('Aún no hay partidos con resultado confirmado para las jugadas en vivo.');
@@ -847,29 +879,24 @@ function createBotHandler(dependencies = {}) {
                 }
             }
             const fallbackText = lines.join('\n');
-            if (prematchRows.length || recentPrematchRows.length) {
-                try {
-                    const image = await renderHistoryPngBuffer({
-                        rows: recentPrematchRows, summaries: prematchRows, timeZone: HISTORY_TIME_ZONE,
-                        selectedDate
-                    });
-                    if (typeof telegram.sendPhoto !== 'function') throw new Error('telegram_send_photo_unavailable');
-                    await telegram.sendPhoto(chatId, image, {
-                        filename: 'historial_jugadas.png',
-                        caption: selectedDate === 'all'
-                            ? 'Historial prepartido · Todo el acumulado'
-                            : `Historial prepartido · ${new Intl.DateTimeFormat('es-PE', {
-                                weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric',
-                                timeZone: HISTORY_TIME_ZONE
-                            }).format(new Date(`${selectedDate}T12:00:00Z`)).replace(/[,.]/g, '')}`,
-                        reply_markup: historyKeyboard(dates, selectedDate)
-                    });
-                    return;
-                } catch (error) {
-                    logError(logger, 'history_png_generation_failed', error);
-                }
+            try {
+                const image = await renderHistoryPngBuffer({
+                    rows: recentPrematchRows, summaries: prematchRows, timeZone: HISTORY_TIME_ZONE,
+                    selectedDate
+                });
+                const photoOptions = {
+                    filename: 'historial_jugadas.png',
+                    caption: `Historial prepartido · ${historyDateLabel(selectedDate)}`,
+                    reply_markup: historyKeyboard(selectedDate)
+                };
+                await updateHistoryPhoto(chatId, messageId, image, photoOptions);
+                return;
+            } catch (error) {
+                logError(logger, 'history_png_generation_failed', error);
             }
-            await telegram.sendMessage(chatId, fallbackText, { parse_mode: 'HTML' });
+            await telegram.sendMessage(chatId, fallbackText, {
+                parse_mode: 'HTML', reply_markup: historyKeyboard(selectedDate)
+            });
         } finally {
             await connection.close();
         }
@@ -892,10 +919,9 @@ function createBotHandler(dependencies = {}) {
         if (['rendimiento', 'historial'].includes(command)) {
             const argument = text.replace(/^\/[^\s@]+(?:@[^\s]+)?\s*/, '').trim().toLowerCase();
             if (!argument) return showPerformance(chatId);
-            if (argument === 'todo') return showPerformance(chatId, 'all');
             if (/^\d{4}-\d{2}-\d{2}$/.test(argument)
-                && !Number.isNaN(Date.parse(`${argument}T00:00:00Z`))) return showPerformance(chatId, argument);
-            await telegram.sendMessage(chatId, 'Usá /historial, /historial YYYY-MM-DD o /historial todo.');
+                && isIsoCalendarDate(argument)) return showPerformance(chatId, argument);
+            await telegram.sendMessage(chatId, 'Usá /historial o /historial YYYY-MM-DD.');
             return;
         }
         if (command) {
@@ -939,20 +965,55 @@ function createBotHandler(dependencies = {}) {
             }
         };
         const data = String(callback.data || '');
-        const historyDate = data.match(/^historial_date:(all|\d{4}-\d{2}-\d{2})$/);
-        if (historyDate) {
+        if (data === 'historial_noop') {
             await answerCallback();
-            await showPerformance(chatId, historyDate[1]);
             return;
         }
-        const historyXlsx = data.match(/^historial_xlsx(?::(all|\d{4}-\d{2}-\d{2}))?$/);
-        if (historyXlsx) {
-            const selectedDate = historyXlsx[1] || 'all';
+        const calendar = data.match(/^historial_cal:(\d{4}-\d{2}):(\d{4}-\d{2}-\d{2})$/);
+        if (calendar && isIsoCalendarDate(`${calendar[1]}-01`) && isIsoCalendarDate(calendar[2])) {
+            await answerCallback();
+            const markup = historyCalendarKeyboard(calendar[1], calendar[2]);
+            try {
+                if (typeof telegram.editMessageReplyMarkup === 'function') {
+                    await telegram.editMessageReplyMarkup(chatId, callback.message.message_id, markup);
+                } else {
+                    throw new Error('telegram_edit_reply_markup_unavailable');
+                }
+            } catch (error) {
+                logError(logger, 'history_calendar_edit_failed', error);
+                await telegram.sendMessage(chatId, 'Elegí una fecha:', { reply_markup: markup });
+            }
+            return;
+        }
+        const historyBack = data.match(/^historial_back:(\d{4}-\d{2}-\d{2})$/);
+        if (historyBack && isIsoCalendarDate(historyBack[1])) {
+            await answerCallback();
+            const markup = historyKeyboard(historyBack[1]);
+            try {
+                if (typeof telegram.editMessageReplyMarkup !== 'function') throw new Error('telegram_edit_reply_markup_unavailable');
+                await telegram.editMessageReplyMarkup(chatId, callback.message.message_id, markup);
+            } catch (error) {
+                logError(logger, 'history_calendar_close_failed', error);
+                await telegram.sendMessage(chatId, `Fecha activa: ${historyDateLabel(historyBack[1])}`, { reply_markup: markup });
+            }
+            return;
+        }
+        const historyDate = data.match(/^historial_date:(\d{4}-\d{2}-\d{2})$/);
+        if (historyDate) {
+            await answerCallback();
+            if (isIsoCalendarDate(historyDate[1])) {
+                await showPerformance(chatId, historyDate[1], callback.message.message_id);
+            }
+            return;
+        }
+        const historyXlsx = data.match(/^historial_xlsx:(\d{4}-\d{2}-\d{2})$/);
+        if (historyXlsx && isIsoCalendarDate(historyXlsx[1])) {
+            const selectedDate = historyXlsx[1];
             await answerCallback('Preparando el Excel');
             await database.ensureSchemaSafe(db, logger);
             const connection = await db.openDb({ readOnly: true });
             try {
-                if (selectedDate !== 'all') await settleOldPrematchBeforeHistory(connection, selectedDate);
+                await settleOldPrematchBeforeHistory(connection, selectedDate);
                 const history = await queryPrematchHistory(connection, selectedDate);
                 const document = await renderHistoryXlsxBuffer({
                     rows: history.recent, summaries: history.summary, timeZone: HISTORY_TIME_ZONE,

@@ -49,7 +49,7 @@ test('historial XLSX is readable and contains separate market blocks and status 
     sheet.eachRow(row => row.eachCell(cell => values.push(cell.value)));
     for (const title of GROUPS.map(group => group.title)) assert.ok(values.includes(title));
     assert.ok(values.includes('Jugada'));
-    assert.ok(values.includes('Resumen acumulado por mercado'));
+    assert.ok(values.includes('Resumen del día por mercado'));
     const wonRow = sheet.getRows(1, sheet.rowCount).find(row => row.getCell(6).value === 'GANADA');
     assert.equal(wonRow.getCell(6).fill.fgColor.argb, 'FFDCFCE7');
     assert.equal(wonRow.getCell(6).font.color.argb, 'FF166534');
@@ -70,6 +70,9 @@ test('PNG y Excel filtran por fecha Lima e incluyen el estado PENDIENTE sin alte
     assert.equal(sections[0].rows[0].statusBackground, '#FEF3C7');
     assert.equal(sections[0].summary.actual, 1);
     const svg = buildHistorySvg(sections, 'Historial prepartido · jue 03/12/2026');
+    assert.match(svg, /width="860"/);
+    assert.match(svg, /font-size="16"/);
+    assert.match(svg, /font-size="18"/);
     assert.match(svg, /Historial prepartido · jue 03\/12\/2026/);
     assert.match(svg, /PENDIENTE/);
     assert.doesNotMatch(svg, /Otro Día FC/);

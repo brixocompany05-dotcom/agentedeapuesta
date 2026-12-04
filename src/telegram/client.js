@@ -172,6 +172,13 @@ function createTelegramClient({
                 ...telegramOptions
             }, { retryDelays });
         },
+        editMessageReplyMarkup(chatId, messageId, replyMarkup) {
+            return request('editMessageReplyMarkup', {
+                chat_id: chatId,
+                message_id: messageId,
+                reply_markup: replyMarkup
+            });
+        },
         answerCallbackQuery(callbackQueryId, options = {}) {
             return request('answerCallbackQuery', {
                 callback_query_id: callbackQueryId,
@@ -181,6 +188,19 @@ function createTelegramClient({
         sendPhoto(chatId, photo, options = {}) {
             const { filename = 'historial.png', ...telegramOptions } = options;
             return requestMultipart('sendPhoto', chatId, 'photo', photo, filename, 'image/png', telegramOptions);
+        },
+        editMessageMedia(chatId, messageId, photo, options = {}) {
+            const { filename = 'historial.png', caption, reply_markup } = options;
+            const media = {
+                type: 'photo',
+                media: 'attach://photo',
+                ...(caption ? { caption } : {})
+            };
+            return requestMultipart('editMessageMedia', chatId, 'photo', photo, filename, 'image/png', {
+                message_id: messageId,
+                media,
+                reply_markup
+            });
         },
         sendDocument(chatId, document, options = {}) {
             const { filename = 'document.xlsx', ...telegramOptions } = options;
