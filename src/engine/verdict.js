@@ -9,11 +9,21 @@ const finite = value => value === null || value === undefined || value === ''
 const round = value => finite(value) === null ? 'N/D' : Number(value).toFixed(2);
 const percent = value => finite(value) === null ? 'N/D' : `${(Number(value) * 100).toFixed(1)}%`;
 
-function thresholdsFor(marketKey, selection, line, mode = 'live') {
+function thresholdsFor(marketKey, selection, line, mode = 'live', context = {}) {
+    const liveWithMinute = mode === 'live' && finite(context.minute) !== null;
     if (marketKey === '1X2') {
-        return selection === 'DRAW'
-            ? { high: 0.34, medium: 0.28 }
-            : { high: 0.62, medium: 0.52 };
+        if (selection === 'DRAW') {
+            if (liveWithMinute) {
+                const tied = finite(context.scoreHome) !== null
+                    && finite(context.scoreAway) !== null
+                    && Number(context.scoreHome) === Number(context.scoreAway);
+                return tied
+                    ? { high: 0.56, medium: 0.46 }
+                    : { high: 0.58, medium: 0.48 };
+            }
+            return { high: 0.34, medium: 0.28 };
+        }
+        return { high: 0.62, medium: 0.52 };
     }
     if (marketKey === 'DOUBLE_CHANCE') {
         return selection === '12'
@@ -46,23 +56,47 @@ function thresholdsFor(marketKey, selection, line, mode = 'live') {
 
 function classify(probability, dataQuality, marketKey, selection, line, policy) {
     if (dataQuality === 'minimal' || !Number.isFinite(probability)) return 'DESCARTAR';
-    const thresholds = thresholdsFor(marketKey, selection, line, policy.mode);
+    const thresholds = thresholdsFor(marketKey, selection, line, policy.mode, policy);
+    const liveWithMinute = policy.mode === 'live' && finite(policy.minute) !== null;
     let highAllowed = true;
+    let mediumAllowed = true;
     if (marketKey === '1X2' && selection === 'DRAW') {
-        highAllowed = Math.abs(policy.lambdaHome - policy.lambdaAway) <= 0.2
-            && policy.lambdaHome + policy.lambdaAway <= 2.5;
+        if (liveWithMinute) {
+            const tied = finite(policy.scoreHome) !== null
+                && finite(policy.scoreAway) !== null
+                && Number(policy.scoreHome) === Number(policy.scoreAway);
+            highAllowed = tied
+                && Number(policy.minute) < 78
+                && Math.abs(policy.lambdaHome - policy.lambdaAway) <= 0.25
+                && policy.lambdaHome + policy.lambdaAway <= 1.25;
+        } else {
+            highAllowed = Math.abs(policy.lambdaHome - policy.lambdaAway) <= 0.2
+                && policy.lambdaHome + policy.lambdaAway <= 2.5;
+        }
     } else if (marketKey === 'DOUBLE_CHANCE' && selection === '12') {
-        const probabilities = policy.marketProbabilities['1x2'];
-        highAllowed = policy.lambdaHome >= 1 && policy.lambdaAway >= 1
+        const probabilities = policy.marketProbabilities?.['1x2'];
+        highAllowed = Boolean(probabilities)
+            && policy.lambdaHome >= 1 && policy.lambdaAway >= 1
             && probabilities.home >= 0.25 && probabilities.away >= 0.25;
+    } else if (marketKey === 'DNB') {
+        // Evita la trampa condicional de DNB: un 16% de victoria con 78% de empate
+        // produce DNB = 72.7% pero casi siempre queda void. Exigimos probabilidad real de ganar.
+        const probabilities = policy.marketProbabilities?.['1x2'];
+        const winProb = probabilities
+            ? (selection === 'HOME' ? probabilities.home : probabilities.away)
+            : null;
+        if (Number.isFinite(winProb)) {
+            if (winProb < 0.30) mediumAllowed = false;
+            if (winProb < 0.38) highAllowed = false;
+        }
     }
     if (dataQuality === 'complete' && highAllowed && probability >= thresholds.high) return 'ALTA';
-    if (probability >= thresholds.medium) return 'MEDIA';
+    if (mediumAllowed && probability >= thresholds.medium) return 'MEDIA';
     return 'DESCARTAR';
 }
 
 function makePick(marketKey, selection, probability, line, quality, policy, extra = {}) {
-    const threshold = thresholdsFor(marketKey, selection, line, policy.mode);
+    const threshold = thresholdsFor(marketKey, selection, line, policy.mode, policy);
     return {
         market_key: marketKey,
         selection,
@@ -171,6 +205,86 @@ function pickGroup(pick) {
     return pick.market_key;
 }
 
+const NON_ACTIONABLE_BLOCKED_REASONS = new Set([
+    'prematch_line_excluded',
+    'line_already_reached',
+    'live_under_line_too_conservative',
+    'both_teams_already_scored',
+    'over_only_market',
+    'live_line_too_early',
+    'live_btts_no_too_late',
+    'live_lead_too_large',
+    'live_trivial_probability',
+    'live_too_late',
+    'match_decided'
+]);
+
+function pickEventMatches(pick, finalHome, finalAway) {
+    const market = pick.market_key;
+    const selection = String(pick.selection || '').toUpperCase();
+    if (market === '1X2') {
+        if (selection === 'HOME') return finalHome > finalAway;
+        if (selection === 'DRAW') return finalHome === finalAway;
+        if (selection === 'AWAY') return finalAway > finalHome;
+        return false;
+    }
+    if (market === 'DOUBLE_CHANCE') {
+        if (selection === '1X') return finalHome >= finalAway;
+        if (selection === 'X2') return finalAway >= finalHome;
+        if (selection === '12') return finalHome !== finalAway;
+        return false;
+    }
+    if (market === 'DNB') {
+        if (selection === 'HOME') return finalHome > finalAway;
+        if (selection === 'AWAY') return finalAway > finalHome;
+        return false;
+    }
+    if (market === 'BTTS') {
+        const bothScored = finalHome > 0 && finalAway > 0;
+        return selection === 'YES' ? bothScored : !bothScored;
+    }
+    if (['OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5'].includes(market)) {
+        const line = Number(pick.line);
+        if (!Number.isFinite(line)) return false;
+        const total = finalHome + finalAway;
+        return selection === 'OVER' ? total > line : total < line;
+    }
+    return true;
+}
+
+function jointCoherenceOverlap(pickA, pickB, scoreGrid, scoreHome = 0, scoreAway = 0) {
+    if (!Array.isArray(scoreGrid) || !scoreGrid.length) return 1;
+    let pA = 0;
+    let pB = 0;
+    let pBoth = 0;
+    for (let h = 0; h < scoreGrid.length; h++) {
+        const row = scoreGrid[h];
+        if (!Array.isArray(row)) continue;
+        for (let a = 0; a < row.length; a++) {
+            const prob = Number(row[a]) || 0;
+            if (prob <= 0) continue;
+            const finalH = scoreHome + h;
+            const finalA = scoreAway + a;
+            const hitA = pickEventMatches(pickA, finalH, finalA);
+            const hitB = pickEventMatches(pickB, finalH, finalA);
+            if (hitA) pA += prob;
+            if (hitB) pB += prob;
+            if (hitA && hitB) pBoth += prob;
+        }
+    }
+    if (pBoth <= 1e-6) return 0;
+    const minMarginal = Math.min(pA, pB);
+    return minMarginal > 0 ? pBoth / minMarginal : 0;
+}
+
+function isCoherentWithSelected(candidate, selectedPicks, scoreGrid, scoreHome, scoreAway) {
+    for (const existing of selectedPicks) {
+        const overlap = jointCoherenceOverlap(candidate, existing, scoreGrid, scoreHome, scoreAway);
+        if (overlap < 0.35) return false;
+    }
+    return true;
+}
+
 function filterAvoidPicks(picks, recommendations) {
     const recommendedOutcomes = new Set();
     const recommendedGoalSides = new Set();
@@ -194,6 +308,7 @@ function filterAvoidPicks(picks, recommendations) {
 
     return (picks || []).filter(pick => {
         if (pick.conviction !== 'DESCARTAR') return false;
+        if (pick.blocked_reason && NON_ACTIONABLE_BLOCKED_REASONS.has(pick.blocked_reason)) return false;
         if (['1X2', 'DNB'].includes(pick.market_key) && recommendedOutcomes.has(pick.selection)) return false;
         if (pick.market_key === 'DOUBLE_CHANCE') {
             const outcomes = pick.selection === '1X' ? ['HOME', 'DRAW']
@@ -212,7 +327,13 @@ function blockedReasonText(pick, mode) {
     if (pick.blocked_reason === 'prematch_line_excluded') return 'La línea 0.5 se excluye de los candidatos prepartido.';
     if (pick.blocked_reason === 'line_already_reached') return `En vivo: marcador ${pick.current_total} ya alcanzó o superó la línea ${pick.line}.`;
     if (pick.blocked_reason === 'live_under_line_too_conservative') return 'En vivo: la línea de menos goles queda demasiado lejos del marcador actual.';
-    if (pick.blocked_reason === 'both_teams_already_scored') return 'En vivo: ambos equipos ya marcaron; BTTS Sí no es una entrada útil.';
+    if (pick.blocked_reason === 'over_only_market') return 'Mercado en vivo solo de Más goles; se descarta el lado Menos.';
+    if (pick.blocked_reason === 'both_teams_already_scored') return 'En vivo: ambos equipos ya marcaron; el mercado BTTS ya quedó resuelto.';
+    if (pick.blocked_reason === 'live_btts_no_too_late') return 'En vivo: tramo tardío para BTTS No; cuota trivial sin valor práctico.';
+    if (pick.blocked_reason === 'live_line_too_early') return 'En vivo: línea +0.5 demasiado temprana en 0-0; cuota trivial sin valor.';
+    if (pick.blocked_reason === 'live_lead_too_large') return 'En vivo: ventaja de dos goles en tramo tardío; mercado del líder sin valor.';
+    if (pick.blocked_reason === 'live_trivial_probability') return 'En vivo: probabilidad trivial (>=93%); cuota implícita demasiado baja para operar.';
+    if (pick.blocked_reason === 'live_too_late') return 'En vivo: minuto 86 o posterior; se descartan nuevas entradas por cierre inminente.';
     if (pick.blocked_reason === 'match_decided') return 'En vivo: diferencia de tres goles o más desde el minuto 70; se descartan nuevas entradas.';
     if (pick.blocked_reason === 'below_market_threshold') {
         return `${mode === 'live' ? 'En vivo' : 'Previa'}: ${percent(pick.probability)} no alcanza el umbral específico de ${pick.market_key} (${percent(pick.conviction_threshold)}).`;
@@ -227,6 +348,8 @@ function buildVerdict({
     lambdaAway,
     scoreHome = 0,
     scoreAway = 0,
+    rho,
+    cov,
     dataQuality = 'minimal',
     match = {},
     sourceFlags = {},
@@ -235,9 +358,18 @@ function buildVerdict({
 }) {
     lambdaHome = Number.isFinite(Number(lambdaHome)) ? Number(lambdaHome) : 0;
     lambdaAway = Number.isFinite(Number(lambdaAway)) ? Number(lambdaAway) : 0;
-    const matrix = scoreMatrix(lambdaHome, lambdaAway, { scoreHome, scoreAway });
+    const matrix = scoreMatrix(lambdaHome, lambdaAway, { scoreHome, scoreAway, rho, cov });
     const p = matrix.probabilities;
-    const policy = { lambdaHome, lambdaAway, marketProbabilities: p, mode };
+    const liveMinute = mode === 'live' ? finite(match.minute ?? analysisContext?.live?.minute) : null;
+    const policy = {
+        lambdaHome,
+        lambdaAway,
+        marketProbabilities: p,
+        mode,
+        minute: liveMinute,
+        scoreHome,
+        scoreAway
+    };
     const createPick = (market, selection, probability, line = null, extra = {}) => makePick(
         market, selection, probability, line, dataQuality, policy, extra
     );
@@ -267,12 +399,18 @@ function buildVerdict({
     for (const [lineKey, probabilities] of Object.entries(p.totals)) {
         const line = probabilities.line;
         const makePair = marketKey => {
+            const isOverOnlyLive = marketKey === 'OVER_CURRENT_PLUS_0_5' || marketKey === 'OVER_CURRENT_PLUS_1_5';
             const excludedPrematchLine = mode === 'prematch' && marketKey === 'OVER_UNDER' && line === 0.5;
             const overTrivial = mode === 'live' && currentTotal >= line;
+            const earlyZeroHalf = mode === 'live'
+                && liveMinute !== null
+                && liveMinute < 20
+                && currentTotal === 0
+                && line === 0.5;
             const underDistance = line - currentTotal;
             const underTrivial = mode === 'live'
                 && (underDistance >= 3.5
-                    || (Number(match.minute) >= 45 && underDistance >= 2.5));
+                    || (liveMinute !== null && liveMinute >= 45 && underDistance >= 2.5));
             const extra = blockedReason => ({
                 push_probability: probabilities.push,
                 ...(blockedReason ? {
@@ -282,11 +420,14 @@ function buildVerdict({
                 } : {})
             });
             const over = createPick(marketKey, 'OVER', probabilities.over, line, extra(
-                excludedPrematchLine ? 'prematch_line_excluded' : overTrivial ? 'line_already_reached' : null
+                excludedPrematchLine ? 'prematch_line_excluded'
+                    : overTrivial ? 'line_already_reached'
+                        : earlyZeroHalf ? 'live_line_too_early' : null
             ));
             const under = createPick(marketKey, 'UNDER', probabilities.under, line, extra(
-                excludedPrematchLine ? 'prematch_line_excluded'
-                    : underTrivial ? 'live_under_line_too_conservative' : null
+                isOverOnlyLive ? 'over_only_market'
+                    : excludedPrematchLine ? 'prematch_line_excluded'
+                        : underTrivial ? 'live_under_line_too_conservative' : null
             ));
             return { line, OVER: over, UNDER: under };
         };
@@ -302,27 +443,55 @@ function buildVerdict({
         }
     }
 
+    const blockPick = (pick, reason) => {
+        if (!pick) return;
+        pick.conviction = 'DESCARTAR';
+        pick.blocked_reason = reason;
+    };
+
     if (scoreHome > 0 && scoreAway > 0) {
-        markets.BTTS.YES.conviction = 'DESCARTAR';
-        markets.BTTS.YES.blocked_reason = 'both_teams_already_scored';
-    }
-    const decided = mode === 'live' && Number(match.minute) >= 70
-        && Math.abs(scoreHome - scoreAway) >= 3;
-    if (decided) {
-        for (const group of Object.values(markets)) {
-            const picks = group === markets.OVER_UNDER
-                ? Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER])
-                : Object.values(group);
-            for (const pick of picks) {
-                pick.conviction = 'DESCARTAR';
-                pick.blocked_reason = 'match_decided';
-            }
+        blockPick(markets.BTTS.YES, 'both_teams_already_scored');
+        blockPick(markets.BTTS.NO, 'both_teams_already_scored');
+    } else if (mode === 'live' && liveMinute !== null) {
+        const bttsNoTooLate = (currentTotal === 0 && liveMinute >= 65)
+            || (currentTotal > 0 && liveMinute >= 80);
+        if (bttsNoTooLate) {
+            blockPick(markets.BTTS.NO, 'live_btts_no_too_late');
         }
     }
+
+    if (mode === 'live' && liveMinute !== null && liveMinute >= 68 && Math.abs(scoreHome - scoreAway) >= 2) {
+        const leader = scoreHome > scoreAway ? 'HOME' : 'AWAY';
+        const leaderDc = leader === 'HOME' ? '1X' : 'X2';
+        blockPick(markets['1X2'][leader], 'live_lead_too_large');
+        blockPick(markets.DNB[leader], 'live_lead_too_large');
+        blockPick(markets.DOUBLE_CHANCE[leaderDc], 'live_lead_too_large');
+    }
+
+    const decided = mode === 'live' && liveMinute !== null && liveMinute >= 70
+        && Math.abs(scoreHome - scoreAway) >= 3;
+    const liveTooLate = mode === 'live' && liveMinute !== null && liveMinute >= 86;
 
     const allPicks = Object.values(markets).flatMap(group => group === markets.OVER_UNDER
         ? Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER])
         : Object.values(group));
+
+    if (decided) {
+        for (const pick of allPicks) {
+            blockPick(pick, 'match_decided');
+        }
+    } else if (liveTooLate) {
+        for (const pick of allPicks) {
+            if (!pick.blocked_reason) blockPick(pick, 'live_too_late');
+        }
+    } else if (mode === 'live' && liveMinute !== null) {
+        for (const pick of allPicks) {
+            if (pick.conviction !== 'DESCARTAR' && pick.probability >= 0.93) {
+                blockPick(pick, 'live_trivial_probability');
+            }
+        }
+    }
+
     for (const pick of allPicks) {
         if (pick.conviction === 'DESCARTAR' && !pick.blocked_reason) {
             pick.blocked_reason = dataQuality === 'minimal' ? 'minimal_data_quality' : 'below_market_threshold';
@@ -338,7 +507,9 @@ function buildVerdict({
         const group = pickGroup(pick);
         const current = selected.get(group);
         if (!current) {
-            selected.set(group, pick);
+            if (isCoherentWithSelected(pick, [...selected.values()], matrix.matrix, scoreHome, scoreAway)) {
+                selected.set(group, pick);
+            }
             continue;
         }
         if (group === 'goal_totals' && mode === 'prematch') {
@@ -349,7 +520,12 @@ function buildVerdict({
                     && (pickLinePriority < currentLinePriority
                         || (pickLinePriority === currentLinePriority
                             && pick.probability > current.probability)))) {
-                selected.set(group, pick);
+                const others = [...selected.entries()]
+                    .filter(([k]) => k !== group)
+                    .map(([, v]) => v);
+                if (isCoherentWithSelected(pick, others, matrix.matrix, scoreHome, scoreAway)) {
+                    selected.set(group, pick);
+                }
             }
         }
     }
@@ -363,6 +539,8 @@ function buildVerdict({
         : prematchEvidenceReasons(analysisContext, match, lambdaHome, lambdaAway);
     if (decided) {
         contextReasons[2] += ` Partido ${scoreHome}-${scoreAway} al minuto ${match.minute}: se descartan nuevas entradas en vivo.`;
+    } else if (liveTooLate) {
+        contextReasons[2] += ` Minuto ${liveMinute}': cierre inminente, se descartan nuevas entradas en vivo.`;
     }
     for (const pick of allPicks) {
         const thresholdReason = pick.conviction === 'DESCARTAR'
@@ -397,4 +575,4 @@ function buildVerdict({
     };
 }
 
-module.exports = { MODEL_VERSION, classify, buildVerdict, filterAvoidPicks };
+module.exports = { MODEL_VERSION, classify, buildVerdict, filterAvoidPicks, jointCoherenceOverlap };

@@ -191,6 +191,8 @@ CREATE TABLE IF NOT EXISTS prematch_predictions (
   line              REAL,
   line_key          REAL NOT NULL DEFAULT -1,
   probability       REAL NOT NULL,
+  p_base            REAL,
+  ai_applied        INTEGER NOT NULL DEFAULT 0,
   odds              REAL,
   fair_odds_market  REAL,
   conviction        TEXT,

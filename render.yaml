@@ -33,3 +33,9 @@ services:
         sync: false
       - key: LA_CHAT_ID
         sync: false
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: DEEPSEEK_MODEL
+        value: "deepseek-flash"
+      - key: LA_AI_ENABLED
+        value: "1"

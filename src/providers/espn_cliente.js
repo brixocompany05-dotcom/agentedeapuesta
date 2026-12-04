@@ -777,6 +777,7 @@ async function obtenerTablaLigaESPN(ligaId, idLocal = null, nombreLocal = '', id
     return {
         local,
         visita,
+        entries: entries.map(normalizeStandingEntry),
         motivacion: describirMotivacionTabla(local, visita, nombreLocal, nombreVisita)
     };
 }
@@ -834,9 +835,11 @@ function completedScheduleMatches(payload, teamId, now = Date.now()) {
         const awayGoals = num(away.score?.value ?? away.score);
         if (homeGoals === null || awayGoals === null) continue;
         const isHome = String(teamId) === homeId;
+        const opponentId = isHome ? awayId : homeId;
         matches.push({
             date: dateMs,
             teamIsHome: isHome,
+            opponentId: opponentId || null,
             goalsFor: isHome ? homeGoals : awayGoals,
             goalsAgainst: isHome ? awayGoals : homeGoals
         });
@@ -848,11 +851,41 @@ function completedScheduleMatches(payload, teamId, now = Date.now()) {
         goalsFor: list.length ? Number((list.reduce((sum, item) => sum + item.goalsFor, 0) / list.length).toFixed(3)) : null,
         goalsAgainst: list.length ? Number((list.reduce((sum, item) => sum + item.goalsAgainst, 0) / list.length).toFixed(3)) : null
     });
+    // Promedio ponderado con decaimiento exponencial Dixon-Coles (xi = 0.0065/día)
+    // y compresión suave de goleadas (> 4 goles) para evitar que un 7-0 atípico distorsione la media.
+    const dampGoals = g => (g > 4 ? 4 + 0.5 * (g - 4) : g);
+    const summarizeWeighted = list => {
+        if (!list.length) return { games: 0, effectiveGames: 0, goalsFor: null, goalsAgainst: null };
+        let wSum = 0;
+        let gfSum = 0;
+        let gaSum = 0;
+        for (let idx = 0; idx < list.length; idx++) {
+            const item = list[idx];
+            const daysAgo = Math.max(0, (now - item.date) / 86_400_000);
+            const w = Math.exp(-0.0065 * Math.min(daysAgo, 365));
+            wSum += w;
+            gfSum += dampGoals(item.goalsFor) * w;
+            gaSum += dampGoals(item.goalsAgainst) * w;
+        }
+        return {
+            games: list.length,
+            effectiveGames: Number(wSum.toFixed(3)),
+            goalsFor: wSum > 0 ? Number((gfSum / wSum).toFixed(3)) : null,
+            goalsAgainst: wSum > 0 ? Number((gaSum / wSum).toFixed(3)) : null
+        };
+    };
+    const homeRecent = recent.filter(item => item.teamIsHome);
+    const awayRecent = recent.filter(item => !item.teamIsHome);
+    const lastMatchAt = recent.length ? recent[recent.length - 1].date : null;
     return {
         matches: recent,
+        lastMatchAt,
         overall: summarize(recent),
-        home: summarize(recent.filter(item => item.teamIsHome)),
-        away: summarize(recent.filter(item => !item.teamIsHome)),
+        home: summarize(homeRecent),
+        away: summarize(awayRecent),
+        weightedOverall: summarizeWeighted(recent),
+        weightedHome: summarizeWeighted(homeRecent),
+        weightedAway: summarizeWeighted(awayRecent),
         officialFilterDegraded
     };
 }
@@ -1001,16 +1034,50 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
                 matches: homeForm.matches.length,
                 goalsFor: homeForm.overall.goalsFor,
                 goalsAgainst: homeForm.overall.goalsAgainst,
-                splitCasa: { pj: homeForm.home.games, gf: homeForm.home.goalsFor, gc: homeForm.home.goalsAgainst },
-                splitFuera: { pj: homeForm.away.games, gf: homeForm.away.goalsFor, gc: homeForm.away.goalsAgainst },
+                lastMatchAt: homeForm.lastMatchAt,
+                recentMatches: homeForm.matches,
+                weightedOverall: homeForm.weightedOverall,
+                splitCasa: {
+                    pj: homeForm.home.games,
+                    gf: homeForm.home.goalsFor,
+                    gc: homeForm.home.goalsAgainst,
+                    weightedGf: homeForm.weightedHome.goalsFor,
+                    weightedGc: homeForm.weightedHome.goalsAgainst,
+                    effectiveGames: homeForm.weightedHome.effectiveGames
+                },
+                splitFuera: {
+                    pj: homeForm.away.games,
+                    gf: homeForm.away.goalsFor,
+                    gc: homeForm.away.goalsAgainst,
+                    weightedGf: homeForm.weightedAway.goalsFor,
+                    weightedGc: homeForm.weightedAway.goalsAgainst,
+                    effectiveGames: homeForm.weightedAway.effectiveGames
+                },
                 officialFilterDegraded: homeForm.officialFilterDegraded
             } : null,
             away: awayForm ? {
                 matches: awayForm.matches.length,
                 goalsFor: awayForm.overall.goalsFor,
                 goalsAgainst: awayForm.overall.goalsAgainst,
-                splitCasa: { pj: awayForm.home.games, gf: awayForm.home.goalsFor, gc: awayForm.home.goalsAgainst },
-                splitFuera: { pj: awayForm.away.games, gf: awayForm.away.goalsFor, gc: awayForm.away.goalsAgainst },
+                lastMatchAt: awayForm.lastMatchAt,
+                recentMatches: awayForm.matches,
+                weightedOverall: awayForm.weightedOverall,
+                splitCasa: {
+                    pj: awayForm.home.games,
+                    gf: awayForm.home.goalsFor,
+                    gc: awayForm.home.goalsAgainst,
+                    weightedGf: awayForm.weightedHome.goalsFor,
+                    weightedGc: awayForm.weightedHome.goalsAgainst,
+                    effectiveGames: awayForm.weightedHome.effectiveGames
+                },
+                splitFuera: {
+                    pj: awayForm.away.games,
+                    gf: awayForm.away.goalsFor,
+                    gc: awayForm.away.goalsAgainst,
+                    weightedGf: awayForm.weightedAway.goalsFor,
+                    weightedGc: awayForm.weightedAway.goalsAgainst,
+                    effectiveGames: awayForm.weightedAway.effectiveGames
+                },
                 officialFilterDegraded: awayForm.officialFilterDegraded
             } : null
         },
@@ -1549,6 +1616,15 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
             visita: extraerUltimos5(idVisita, nombreVisita)
         },
         eventosClave,
+        recentCommentary: Array.isArray(data.commentary)
+            ? data.commentary
+                .filter(c => c && typeof c.text === 'string' && c.text.trim())
+                .slice(-20)
+                .map(c => ({
+                    min: String(c?.time?.displayValue || '').trim(),
+                    text: String(c.text).replace(/\s+/g, ' ').trim().slice(0, 160)
+                }))
+            : [],
         news: Array.isArray(data.news?.articles)
             ? data.news.articles.slice(0, 8).map(a => ({ headline: a?.headline || '', description: a?.description || '' }))
             : [],

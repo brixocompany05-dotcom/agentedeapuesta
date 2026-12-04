@@ -210,3 +210,64 @@ test('DNB, ambos equipos anotan y goles con cuotas verificadas pueden formar una
         && ticket.legs.some(item => item.market_key === 'BTTS')));
     assert.deepEqual(legsFromVerdict(verdictFor('missing', 'DNB', 'HOME', 0.80, null)), []);
 });
+
+test('calcula EV exacto con devolucion en DNB y lineas enteras sin inflar ventaja fantasma', () => {
+    const { legExpectedReturn, combinationTotals } = require('../src/engine/tickets');
+    // DNB: p_dnb = 0.75, draw = 0.28 => win = 0.54, odds = 1.60
+    // EV exacto = 0.54 * 1.60 + 0.28 - 1 = 0.144 (vs naive 0.75 * 1.60 - 1 = 0.200)
+    const dnbLeg = leg('m1', { market_key: 'DNB', probability: 0.75, push_probability: 0.28, odds: 1.60 });
+    const cleanLeg = leg('m2', { market_key: '1X2', probability: 0.75, push_probability: 0, odds: 1.60 });
+    assert.ok(Math.abs(legExpectedReturn(dnbLeg) - 1.144) < 1e-6);
+    assert.ok(Math.abs(legExpectedReturn(cleanLeg) - 1.200) < 1e-6);
+
+    const totals = combinationTotals([dnbLeg, cleanLeg]);
+    const expectedExactEv = 1.144 * 1.200 - 1;
+    assert.ok(Math.abs(totals.exact_ev - expectedExactEv) < 1e-5);
+    assert.ok(totals.exact_ev < totals.combined_edge);
+    assert.ok(totals.kelly_pct > 0 && totals.kelly_pct <= 3.0);
+    assert.equal(totals.fair_total_odds, Number((1 / (0.75 * 0.75)).toFixed(2)));
+});
+
+test('rechaza patas podridas (EV < -18%), bloqueadas o cuotas extremas (>6.0) y prioriza tickets limpios +EV', () => {
+    const { isUsableLeg } = require('../src/engine/tickets');
+    assert.equal(isUsableLeg(leg('rotten', { odds: 1.12, probability: 0.65 })), false); // -27.2% EV
+    assert.equal(isUsableLeg(leg('blocked', { odds: 1.85, probability: 0.72, blocked_reason: 'live_too_late' })), false);
+    assert.equal(isUsableLeg(leg('lottery', { odds: 6.50, probability: 0.30 })), false);
+
+    // Entre un ticket limpio de 2 patas ALTA (+EV ambas) y otro con pata negativa de arrastre, gana el limpio
+    const legs = [
+        leg('clean1', { odds: 1.62, probability: 0.69, conviction: 'ALTA' }), // +11.8%
+        leg('clean2', { odds: 1.65, probability: 0.68, conviction: 'ALTA' }), // +12.2% => odds 2.673, EV +25.4%
+        leg('drag1', { odds: 2.35, probability: 0.62, conviction: 'MEDIA' }), // +45.7% (outlier gap >22%)
+        leg('drag2', { odds: 1.14, probability: 0.76, conviction: 'ALTA' })   // -13.4% rotten drag => odds 2.679
+    ];
+    const tickets = buildTickets(legs);
+    const eq = tickets.find(t => t.profile === 'equilibrado');
+    assert.ok(eq);
+    assert.deepEqual(eq.legs.map(l => l.match_id).sort(), ['clean1', 'clean2']);
+    assert.ok(eq.min_leg_edge > 0.10);
+});
+
+test('amortigua cuotas sospechosamente infladas frente al mercado y diversifica ante empates cercanos', () => {
+    const { credibleLegReturn } = require('../src/engine/tickets');
+    // Cuota sospechosa 3.80 (implícita 26.3%) vs modelo 75% (brecha +48.7 pts) queda acotada
+    const suspect = leg('stale', { odds: 3.80, probability: 0.75 });
+    assert.ok(credibleLegReturn(suspect) <= 1.45);
+
+    // Con dos pares frescos equivalentes en la misma banda, el segundo perfil diversifica partidos
+    const freshLegs = [
+        leg('m1', { odds: 1.40, probability: 0.78 }),
+        leg('m2', { odds: 1.42, probability: 0.77 }),
+        leg('m3', { odds: 1.40, probability: 0.78 }),
+        leg('m4', { odds: 1.42, probability: 0.77 })
+    ];
+    const twoProfiles = [
+        { key: 'p1', name: 'Perfil 1', min_odds: 1.80, max_odds: 2.10, min_selections: 2, max_selections: 2, min_probability: 0.45 },
+        { key: 'p2', name: 'Perfil 2', min_odds: 1.80, max_odds: 2.10, min_selections: 2, max_selections: 2, min_probability: 0.45 }
+    ];
+    const tickets = buildTickets(freshLegs, { profiles: twoProfiles });
+    assert.equal(tickets.length, 2);
+    const allIds = tickets.flatMap(t => t.legs.map(l => l.match_id));
+    assert.equal(new Set(allIds).size, 4, 'debe diversificar los 4 partidos frescos entre perfiles equivalentes');
+});
+

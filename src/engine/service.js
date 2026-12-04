@@ -8,6 +8,12 @@ const metrics = require('../live/metrics');
 const { estimatePrematch } = require('./prematch_model');
 const { estimateLive } = require('./live_model');
 const { buildVerdict } = require('./verdict');
+const {
+    applyAiLambdaAdjustment,
+    evaluateLiveMatchAI,
+    evaluatePrematchMatchAI
+} = require('./ai_context');
+const { extraerContextoEliminatoriaESPN } = require('../providers/espn_live_parsers');
 
 const SNAPSHOT_LOOKBACK_MS = 15 * 60 * 1000;
 const FRESH_SNAPSHOT_MS = 3 * 60 * 1000;
@@ -160,6 +166,111 @@ function mergePrematchMarketOdds(espnOdds, fiveDollarOdds) {
     };
 }
 
+function buildModelPrematchOdds(espnOdds, fiveDollarOdds) {
+    const base = espnOdds && typeof espnOdds === 'object' ? { ...espnOdds } : {};
+    const markets = (fiveDollarOdds?.markets || [])
+        .filter(item => item && item.derived !== true
+            && ['opening', 'closing'].includes(item.phase)
+            && Number(item.price) > 1)
+        .sort((left, right) => (right.phase === 'closing' ? 1 : 0)
+            - (left.phase === 'closing' ? 1 : 0));
+    if (!markets.length) return Object.keys(base).length ? base : null;
+
+    const pickFirst = (marketKey, selection, line = null) => markets.find(item =>
+        item.market_key === marketKey
+        && String(item.selection || '').toUpperCase() === selection
+        && (line === null || Number(item.line || 0) === line));
+
+    const h = pickFirst('1X2', 'HOME');
+    const d = pickFirst('1X2', 'DRAW');
+    const a = pickFirst('1X2', 'AWAY');
+    if (h && d && a) {
+        base.H = Number(h.price);
+        base.D = Number(d.price);
+        base.A = Number(a.price);
+        if (h.phase === 'closing' || d.phase === 'closing' || a.phase === 'closing') {
+            base.sharp = true;
+            base.phase = 'closing';
+        }
+    }
+
+    const totalCandidates = markets.filter(item => item.market_key === 'OVER_UNDER');
+    if (totalCandidates.length) {
+        // Priorizar línea 2.5 o la línea principal más equilibrada
+        const preferredLines = [2.5, 2.25, 2.75, 2.0, 3.0, 1.5, 3.5];
+        for (const candidateLine of preferredLines) {
+            const ov = pickFirst('OVER_UNDER', 'OVER', candidateLine);
+            const un = pickFirst('OVER_UNDER', 'UNDER', candidateLine);
+            if (ov && un) {
+                base.line = candidateLine;
+                base.Over = Number(ov.price);
+                base.Under = Number(un.price);
+                if (ov.phase === 'closing' || un.phase === 'closing') base.sharp = true;
+                break;
+            }
+        }
+    }
+
+    const bttsY = pickFirst('BTTS', 'YES');
+    const bttsN = pickFirst('BTTS', 'NO');
+    if (bttsY && bttsN) {
+        base.bttsSi = Number(bttsY.price);
+        base.bttsNo = Number(bttsN.price);
+    }
+
+    return Object.keys(base).length ? base : null;
+}
+
+function extractLiveModelOdds(availableMarketOdds, scoreHome, scoreAway) {
+    if (!availableMarketOdds || typeof availableMarketOdds !== 'object') return null;
+    const root = availableMarketOdds.live || availableMarketOdds;
+    const out = {};
+    const rows = [...(root.snapshotMarkets || []), ...(root.markets || [])]
+        .filter(item => item && item.derived !== true && Number(item.price) > 1);
+    const findRow = (marketKey, selection, line = null) => rows.find(item =>
+        item.market_key === marketKey
+        && String(item.selection || '').toUpperCase() === selection
+        && (line === null || Number(item.line || 0) === line));
+
+    const h = findRow('1X2', 'HOME')?.price ?? root.H ?? root.home;
+    const d = findRow('1X2', 'DRAW')?.price ?? root.D ?? root.draw;
+    const a = findRow('1X2', 'AWAY')?.price ?? root.A ?? root.away;
+    if (Number(h) > 1 && Number(d) > 1 && Number(a) > 1) {
+        out.H = Number(h);
+        out.D = Number(d);
+        out.A = Number(a);
+    }
+
+    const currentTotal = (Number(scoreHome) || 0) + (Number(scoreAway) || 0);
+    const candidateLines = [currentTotal + 0.5, currentTotal + 1.5, currentTotal + 2.5];
+    for (const candidateLine of candidateLines) {
+        const ov = findRow('OVER_UNDER', 'OVER', candidateLine)?.price;
+        const un = findRow('OVER_UNDER', 'UNDER', candidateLine)?.price;
+        if (Number(ov) > 1 && Number(un) > 1) {
+            out.line = candidateLine;
+            out.Over = Number(ov);
+            out.Under = Number(un);
+            break;
+        }
+    }
+    if (!out.Over && Number(root.line) > currentTotal && Number(root.Over) > 1 && Number(root.Under) > 1) {
+        out.line = Number(root.line);
+        out.Over = Number(root.Over);
+        out.Under = Number(root.Under);
+    }
+
+    if (!(scoreHome > 0 && scoreAway > 0)) {
+        const by = findRow('BTTS', 'YES')?.price ?? root.bttsSi ?? root.btts_yes;
+        const bn = findRow('BTTS', 'NO')?.price ?? root.bttsNo ?? root.btts_no;
+        if (Number(by) > 1 && Number(bn) > 1) {
+            out.bttsSi = Number(by);
+            out.bttsNo = Number(bn);
+        }
+    }
+
+    return Object.keys(out).length ? out : null;
+}
+
 function attachMarketEdges(verdict, availableOdds) {
     const allPicks = Object.values(verdict.markets || {}).flatMap(group => {
         if (group === verdict.markets.OVER_UNDER) {
@@ -167,11 +278,41 @@ function attachMarketEdges(verdict, availableOdds) {
         }
         return Object.values(group || {});
     });
+    const drawProb = Number(verdict.markets?.['1X2']?.DRAW?.probability);
+    const validDrawProb = Number.isFinite(drawProb) && drawProb > 0 && drawProb < 1 ? drawProb : 0;
     for (const pick of allPicks.length ? allPicks : (verdict.top_picks || [])) {
+        const prob = Number(pick.probability);
+        if (Number.isFinite(prob) && prob > 0.01 && prob <= 1) {
+            pick.fair_odds = Number((1 / prob).toFixed(2));
+        }
         const price = exactOddsForPick(pick, availableOdds);
         if (price === null) continue;
         pick.market_odds = price;
-        pick.edge = Number((Number(pick.probability) * price - 1).toFixed(6));
+        const pushProb = Number.isFinite(Number(pick.push_probability)) && Number(pick.push_probability) > 0
+            ? Number(pick.push_probability)
+            : 0;
+        let rawEdge;
+        if (pick.market_key === 'DNB' && validDrawProb > 0) {
+            // DNB devuelve apuesta en empate: EV exacto = (1 - P_draw) * (p_dnb * cuota - 1)
+            rawEdge = (1 - validDrawProb) * (prob * price - 1);
+        } else if (pushProb > 0) {
+            rawEdge = prob * price + pushProb - 1;
+        } else {
+            rawEdge = prob * price - 1;
+        }
+        const edge = Number(rawEdge.toFixed(6));
+        pick.edge = edge;
+        if (edge > 0 && price > 1) {
+            // Para DNB el Kelly óptimo cancela (1 - P_draw): f* = (p_dnb * cuota - 1) / (cuota - 1)
+            const fullKelly = pick.market_key === 'DNB' && validDrawProb > 0
+                ? (prob * price - 1) / (price - 1)
+                : edge / (price - 1);
+            const quarterKellyPct = Math.max(0, Math.min(5, fullKelly * 0.25 * 100));
+            pick.kelly_pct = Number(quarterKellyPct.toFixed(2));
+        } else {
+            pick.kelly_pct = 0;
+            if (edge <= -0.08) pick.value_warning = 'negative_edge';
+        }
     }
     return verdict;
 }
@@ -275,6 +416,7 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
                 ? null : Number(pick.line);
             if (line !== null && !Number.isFinite(line)) continue;
             const odds = Number(pick.market_odds);
+            const baseProb = Number(pick.p_base);
             const row = {
                 match_id: String(verdict.match_id),
                 league_slug: String(verdict.match?.leagueSlug || fixture.ligaId || 'unknown'),
@@ -286,6 +428,8 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
                 line,
                 line_key: line === null ? -1 : line,
                 probability,
+                p_base: Number.isFinite(baseProb) && baseProb >= 0 && baseProb <= 1 ? baseProb : null,
+                ai_applied: verdict.ai_adjustment?.applied ? 1 : 0,
                 odds: Number.isFinite(odds) && odds > 1 ? odds : null,
                 fair_odds_market: fairOddsMarketForPick(verdict, pick),
                 conviction: pick.conviction || null,
@@ -523,7 +667,19 @@ async function persistVerdict(verdict, dependencies) {
                 reasons_json: JSON.stringify(verdict.reasons),
                 model_version: verdict.model_version,
                 reason_codes: JSON.stringify(pick.blocked_reason ? [pick.blocked_reason] : []),
-                context_json: JSON.stringify({ data_quality: verdict.data_quality }),
+                context_json: JSON.stringify({
+                    data_quality: verdict.data_quality,
+                    ...(Number.isFinite(Number(pick.p_base)) ? { p_base: Number(pick.p_base) } : {}),
+                    ...(verdict.ai_adjustment?.applied ? {
+                        ai_applied: true,
+                        ai_model: verdict.ai_adjustment.model || null,
+                        ai_tempo: verdict.ai_adjustment.tempo || verdict.ai_adjustment.script || null,
+                        ai_home_mult: verdict.ai_adjustment.home_lambda_mult,
+                        ai_away_mult: verdict.ai_adjustment.away_lambda_mult,
+                        ai_confidence: verdict.ai_adjustment.confidence,
+                        ai_evidence: verdict.ai_adjustment.evidence || null
+                    } : {})
+                }),
                 created_at: new Date().toISOString()
             });
         }
@@ -629,11 +785,15 @@ async function analyzeMatch(input = {}, dependencies = {}) {
         }
     }
     const isLive = Boolean(fiveDollarFixture) || match.state === 'in';
+    const prematchModelOdds = buildModelPrematchOdds(context.openingOdds, fiveDollarPrematchOdds);
     const prior = estimatePrematch({
+        leagueSlug: match.leagueSlug || input.leagueSlug || null,
+        competitionName: match.leagueName || input.leagueName || null,
         standings: context.standings,
         forms: context.forms,
         h2h: context.h2h,
-        openingOdds: context.openingOdds,
+        openingOdds: prematchModelOdds,
+        kickoff: match.kickoff,
         dataQuality: context.dataQuality
     });
 
@@ -646,6 +806,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     let missingData = [];
     let availableMarketOdds = isLive ? null : mergePrematchMarketOdds(context.openingOdds, fiveDollarPrematchOdds);
     let sourceFlags = { ...context.sourceFlags, prior: prior.source };
+    let liveInfoRef = null;
     if (isLive) {
         let snapshotData;
         try {
@@ -672,6 +833,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
         });
         const info = mergeLiveInfo(fiveDollarLiveInfo, espnInfo);
         if (!info) throw new Error(`ESPN live summary unavailable for match ${matchId}`);
+        liveInfoRef = info;
         if (info) {
             scoreHome = Number(info.local?.goles) || 0;
             scoreAway = Number(info.visitante?.goles) || 0;
@@ -731,6 +893,14 @@ async function analyzeMatch(input = {}, dependencies = {}) {
             if (info.fiveDollarOddsError) {
                 console.warn(`[multimarket-v1] Falló el respaldo de cuotas 5Dollar: ${info.fiveDollarOddsError}`);
             }
+            if (info.cuotas?.esPrecioEnVivoVerificado) {
+                sourceFlags.liveOdds = true;
+                availableMarketOdds = info.cuotas;
+            }
+            availableMarketOdds = mergeSnapshotMarkets(availableMarketOdds, snapshotContext.markets);
+            if (snapshotContext.markets.length) sourceFlags.liveOdds = true;
+            const liveModelOdds = extractLiveModelOdds(availableMarketOdds, scoreHome, scoreAway);
+
             live = estimateLive({
                 prior,
                 minute: info.minuto,
@@ -740,6 +910,9 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                 redCardsAway: info.visitante?.rojas,
                 stats,
                 deltas,
+                contextoVivo: info.contextoVivo,
+                eliminatoria: info.eliminatoria,
+                liveOdds: liveModelOdds,
                 liveStatsAvailable: liveEvidenceComplete,
                 liveDataQuality: liveQuality,
                 dataQuality: context.dataQuality
@@ -751,6 +924,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                 liveStats: Boolean(info.telemetriaDisponible),
                 liveSnapshots: snapshotContext.fresh,
                 liveOddsSnapshots: snapshotHasOdds,
+                liveMarketFused: Boolean(live.liveMarketFused),
                 fiveDollarStats: info.fiveDollarStatsStatus || 'not_reported',
                 fiveDollarOdds: info.fiveDollarOddsStatus || 'not_reported',
                 liveStatsAvailability: statsAvailable
@@ -768,20 +942,72 @@ async function analyzeMatch(input = {}, dependencies = {}) {
             };
             match.minute = info.minuto;
             match.stats = { ...stats, deltas, statsAvailability: statsAvailable };
-            if (info.cuotas?.esPrecioEnVivoVerificado) {
-                sourceFlags.liveOdds = true;
-                availableMarketOdds = info.cuotas;
-            }
-            availableMarketOdds = mergeSnapshotMarkets(availableMarketOdds, snapshotContext.markets);
-            if (snapshotContext.markets.length) sourceFlags.liveOdds = true;
         }
     }
-    const verdict = buildVerdict({
+
+    const lambdaHomeBase = Number.isFinite(lambdaHome) ? lambdaHome : 0;
+    const lambdaAwayBase = Number.isFinite(lambdaAway) ? lambdaAway : 0;
+    const aiAllowed = input.enableAi !== false && dependencies.enableAi !== false;
+    let aiSignal = null;
+    if (aiAllowed && Number.isFinite(lambdaHome) && Number.isFinite(lambdaAway)) {
+        const aiOptions = {
+            client: dependencies.aiClient,
+            signal: input.signal,
+            timeoutMs: dependencies.aiTimeoutMs
+        };
+        if (isLive && liveInfoRef) {
+            aiSignal = await evaluateLiveMatchAI({
+                matchId,
+                homeName: match.home?.name || match.homeName || input.homeTeamName || 'Local',
+                awayName: match.away?.name || match.awayName || input.awayTeamName || 'Visitante',
+                league: match.leagueName || input.leagueName || match.leagueSlug || '',
+                minute: liveInfoRef.minuto,
+                scoreHome,
+                scoreAway,
+                redCardsHome: liveInfoRef.local?.rojas,
+                redCardsAway: liveInfoRef.visitante?.rojas,
+                lambdaHomeBase,
+                lambdaAwayBase,
+                stats: liveEvidence?.stats,
+                deltas: liveEvidence?.deltas,
+                contextoVivo: liveInfoRef.contextoVivo,
+                eliminatoria: liveInfoRef.eliminatoria,
+                keyEvents: liveInfoRef.eventosClave,
+                recentCommentary: liveInfoRef.recentCommentary
+            }, aiOptions);
+        } else if (!isLive && !input.skipPrematchAi) {
+            const prematchHome = match.home?.name || match.homeName || input.homeTeamName || 'Local';
+            const prematchAway = match.away?.name || match.awayName || input.awayTeamName || 'Visitante';
+            const eliminatoria = context.rawSummary
+                ? extraerContextoEliminatoriaESPN(context.rawSummary, prematchHome, prematchAway, 0)
+                : null;
+            aiSignal = await evaluatePrematchMatchAI({
+                matchId,
+                homeName: prematchHome,
+                awayName: prematchAway,
+                league: match.leagueName || input.leagueName || match.leagueSlug || '',
+                lambdaHomeBase,
+                lambdaAwayBase,
+                standings: context.standings,
+                forms: context.forms,
+                h2h: context.h2h,
+                eliminatoria
+            }, aiOptions);
+        }
+    }
+    const adjustedLambdas = applyAiLambdaAdjustment(lambdaHomeBase, lambdaAwayBase, aiSignal);
+    if (adjustedLambdas.applied) {
+        sourceFlags = { ...sourceFlags, aiHybrid: true };
+    }
+
+    const baseVerdictPayload = {
         mode: isLive ? 'live' : 'prematch',
-        lambdaHome: Number.isFinite(lambdaHome) ? lambdaHome : 0,
-        lambdaAway: Number.isFinite(lambdaAway) ? lambdaAway : 0,
+        lambdaHome: lambdaHomeBase,
+        lambdaAway: lambdaAwayBase,
         scoreHome,
         scoreAway,
+        rho: live?.rho ?? prior.rho,
+        cov: live?.cov ?? prior.cov,
         dataQuality: isLive && live
             ? live.dataQuality
             : prior.dataQuality || 'minimal',
@@ -804,7 +1030,41 @@ async function analyzeMatch(input = {}, dependencies = {}) {
             h2h: context.h2h,
             live: liveEvidence
         }
-    });
+    };
+
+    const verdict = adjustedLambdas.applied
+        ? buildVerdict({
+            ...baseVerdictPayload,
+            lambdaHome: adjustedLambdas.lambdaHome,
+            lambdaAway: adjustedLambdas.lambdaAway
+        })
+        : buildVerdict(baseVerdictPayload);
+
+    if (adjustedLambdas.applied) {
+        const baseVerdict = buildVerdict(baseVerdictPayload);
+        const baseProbMap = new Map();
+        for (const basePick of marketPicks(baseVerdict)) {
+            const key = `${basePick.market_key}|${basePick.selection}|${basePick.line ?? ''}`;
+            baseProbMap.set(key, basePick.probability);
+        }
+        for (const pick of marketPicks(verdict)) {
+            const key = `${pick.market_key}|${pick.selection}|${pick.line ?? ''}`;
+            if (baseProbMap.has(key)) pick.p_base = baseProbMap.get(key);
+        }
+        for (const pick of (verdict.top_picks || [])) {
+            const key = `${pick.market_key}|${pick.selection}|${pick.line ?? ''}`;
+            if (baseProbMap.has(key)) pick.p_base = baseProbMap.get(key);
+        }
+        verdict.ai_adjustment = {
+            ...aiSignal,
+            lambda_home_base: lambdaHomeBase,
+            lambda_away_base: lambdaAwayBase,
+            lambda_home_adjusted: adjustedLambdas.lambdaHome,
+            lambda_away_adjusted: adjustedLambdas.lambdaAway
+        };
+    } else if (aiSignal) {
+        verdict.ai_adjustment = aiSignal;
+    }
     if (!isLive && fiveDollarPrematchFixture && fiveDollarApiAvailable
         && typeof fiveDollar.obtenerCuotasMatch === 'function') {
         const currentOdds = mergePrematchMarketOdds(context.openingOdds, fiveDollarPrematchOdds);
@@ -890,6 +1150,7 @@ module.exports = {
     readLiveSnapshots,
     exactOddsForPick,
     mergePrematchMarketOdds,
+    buildModelPrematchOdds,
     attachMarketEdges,
     compareTopPicks,
     persistPrematchPredictions

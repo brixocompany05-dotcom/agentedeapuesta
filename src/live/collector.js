@@ -30,6 +30,7 @@ const ESPN = require('../providers/espn_cliente');
 const { estimatePrematch } = require('../engine/prematch_model');
 const { estimateLive } = require('../engine/live_model');
 const { buildVerdict } = require('../engine/verdict');
+const { applyAiLambdaAdjustment, evaluateLiveMatchAI } = require('../engine/ai_context');
 const { liveGoalLineMetadata, settlePendingPrematchPredictions } = require('./settlement');
 const {
     nowIso,
@@ -451,7 +452,8 @@ async function persist(dbConn, matchRow, snapshot, {
                     if (evaluation.verdict === 'ALERTA'
                         && (evaluation.conviction || evaluation.confidence) === 'ALTA'
                         && evaluation.model_version === 'multimarket-v1'
-                        && Number(market?.price) > 1.10) {
+                        && Number(market?.price) >= 1.15
+                        && (predictionRow.edge_pct === null || predictionRow.edge_pct > -8)) {
                         const limit = await alerts.checkRateLimit(dbConn, {
                             matchId: snapshot.match_id,
                             marketKey: evaluation.market_key,
@@ -610,18 +612,26 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                 pointsFor: row.pointsFor,
                 pointsAgainst: row.pointsAgainst
             }) : null;
+            const leagueEntries = Array.isArray(prematchContext.standings?.entries) && prematchContext.standings.entries.length
+                ? prematchContext.standings.entries
+                : Array.isArray(info.tabla?.entries) && info.tabla.entries.length
+                    ? info.tabla.entries
+                    : [standingRow(tableHome), standingRow(tableAway)].filter(Boolean);
             const openingOdds = info.cuotas?.apertura || {
                 H: matchRow.open_home, D: matchRow.open_draw, A: matchRow.open_away
             };
             const prior = estimatePrematch({
+                leagueSlug: matchRow.league_id || event.ligaId || null,
+                competitionName: matchRow.league_name || event.ligaNombre || null,
                 standings: {
                     home: tableHome,
                     away: tableAway,
-                    entries: [standingRow(tableHome), standingRow(tableAway)].filter(Boolean)
+                    entries: leagueEntries
                 },
                 forms,
                 h2h: prematchContext.h2h,
                 openingOdds,
+                kickoff: matchRow.kickoff_utc,
                 dataQuality: snapshot.data_quality
             });
             const dataQuality = prior.source !== 'none'
@@ -630,6 +640,7 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     ? 'complete'
                     : 'partial')
                 : 'minimal';
+            const liveOdds = info.cuotas?.esPrecioEnVivoVerificado ? (info.cuotas.live || info.cuotas) : null;
             const live = estimateLive({
                 prior,
                 minute: snapshot.minute,
@@ -659,14 +670,63 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
                     delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10
                 },
+                contextoVivo: info.contextoVivo,
+                eliminatoria: info.eliminatoria,
+                liveOdds,
                 liveStatsAvailable: snapshot.data_quality !== 'missing'
             });
-            const verdict = buildVerdict({
+            const lambdaHomeBase = live.lambda_home_remaining ?? 0;
+            const lambdaAwayBase = live.lambda_away_remaining ?? 0;
+            const aiSignal = dataQuality !== 'minimal' && opts.enableAi !== false
+                ? await evaluateLiveMatchAI({
+                    matchId: matchRow.match_id,
+                    homeName: matchRow.home_team,
+                    awayName: matchRow.away_team,
+                    league: matchRow.league_name || matchRow.league_id,
+                    minute: snapshot.minute,
+                    scoreHome: snapshot.score_home,
+                    scoreAway: snapshot.score_away,
+                    redCardsHome: snapshot.red_home,
+                    redCardsAway: snapshot.red_away,
+                    lambdaHomeBase,
+                    lambdaAwayBase,
+                    stats: {
+                        totalShotsHome: snapshot.shots_home,
+                        totalShotsAway: snapshot.shots_away,
+                        shotsOnTargetHome: snapshot.sot_home,
+                        shotsOnTargetAway: snapshot.sot_away,
+                        cornersHome: snapshot.corners_home,
+                        cornersAway: snapshot.corners_away,
+                        dangerousAttacksHome: snapshot.dangerous_attacks_home,
+                        dangerousAttacksAway: snapshot.dangerous_attacks_away,
+                        possessionHome: snapshot.possession_home,
+                        possessionAway: snapshot.possession_away
+                    },
+                    deltas: {
+                        delta_shots_home_10: snapshot.delta_shots_home_10,
+                        delta_shots_away_10: snapshot.delta_shots_away_10,
+                        delta_sot_home_10: snapshot.delta_sot_home_10,
+                        delta_sot_away_10: snapshot.delta_sot_away_10,
+                        delta_corners_home_10: snapshot.delta_corners_home_10,
+                        delta_corners_away_10: snapshot.delta_corners_away_10,
+                        delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
+                        delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10
+                    },
+                    contextoVivo: info.contextoVivo,
+                    eliminatoria: info.eliminatoria,
+                    keyEvents: info.eventosClave,
+                    recentCommentary: info.recentCommentary
+                }, { client: opts.aiClient })
+                : null;
+            const adjusted = applyAiLambdaAdjustment(lambdaHomeBase, lambdaAwayBase, aiSignal);
+            const verdictPayload = {
                 mode: 'live',
-                lambdaHome: live.lambda_home_remaining ?? 0,
-                lambdaAway: live.lambda_away_remaining ?? 0,
+                lambdaHome: lambdaHomeBase,
+                lambdaAway: lambdaAwayBase,
                 scoreHome: snapshot.score_home,
                 scoreAway: snapshot.score_away,
+                rho: live.rho ?? prior.rho,
+                cov: live.cov ?? prior.cov,
                 dataQuality,
                 match: {
                     matchId: matchRow.match_id,
@@ -676,7 +736,11 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     minute: snapshot.minute,
                     score: { home: snapshot.score_home, away: snapshot.score_away }
                 },
-                sourceFlags: { prior: prior.source, liveStats: snapshot.data_quality !== 'missing' },
+                sourceFlags: {
+                    prior: prior.source,
+                    liveStats: snapshot.data_quality !== 'missing',
+                    ...(adjusted.applied ? { aiHybrid: true } : {})
+                },
                 analysisContext: {
                     standings: { home: tableHome, away: tableAway },
                     forms,
@@ -709,53 +773,84 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                         }
                     }
                 }
-            });
+            };
+            const verdict = adjusted.applied
+                ? buildVerdict({
+                    ...verdictPayload,
+                    lambdaHome: adjusted.lambdaHome,
+                    lambdaAway: adjusted.lambdaAway
+                })
+                : buildVerdict(verdictPayload);
+            const baseProbMap = new Map();
+            if (adjusted.applied) {
+                const baseVerdict = buildVerdict(verdictPayload);
+                const basePicks = Object.values(baseVerdict.markets).flatMap(group => group === baseVerdict.markets.OVER_UNDER
+                    ? Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER])
+                    : Object.values(group));
+                for (const bp of basePicks) {
+                    baseProbMap.set(`${bp.market_key}|${bp.selection}|${num(bp.line)}`, bp.probability);
+                }
+            }
             evaluations = Object.values(verdict.markets).flatMap(group => group === verdict.markets.OVER_UNDER
                 ? Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER])
-                : Object.values(group)).map(pick => ({
-                ...pick,
-                line: num(pick.line),
-                p_model: pick.probability,
-                verdict: pick.conviction === 'ALTA' ? 'ALERTA' : 'NO_ALERTA',
-                confidence: pick.conviction,
-                mode: verdict.mode,
-                reasons: verdict.reasons,
-                reason_codes: pick.blocked_reason ? [pick.blocked_reason] : [],
-                context: {
-                    data_quality: dataQuality,
-                    ...liveGoalLineMetadata(
-                        pick.market_key,
-                        pick.line,
-                        snapshot.score_home + snapshot.score_away
-                    ),
-                    missing_data: missingLiveFields(snapshot),
-                    score_home: snapshot.score_home,
-                    score_away: snapshot.score_away,
-                    minute: snapshot.minute,
-                    red_cards_home: snapshot.red_home,
-                    red_cards_away: snapshot.red_away,
-                    sot_home: snapshot.sot_home,
-                    sot_away: snapshot.sot_away,
-                    shots_home: snapshot.shots_home,
-                    shots_away: snapshot.shots_away,
-                    possession_home: snapshot.possession_home,
-                    possession_away: snapshot.possession_away,
-                    corners_home: snapshot.corners_home,
-                    corners_away: snapshot.corners_away,
-                    dangerous_attacks_home: snapshot.dangerous_attacks_home,
-                    dangerous_attacks_away: snapshot.dangerous_attacks_away,
-                    delta_shots_home_10: snapshot.delta_shots_home_10,
-                    delta_shots_away_10: snapshot.delta_shots_away_10,
-                    delta_sot_home_10: snapshot.delta_sot_home_10,
-                    delta_sot_away_10: snapshot.delta_sot_away_10,
-                    delta_corners_home_10: snapshot.delta_corners_home_10,
-                    delta_corners_away_10: snapshot.delta_corners_away_10,
-                    delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
-                    delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10,
-                    recent_goal_or_red: recent
-                },
-                model_version: verdict.model_version
-            }));
+                : Object.values(group)).map(pick => {
+                const baseKey = `${pick.market_key}|${pick.selection}|${num(pick.line)}`;
+                const pBase = baseProbMap.has(baseKey) ? baseProbMap.get(baseKey) : null;
+                return {
+                    ...pick,
+                    line: num(pick.line),
+                    p_model: pick.probability,
+                    verdict: pick.conviction === 'ALTA' ? 'ALERTA' : 'NO_ALERTA',
+                    confidence: pick.conviction,
+                    mode: verdict.mode,
+                    reasons: verdict.reasons,
+                    reason_codes: pick.blocked_reason ? [pick.blocked_reason] : [],
+                    context: {
+                        data_quality: dataQuality,
+                        ...liveGoalLineMetadata(
+                            pick.market_key,
+                            pick.line,
+                            snapshot.score_home + snapshot.score_away
+                        ),
+                        missing_data: missingLiveFields(snapshot),
+                        score_home: snapshot.score_home,
+                        score_away: snapshot.score_away,
+                        minute: snapshot.minute,
+                        red_cards_home: snapshot.red_home,
+                        red_cards_away: snapshot.red_away,
+                        sot_home: snapshot.sot_home,
+                        sot_away: snapshot.sot_away,
+                        shots_home: snapshot.shots_home,
+                        shots_away: snapshot.shots_away,
+                        possession_home: snapshot.possession_home,
+                        possession_away: snapshot.possession_away,
+                        corners_home: snapshot.corners_home,
+                        corners_away: snapshot.corners_away,
+                        dangerous_attacks_home: snapshot.dangerous_attacks_home,
+                        dangerous_attacks_away: snapshot.dangerous_attacks_away,
+                        delta_shots_home_10: snapshot.delta_shots_home_10,
+                        delta_shots_away_10: snapshot.delta_shots_away_10,
+                        delta_sot_home_10: snapshot.delta_sot_home_10,
+                        delta_sot_away_10: snapshot.delta_sot_away_10,
+                        delta_corners_home_10: snapshot.delta_corners_home_10,
+                        delta_corners_away_10: snapshot.delta_corners_away_10,
+                        delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
+                        delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10,
+                        recent_goal_or_red: recent,
+                        ...(adjusted.applied ? {
+                            p_base: pBase,
+                            ai_applied: true,
+                            ai_model: aiSignal?.model || null,
+                            ai_tempo: aiSignal?.tempo || null,
+                            ai_home_mult: aiSignal?.home_lambda_mult ?? null,
+                            ai_away_mult: aiSignal?.away_lambda_mult ?? null,
+                            ai_confidence: aiSignal?.confidence ?? null,
+                            ai_evidence: aiSignal?.evidence || null
+                        } : {})
+                    },
+                    model_version: verdict.model_version
+                };
+            });
         } catch (err) {
             evaluationError = err.message;
             evaluations = [];

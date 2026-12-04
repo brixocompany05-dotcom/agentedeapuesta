@@ -426,6 +426,16 @@ function capLines(lines) {
     return text;
 }
 
+function formatAiAdjustmentLine(ai) {
+    if (!ai || !ai.applied) return null;
+    const hDelta = Math.round(((Number(ai.home_lambda_mult) || 1) - 1) * 100);
+    const aDelta = Math.round(((Number(ai.away_lambda_mult) || 1) - 1) * 100);
+    const sign = n => `${n >= 0 ? '+' : ''}${n}%`;
+    const tag = ai.tempo ? `ritmo ${ai.tempo}` : (ai.script ? `guion ${ai.script}` : 'ajuste táctico');
+    const evidence = ai.evidence ? `: ${short(ai.evidence, 180)}` : '';
+    return `Lectura táctica (${tag} · ajuste L ${sign(hDelta)} / V ${sign(aDelta)})${evidence}`;
+}
+
 function formatVerdict(verdict, { dryRun = false } = {}) {
     const match = verdict.match || {};
     const live = verdict.mode === 'live';
@@ -488,9 +498,11 @@ function formatVerdict(verdict, { dryRun = false } = {}) {
             .filter(Boolean)
             .slice(0, 3);
     }
+    const aiLine = formatAiAdjustmentLine(verdict.ai_adjustment);
+    if (aiLine) reasons = [...reasons, aiLine];
     if (reasons.length) {
         lines.push('', '<b>Por qué</b>');
-        for (const reason of (live ? reasons : reasons.slice(0, 3))) {
+        for (const reason of (live ? reasons : reasons.slice(0, aiLine ? 4 : 3))) {
             lines.push(`• ${escapeHtml(short(reason, 450))}`);
         }
     }
@@ -547,6 +559,14 @@ function formatLiveAlert(alert, { dryRun = false } = {}) {
         scoreHome,
         scoreAway
     });
+    const aiAlertLine = formatAiAdjustmentLine(context.ai_applied ? {
+        applied: true,
+        tempo: context.ai_tempo,
+        home_lambda_mult: context.ai_home_mult,
+        away_lambda_mult: context.ai_away_mult,
+        evidence: context.ai_evidence
+    } : null);
+    if (aiAlertLine) facts.push(aiAlertLine);
     if (facts.length) {
         lines.push('', '<b>Por qué</b>');
         for (const fact of facts) lines.push(`• ${escapeHtml(short(fact, 450))}`);
@@ -582,11 +602,23 @@ function formatTickets(tickets, { timeZone = process.env.LA_TIMEZONE || 'America
     ];
     for (const ticket of list) {
         const legs = Array.isArray(ticket.legs) ? ticket.legs : [];
-        lines.push(`<b>${escapeHtml(ticket.profile_name)}</b> · Cuota total ${Number(ticket.total_odds).toFixed(2)} · Probabilidad combinada ${Math.round(Number(ticket.combined_probability) * 100)}%`);
+        const ev = Number.isFinite(Number(ticket.exact_ev))
+            ? Number(ticket.exact_ev)
+            : Number(ticket.combined_edge);
+        const evText = Number.isFinite(ev) && ev > 0.005
+            ? ` · Valor +${Math.round(ev * 100)}%`
+            : '';
+        const stakeText = Number.isFinite(Number(ticket.kelly_pct)) && Number(ticket.kelly_pct) >= 0.25
+            ? ` · Stake ${Number(ticket.kelly_pct).toFixed(1)}%`
+            : '';
+        lines.push(`<b>${escapeHtml(ticket.profile_name)}</b> · Cuota total ${Number(ticket.total_odds).toFixed(2)} · Probabilidad combinada ${Math.round(Number(ticket.combined_probability) * 100)}%${evText}${stakeText}`);
         for (const leg of legs) {
             const match = { home: leg.home, away: leg.away };
             const title = `${leg.home} vs ${leg.away}`;
-            lines.push(`• ${escapeHtml(localTimeText(leg.kickoff, timeZone))} · <b>${escapeHtml(title)}</b> — ${escapeHtml(selectionName(leg, match))} · cuota ${Number(leg.odds).toFixed(2)}`);
+            const probText = Number.isFinite(Number(leg.probability))
+                ? ` (${Math.round(Number(leg.probability) * 100)}%)`
+                : '';
+            lines.push(`• ${escapeHtml(localTimeText(leg.kickoff, timeZone))} · <b>${escapeHtml(title)}</b> — ${escapeHtml(selectionName(leg, match))}${probText} · cuota ${Number(leg.odds).toFixed(2)}`);
         }
         lines.push('');
     }

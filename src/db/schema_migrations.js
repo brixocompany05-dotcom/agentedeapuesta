@@ -145,6 +145,8 @@ const SCHEMA_COLUMNS = {
     prematch_predictions: [
         ['line', 'REAL'],
         ['line_key', 'REAL NOT NULL DEFAULT -1'],
+        ['p_base', 'REAL'],
+        ['ai_applied', 'INTEGER NOT NULL DEFAULT 0'],
         ['odds', 'REAL'],
         ['fair_odds_market', 'REAL'],
         ['conviction', 'TEXT'],

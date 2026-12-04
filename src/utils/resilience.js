@@ -187,11 +187,12 @@ function createCircuitBreaker({
 const PROVIDERS = {
     espn: createCircuitBreaker({ name: 'espn', failureThreshold: 5, cooldownMs: 45_000 }),
     five_dollar: createCircuitBreaker({ name: 'five_dollar', failureThreshold: 4, cooldownMs: 60_000 }),
-    telegram: createCircuitBreaker({ name: 'telegram', failureThreshold: 5, cooldownMs: 30_000 })
+    telegram: createCircuitBreaker({ name: 'telegram', failureThreshold: 5, cooldownMs: 30_000 }),
+    deepseek: createCircuitBreaker({ name: 'deepseek', failureThreshold: 3, cooldownMs: 180_000 })
 };
 
 /**
- * @param {'espn' | 'five_dollar' | 'telegram'} name
+ * @param {'espn' | 'five_dollar' | 'telegram' | 'deepseek'} name
  */
 function getProviderBreaker(name) {
     return PROVIDERS[name];
@@ -330,6 +331,9 @@ function getConfigHealth(env = process.env) {
     const dryRun = String(env.LA_DRY_RUN || '1') !== '0';
     const collectorEnabled = String(env.LA_ENABLED || '1') !== '0';
     const internalScheduler = String(env.LA_INTERNAL_SCHEDULER || '0') === '1';
+    const deepseekConfigured = Boolean(String(env.DEEPSEEK_API_KEY || '').trim());
+    const aiEnabled = deepseekConfigured && String(env.LA_AI_ENABLED || '1') !== '0';
+    const aiModel = String(env.DEEPSEEK_MODEL || 'deepseek-flash').trim() || 'deepseek-flash';
     const isProduction = Boolean(env.RENDER || env.RENDER_EXTERNAL_URL || env.NODE_ENV === 'production');
 
     /** @type {string[]} */
@@ -353,6 +357,9 @@ function getConfigHealth(env = process.env) {
         collector_enabled: collectorEnabled,
         dry_run: dryRun,
         internal_scheduler: internalScheduler,
+        deepseek_configured: deepseekConfigured,
+        ai_enabled: aiEnabled,
+        ai_model: aiModel,
         warnings
     };
 }

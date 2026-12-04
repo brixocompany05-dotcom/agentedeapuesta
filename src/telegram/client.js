@@ -222,15 +222,49 @@ function createTelegramClient({
         setWebhook(url, options = {}) {
             const secretToken = options.secret_token || options.secretToken || webhookSecret;
             if (!secretToken) throw new Error('missing_telegram_webhook_secret');
-            const { secretToken: _secretToken, secret_token: _snakeSecretToken, ...telegramOptions } = options;
+            const { secretToken: _secretToken, secret_token: _snakeSecretToken, retryDelays, ...telegramOptions } = options;
             return request('setWebhook', {
                 url,
                 ...telegramOptions,
                 secret_token: secretToken
-            });
+            }, { retryDelays });
         },
         setMyCommands(commands, options = {}) {
-            return request('setMyCommands', { commands, ...options });
+            const { retryDelays, ...telegramOptions } = options;
+            return request('setMyCommands', { commands, ...telegramOptions }, { retryDelays });
+        },
+        getFile(fileId) {
+            if (!fileId) throw new Error('missing_telegram_file_id');
+            return request('getFile', { file_id: String(fileId) });
+        },
+        async downloadFileBuffer(filePath, { maxBytes = 5 * 1024 * 1024 } = {}) {
+            if (!token) throw new Error('missing_LA_BOT_TOKEN');
+            if (typeof fetchImpl !== 'function') throw new Error('fetch_unavailable');
+            const cleanPath = String(filePath || '').trim();
+            if (!cleanPath || cleanPath.startsWith('/') || cleanPath.includes('..') || !/^[a-zA-Z0-9_./-]+$/.test(cleanPath)) {
+                throw new Error('invalid_telegram_file_path');
+            }
+            const response = await fetchImpl(`https://api.telegram.org/file/bot${token}/${cleanPath}`, {
+                method: 'GET',
+                signal: AbortSignal.timeout(requestTimeoutMs)
+            });
+            if (!response.ok) {
+                throw new Error(`telegram_file_http_${response.status}`);
+            }
+            const contentLength = Number(response.headers?.get?.('content-length') || 0);
+            if (contentLength > maxBytes) {
+                throw new Error('telegram_file_too_large');
+            }
+            const arrayBuffer = await response.arrayBuffer();
+            const buffer = Buffer.from(arrayBuffer);
+            if (buffer.byteLength > maxBytes) {
+                throw new Error('telegram_file_too_large');
+            }
+            const lower = cleanPath.toLowerCase();
+            let mimeType = 'image/jpeg';
+            if (lower.endsWith('.png')) mimeType = 'image/png';
+            else if (lower.endsWith('.webp')) mimeType = 'image/webp';
+            return { buffer, mimeType };
         }
     };
 }

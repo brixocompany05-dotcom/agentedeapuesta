@@ -25,9 +25,15 @@ async function registerTelegramWebhook({ env = process.env, logger = console, te
     const baseUrl = new URL(env.RENDER_EXTERNAL_URL);
     if (baseUrl.protocol !== 'https:') throw new Error('RENDER_EXTERNAL_URL_must_use_https');
     const webhookUrl = `${baseUrl.toString().replace(/\/+$/, '')}/telegram-webhook`;
+    const startupRetryDelays = [1500, 4000, 8000];
+    const webhookOptions = telegram
+        ? { secretToken: client.webhookSecret }
+        : { secretToken: client.webhookSecret, retryDelays: startupRetryDelays };
     const results = await Promise.allSettled([
-        client.setWebhook(webhookUrl, { secretToken: client.webhookSecret }),
-        client.setMyCommands(TELEGRAM_COMMANDS)
+        client.setWebhook(webhookUrl, webhookOptions),
+        telegram
+            ? client.setMyCommands(TELEGRAM_COMMANDS)
+            : client.setMyCommands(TELEGRAM_COMMANDS, { retryDelays: startupRetryDelays })
     ]);
     for (const [index, result] of results.entries()) {
         const operation = index === 0 ? 'set_webhook' : 'set_commands';

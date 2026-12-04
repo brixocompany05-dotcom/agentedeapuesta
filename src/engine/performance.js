@@ -14,6 +14,9 @@ const { escapeHtml, marketName } = require('../telegram/formatter');
  * @property {string} market
  * @property {string} status
  * @property {number | null} probability
+ * @property {number | null} [p_base]
+ * @property {number | boolean | null} [ai_applied]
+ * @property {string | null} [context_json]
  * @property {number | null} [odds]
  * @property {number | null} [profit_1u]
  */
@@ -153,6 +156,80 @@ function computeMetrics(rows) {
 }
 
 /**
+ * Extrae `p_base` y `ai_applied` de una fila liquidada (columna directa o `context_json`).
+ * @param {SettledPredictionRow} row
+ */
+function extractAiBaseProb(row) {
+    let pBase = toNum(row.p_base);
+    let aiApplied = Boolean(Number(row.ai_applied));
+    if ((pBase === null || !aiApplied) && typeof row.context_json === 'string' && row.context_json.trim()) {
+        try {
+            const ctx = JSON.parse(row.context_json);
+            if (pBase === null) pBase = toNum(ctx?.p_base);
+            if (!aiApplied) aiApplied = Boolean(ctx?.ai_applied);
+        } catch (_) {
+            // Ignorar JSON malformado en filas históricas
+        }
+    }
+    return { pBase, aiApplied };
+}
+
+/**
+ * Compara matemáticamente fórmula pura (`p_base`) vs modelo híbrido con IA (`probability`)
+ * sobre las predicciones liquidadas donde la IA aplicó ajuste.
+ * @param {SettledPredictionRow[]} rows
+ */
+function computeAiComparison(rows) {
+    let decided = 0;
+    let won = 0;
+    let brierBaseSum = 0;
+    let brierAiSum = 0;
+    let improvedCount = 0;
+    let worsenedCount = 0;
+
+    for (const row of Array.isArray(rows) ? rows : []) {
+        const st = String(row.status || '').toLowerCase();
+        if (st !== 'won' && st !== 'lost') continue;
+        const pAi = toNum(row.probability);
+        const { pBase, aiApplied } = extractAiBaseProb(row);
+        if (!aiApplied || pBase === null || pAi === null) continue;
+        if (pBase < 0 || pBase > 1 || pAi < 0 || pAi > 1) continue;
+
+        const y = st === 'won' ? 1 : 0;
+        const errBase = (pBase - y) ** 2;
+        const errAi = (pAi - y) ** 2;
+        decided++;
+        if (y === 1) won++;
+        brierBaseSum += errBase;
+        brierAiSum += errAi;
+        if (errAi + 1e-6 < errBase) improvedCount++;
+        else if (errAi > errBase + 1e-6) worsenedCount++;
+    }
+
+    const brierBase = decided > 0 ? brierBaseSum / decided : null;
+    const brierAi = decided > 0 ? brierAiSum / decided : null;
+    const brierDelta = brierBase !== null && brierAi !== null ? brierAi - brierBase : null;
+    let verdict = 'insuficiente';
+    if (decided >= 20 && brierDelta !== null) {
+        if (brierDelta <= -0.003) verdict = 'mejorando';
+        else if (brierDelta >= 0.003) verdict = 'empeorando';
+        else verdict = 'neutro';
+    }
+
+    return {
+        decided,
+        won,
+        win_rate: decided > 0 ? round(won / decided, 4) : null,
+        brier_base: round(brierBase, 4),
+        brier_ai: round(brierAi, 4),
+        brier_delta: round(brierDelta, 4),
+        improved_count: improvedCount,
+        worsened_count: worsenedCount,
+        verdict
+    };
+}
+
+/**
  * Consulta y agrega el rendimiento real de pronósticos cerrados (previa + vivo).
  * @param {any} conn
  * @param {{ days?: number, dbImpl?: any }} [options]
@@ -173,12 +250,12 @@ async function queryPerformanceReport(conn, { days = 30, dbImpl = db } = {}) {
 
     const [prematchRes, liveRes, openPrematchRes, openLiveRes] = await Promise.all([
         dbImpl.query(conn, `
-            SELECT market, status, probability, odds, profit_1u
+            SELECT market, status, probability, p_base, ai_applied, odds, profit_1u
             FROM prematch_predictions
             ${prematchWhere}
         `, params),
         dbImpl.query(conn, `
-            SELECT market_key AS market, status, p_model AS probability, market_odds AS odds, profit_1u
+            SELECT market_key AS market, status, p_model AS probability, context_json, market_odds AS odds, profit_1u
             FROM model_predictions
             ${liveWhere}
         `, params),
@@ -196,6 +273,7 @@ async function queryPerformanceReport(conn, { days = 30, dbImpl = db } = {}) {
         overall: computeMetrics(allRows),
         prematch: computeMetrics(prematchRows),
         live: computeMetrics(liveRows),
+        ai_ab: computeAiComparison(allRows),
         open_counts: {
             prematch: Number(openPrematchRes.rows?.[0]?.n) || 0,
             live: Number(openLiveRes.rows?.[0]?.n) || 0
@@ -291,6 +369,27 @@ function formatPerformanceMessage(report) {
         }
     }
 
+    if (report.ai_ab && report.ai_ab.decided > 0) {
+        const ab = report.ai_ab;
+        const deltaStr = ab.brier_delta !== null
+            ? `${ab.brier_delta <= 0 ? '' : '+'}${ab.brier_delta.toFixed(4)}`
+            : 'N/D';
+        const verdictLabel = ab.verdict === 'mejorando'
+            ? 'la IA está mejorando el error Brier'
+            : ab.verdict === 'empeorando'
+                ? 'la IA está empeorando el error (revisar/apagar)'
+                : ab.verdict === 'neutro'
+                    ? 'efecto neutro hasta ahora'
+                    : 'muestra pequeña (<20 picks con ajuste IA)';
+        lines.push(
+            '',
+            '<b>Comparación A/B (Fórmula pura vs Híbrido DeepSeek)</b>',
+            `- Jugadas con ajuste IA: ${ab.decided} (acercó ${ab.improved_count} · alejó ${ab.worsened_count})`,
+            `- Brier fórmula: ${ab.brier_base !== null ? ab.brier_base.toFixed(4) : 'N/D'} · Brier con IA: ${ab.brier_ai !== null ? ab.brier_ai.toFixed(4) : 'N/D'} (Δ ${deltaStr})`,
+            `- Diagnóstico: ${escapeHtml(verdictLabel)}`
+        );
+    }
+
     lines.push(
         '',
         `Pendientes ahora: ${report.open_counts.prematch} de previa · ${report.open_counts.live} en vivo.`
@@ -301,6 +400,7 @@ function formatPerformanceMessage(report) {
 module.exports = {
     summarizeRows,
     computeMetrics,
+    computeAiComparison,
     queryPerformanceReport,
     formatPerformanceMessage
 };

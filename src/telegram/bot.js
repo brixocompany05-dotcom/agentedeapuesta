@@ -10,6 +10,12 @@ const { buildTickets, legsFromVerdict } = require('../engine/tickets');
 const { createTelegramClient } = require('./client');
 const historyReport = require('./history_report');
 const { queryPerformanceReport, formatPerformanceMessage } = require('../engine/performance');
+const {
+    extractSlipWithDeepSeek,
+    evaluateSlipAgainstEngine,
+    formatSlipEvaluationMessage
+} = require('../engine/slip_evaluator');
+const { isDeepSeekEnabled } = require('../providers/deepseek_client');
 const { setBounded } = require('../utils/ttl_cache');
 const {
     escapeHtml,
@@ -236,9 +242,15 @@ function createBotHandler(dependencies = {}) {
             () => loadFixtures(kind, date, options));
     }
 
-    async function getAnalysis(fixture, { bypassCache = false, signal } = {}) {
+    async function getAnalysis(fixture, { bypassCache = false, signal, skipPrematchAi = false } = {}) {
         const live = fixtureIsLive(fixture);
-        const input = { ...fixtureMatchInput(fixture), bypassCache, timeZone, signal };
+        const input = {
+            ...fixtureMatchInput(fixture),
+            bypassCache,
+            timeZone,
+            signal,
+            ...(skipPrematchAi ? { skipPrematchAi: true } : {})
+        };
         const key = `analysis:${live ? 'live' : 'prematch'}:${input.leagueSlug}:${input.matchId}`;
         if (bypassCache) return predictor.analyzeMatch(input);
         return cached(key, live ? LIVE_CACHE_MS : PREMATCH_CACHE_MS,
@@ -499,7 +511,7 @@ function createBotHandler(dependencies = {}) {
                 let matchTimeout;
                 try {
                     verdicts[index] = await Promise.race([
-                        getAnalysis(fixtures[index], { bypassCache, signal: controller.signal }),
+                        getAnalysis(fixtures[index], { bypassCache, signal: controller.signal, skipPrematchAi: true }),
                         new Promise((_, reject) => {
                             matchTimeout = setTimeout(() => reject(new Error('match_analysis_timeout')), matchAnalysisTimeoutMs);
                             matchTimeouts.add(matchTimeout);
@@ -898,8 +910,68 @@ function createBotHandler(dependencies = {}) {
         }
     }
 
+    async function evaluateUserSlip(chatId, { imageDataUrl = null, text = '' }) {
+        const aiClient = dependencies.aiClient || null;
+        if (!aiClient && !isDeepSeekEnabled(env)) {
+            await telegram.sendMessage(
+                chatId,
+                'Configurá DEEPSEEK_API_KEY en el servidor para evaluar capturas de boletos y cash-out.'
+            );
+            return;
+        }
+        if (typeof telegram.sendChatAction === 'function') {
+            await telegram.sendChatAction(chatId, 'typing');
+        }
+        await telegram.sendMessage(chatId, 'Analizando tu boleto contra el motor matemático...');
+        const extracted = await extractSlipWithDeepSeek({
+            imageDataUrl,
+            text,
+            client: aiClient,
+            env,
+            logger
+        });
+        if (!extracted.legs.length) {
+            await telegram.sendMessage(
+                chatId,
+                'No pude leer selecciones válidas de fútbol. Enviá una captura más nítida o escribí: /boleto Real Madrid vs Barcelona | Over 2.5 | cuota 1.90'
+            );
+            return;
+        }
+        const [liveFixtures, todayFixtures] = await Promise.all([
+            getFixtures('live', { bypassCache: true }).catch(() => []),
+            getFixtures('today').catch(() => [])
+        ]);
+        const byId = new Map();
+        for (const f of todayFixtures) byId.set(String(f.id), f);
+        for (const f of liveFixtures) byId.set(String(f.id), f);
+        const evaluation = await evaluateSlipAgainstEngine(extracted, {
+            fixtures: [...byId.values()],
+            analyzeFixture: fixture => getAnalysis(fixture, { bypassCache: fixtureIsLive(fixture) })
+        });
+        await telegram.sendMessage(chatId, formatSlipEvaluationMessage(evaluation), { parse_mode: 'HTML' });
+    }
+
     async function handleMessage(message) {
         const chatId = message.chat.id;
+        const photos = Array.isArray(message.photo) ? message.photo : [];
+        if (photos.length) {
+            const bestPhoto = photos[photos.length - 1];
+            const caption = String(message.caption || '').trim();
+            if (typeof telegram.getFile !== 'function' || typeof telegram.downloadFileBuffer !== 'function') {
+                await telegram.sendMessage(chatId, 'No tengo descarga de imágenes habilitada en este entorno.');
+                return;
+            }
+            const fileInfo = await telegram.getFile(bestPhoto.file_id);
+            const filePath = fileInfo?.result?.file_path;
+            if (!filePath) {
+                await telegram.sendMessage(chatId, 'No pude descargar la captura de Telegram. Intentá reenviarla.');
+                return;
+            }
+            const { buffer, mimeType } = await telegram.downloadFileBuffer(filePath);
+            const imageDataUrl = `data:${mimeType};base64,${buffer.toString('base64')}`;
+            return evaluateUserSlip(chatId, { imageDataUrl, text: caption });
+        }
+
         const text = String(message.text || '').trim();
         const command = commandName(text);
         if (['start', 'ayuda'].includes(command)) {
@@ -948,6 +1020,17 @@ function createBotHandler(dependencies = {}) {
                 await connection.close();
             }
             return;
+        }
+        if (['boleto', 'cashout'].includes(command)) {
+            const argument = text.replace(/^\/[^\s@]+(?:@[^\s]+)?\s*/, '').trim();
+            if (!argument) {
+                await telegram.sendMessage(
+                    chatId,
+                    'Mandá una captura de pantalla de tu boleto/cash-out o escribí: /cashout Equipo A vs Equipo B | Over 2.5 | cuota 1.90 | aposté 20 | oferta 26'
+                );
+                return;
+            }
+            return evaluateUserSlip(chatId, { text: argument });
         }
         if (command) {
             await telegram.sendMessage(chatId, 'Comando no reconocido. Usá /ayuda para ver las opciones.');

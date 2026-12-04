@@ -152,6 +152,16 @@ async function deliverAlert(dbConn, alert, opts = {}) {
         await db.markAlertError(dbConn, current.alert_id, 'expired', 0);
         return { status: 'expired' };
     }
+    const marketOdds = current.market_odds !== null && current.market_odds !== undefined
+        ? Number(current.market_odds)
+        : null;
+    const edgePctVal = current.edge_pct !== null && current.edge_pct !== undefined
+        ? Number(current.edge_pct)
+        : null;
+    if (Number.isFinite(marketOdds) && (marketOdds < 1.15 || (Number.isFinite(edgePctVal) && edgePctVal <= -8))) {
+        await db.markAlertError(dbConn, current.alert_id, 'low_value_or_trivial_odds', 0);
+        return { status: 'low_value_or_trivial_odds' };
+    }
 
     const dryRun = opts.dryRun !== undefined ? Boolean(opts.dryRun) : dryRunEnabled();
     const consoleImpl = opts.consoleImpl || console;
