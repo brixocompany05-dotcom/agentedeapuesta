@@ -60,8 +60,31 @@ test('deepseek client parses strict JSON, sends vision payload, and trips circui
     });
     assert.equal(res.model, 'DeepSeek-V4.1-Flash-1017');
     assert.equal(capturedBody.model, 'deepseek-flash');
+    assert.deepEqual(capturedBody.thinking, { type: 'disabled' });
+    assert.ok(capturedBody.max_tokens >= 800);
     assert.equal(Array.isArray(capturedBody.messages[1].content), true);
     assert.equal(capturedBody.messages[1].content[1].type, 'image_url');
+
+    const emptyReasoningClient = createDeepSeekClient({
+        apiKey: 'test-key',
+        allowInTests: true,
+        logger: { warn() {}, error() {}, info() {} },
+        fetchImpl: async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                choices: [{
+                    finish_reason: 'length',
+                    message: { content: '', reasoning_content: 'thinking...' }
+                }]
+            })
+        })
+    });
+    await assert.rejects(
+        () => emptyReasoningClient.chatJson({ system: 's', user: 'u' }),
+        /deepseek_empty_response:length:reasoning_only/
+    );
+    resetAllProviders();
 
     const failingClient = createDeepSeekClient({
         apiKey: 'test-key',

@@ -104,6 +104,7 @@ function createDeepSeekClient(config = {}) {
      *   timeoutMs?: number,
      *   maxTokens?: number,
      *   temperature?: number,
+     *   thinking?: boolean,
      *   signal?: AbortSignal
      * }} params
      */
@@ -112,8 +113,9 @@ function createDeepSeekClient(config = {}) {
         user,
         imageDataUrl = null,
         timeoutMs = DEFAULT_TIMEOUT_MS,
-        maxTokens = 450,
+        maxTokens = 600,
         temperature = 0.1,
+        thinking = false,
         signal
     }) {
         if (!allowInTests && env.NODE_TEST_CONTEXT) {
@@ -147,10 +149,13 @@ function createDeepSeekClient(config = {}) {
             ];
         }
 
+        const effectiveMaxTokens = Math.max(imageDataUrl ? 800 : 450, Number(maxTokens) || 600);
+        /** @type {Record<string, any>} */
         const body = {
             model,
             temperature,
-            max_tokens: maxTokens,
+            max_tokens: effectiveMaxTokens,
+            thinking: { type: thinking ? 'enabled' : 'disabled' },
             response_format: { type: 'json_object' },
             messages: [
                 { role: 'system', content: String(system || '') },
@@ -188,8 +193,20 @@ function createDeepSeekClient(config = {}) {
             }
 
             const payload = /** @type {any} */ (await response.json());
-            const content = payload?.choices?.[0]?.message?.content;
-            const parsed = parseStrictJsonObject(typeof content === 'string' ? content : '');
+            const choice = payload?.choices?.[0];
+            const rawContent = choice?.message?.content;
+            const contentText = typeof rawContent === 'string'
+                ? rawContent
+                : Array.isArray(rawContent)
+                    ? rawContent.map(part => (typeof part === 'string' ? part : String(part?.text || ''))).join('\n')
+                    : '';
+            if (!contentText.trim()) {
+                const finishReason = choice?.finish_reason || 'unknown';
+                const hadReasoning = Boolean(choice?.message?.reasoning_content);
+                const emptyErr = new Error(`deepseek_empty_response:${finishReason}${hadReasoning ? ':reasoning_only' : ''}`);
+                throw emptyErr;
+            }
+            const parsed = parseStrictJsonObject(contentText);
             const latencyMs = Date.now() - startedAt;
             breaker.recordSuccess({ latencyMs });
             return {
