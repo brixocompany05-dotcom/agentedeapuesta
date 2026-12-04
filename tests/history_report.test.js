@@ -6,6 +6,7 @@ const ExcelJS = require('exceljs');
 const {
     GROUPS,
     prepareHistorySections,
+    buildHistorySvg,
     renderHistoryPngBuffer,
     renderHistoryXlsxBuffer
 } = require('../src/telegram/history_report');
@@ -52,4 +53,45 @@ test('historial XLSX is readable and contains separate market blocks and status 
     const wonRow = sheet.getRows(1, sheet.rowCount).find(row => row.getCell(6).value === 'GANADA');
     assert.equal(wonRow.getCell(6).fill.fgColor.argb, 'FFDCFCE7');
     assert.equal(wonRow.getCell(6).font.color.argb, 'FF166534');
+});
+
+test('PNG y Excel filtran por fecha Lima e incluyen el estado PENDIENTE sin alterar el acierto real', async () => {
+    const dailyRows = [
+        { id: 'pending', kickoff_at: '2026-12-03T08:00:00Z', home_team: 'Pendiente FC', away_team: 'Visita', market: '1X2', selection: 'HOME', odds: 1.8, probability: 0.7, status: 'open' },
+        { id: 'won', kickoff_at: '2026-12-03T09:00:00Z', home_team: 'Ganador FC', away_team: 'Rival', market: '1X2', selection: 'HOME', odds: 1.6, probability: 0.75, status: 'won' },
+        { id: 'other-day', kickoff_at: '2026-12-04T08:00:00Z', home_team: 'Otro Día FC', away_team: 'Rival', market: '1X2', selection: 'HOME', odds: 1.9, probability: 0.6, status: 'lost' }
+    ];
+    const summary = [{ market: '1X2', won_count: 1, decided_count: 1, void_count: 0, estimated_avg: 0.75 }];
+    const sections = prepareHistorySections(dailyRows, summary, {
+        timeZone: 'America/Lima', selectedDate: '2026-12-03'
+    });
+    assert.deepEqual(sections[0].rows.map(row => row.id), ['pending', 'won']);
+    assert.equal(sections[0].rows[0].statusLabel, 'PENDIENTE');
+    assert.equal(sections[0].rows[0].statusBackground, '#FEF3C7');
+    assert.equal(sections[0].summary.actual, 1);
+    const svg = buildHistorySvg(sections, 'Historial prepartido · jue 03/12/2026');
+    assert.match(svg, /Historial prepartido · jue 03\/12\/2026/);
+    assert.match(svg, /PENDIENTE/);
+    assert.doesNotMatch(svg, /Otro Día FC/);
+
+    const png = await renderHistoryPngBuffer({
+        rows: dailyRows, summaries: summary, timeZone: 'America/Lima', selectedDate: '2026-12-03'
+    });
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+
+    const xlsx = await renderHistoryXlsxBuffer({
+        rows: dailyRows, summaries: summary, timeZone: 'America/Lima', selectedDate: '2026-12-03'
+    });
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(xlsx);
+    const sheet = workbook.getWorksheet('Historial');
+    const visibleValues = [];
+    sheet.eachRow(row => row.eachCell(cell => visibleValues.push(cell.value)));
+    assert.ok(visibleValues.includes('PENDIENTE'));
+    assert.ok(visibleValues.includes('Historial prepartido · jue 03/12/2026'));
+    assert.ok(visibleValues.includes('Pendiente FC vs Visita'));
+    assert.ok(!visibleValues.includes('Otro Día FC vs Rival'));
+    const pendingRow = sheet.getRows(1, sheet.rowCount).find(row => row.getCell(6).value === 'PENDIENTE');
+    assert.equal(pendingRow.getCell(6).fill.fgColor.argb, 'FFFEF3C7');
+    assert.equal(pendingRow.getCell(6).font.color.argb, 'FF92400E');
 });

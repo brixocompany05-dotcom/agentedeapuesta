@@ -26,8 +26,8 @@ const MAX_FIXTURES_PER_MESSAGE = 12;
 const MAX_TOP_MATCHES = 10;
 const TOP_CONCURRENCY = 4;
 const TOP_TIMEOUT_MS = 30 * 1000;
-const PREMATCH_HISTORY_SETTLEMENT_CACHE_MS = 5 * 60 * 1000;
-const PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS = 5 * 1000;
+const PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS = 12 * 1000;
+const HISTORY_TIME_ZONE = 'America/Lima';
 const NO_TICKETS_MESSAGE = 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.';
 
 const TELEGRAM_COMMANDS = [
@@ -214,8 +214,7 @@ function createBotHandler(dependencies = {}) {
     const historySettlementTimeoutMs = dependencies.historySettlementTimeoutMs
         || PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS;
     const cache = dependencies.cache || new Map();
-    let historySettlementCachedUntil = 0;
-    let historySettlementInFlight = null;
+    const historySettlementInFlight = new Map();
     const telegram = dependencies.telegram || createTelegramClient({
         token: env.LA_BOT_TOKEN,
         fetchImpl: dependencies.fetchImpl,
@@ -339,46 +338,49 @@ function createBotHandler(dependencies = {}) {
         });
     }
 
-    async function settleOldPrematchBeforeHistory(readConnection) {
+    async function settleOldPrematchBeforeHistory(readConnection, localDate) {
         const nowMs = Number(now());
-        if (nowMs < historySettlementCachedUntil || historySettlementInFlight) return;
-        historySettlementCachedUntil = nowMs + PREMATCH_HISTORY_SETTLEMENT_CACHE_MS;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(String(localDate || ''))) return;
+        let task = historySettlementInFlight.get(localDate);
+        if (!task) {
+            const minAgeMs = 150 * 60 * 1000;
+            const cutoff = new Date(nowMs - minAgeMs).toISOString();
+            task = (async () => {
+                const result = await db.query(readConnection, `
+                    SELECT COUNT(*) AS open_count
+                    FROM prematch_predictions
+                    WHERE status = 'open' AND kickoff_at <= ?
+                      AND DATE(datetime(kickoff_at, '-5 hours')) = ?
+                `, [cutoff, localDate]);
+                const openFound = Number(result.rows?.[0]?.open_count) || 0;
+                if (!openFound) {
+                    logInfo(logger, 'prematch_settlement_run', { open_found: 0, settled: 0 });
+                    return;
+                }
 
-        const minAgeMs = 150 * 60 * 1000;
-        const cutoff = new Date(nowMs - minAgeMs).toISOString();
-        const task = (async () => {
-            const result = await db.query(readConnection, `
-                SELECT COUNT(*) AS open_count
-                FROM prematch_predictions
-                WHERE status = 'open' AND kickoff_at <= ?
-            `, [cutoff]);
-            const openFound = Number(result.rows?.[0]?.open_count) || 0;
-            if (!openFound) {
-                logInfo(logger, 'prematch_settlement_run', { open_found: 0, settled: 0 });
-                return;
-            }
-
-            const connection = await db.openDb();
-            try {
-                return await settlePrematch(connection, {
-                    db,
-                    espn,
-                    now,
-                    minAgeMs,
-                    maxMatches: 1,
-                    timeoutMs: 4000,
-                    logger
-                });
-            } finally {
-                await connection.close();
-            }
-        })();
-        historySettlementInFlight = task;
-        task.then(() => {
-            if (historySettlementInFlight === task) historySettlementInFlight = null;
-        }, () => {
-            if (historySettlementInFlight === task) historySettlementInFlight = null;
-        });
+                const connection = await db.openDb();
+                try {
+                    return await settlePrematch(connection, {
+                        db,
+                        espn,
+                        now,
+                        minAgeMs,
+                        localDate,
+                        maxMatches: 100,
+                        concurrency: 5,
+                        deadline: Date.now() + historySettlementTimeoutMs - 500,
+                        timeoutMs: 9000,
+                        logger
+                    });
+                } finally {
+                    await connection.close();
+                }
+            })();
+            historySettlementInFlight.set(localDate, task);
+            task.finally(() => {
+                if (historySettlementInFlight.get(localDate) === task) historySettlementInFlight.delete(localDate);
+            }).catch(() => {});
+        }
 
         let timer;
         const outcome = await Promise.race([
@@ -660,7 +662,10 @@ function createBotHandler(dependencies = {}) {
             reply_markup: { inline_keyboard: keyboard }
         });
     }
-    async function queryPrematchHistory(connection) {
+    async function queryPrematchHistory(connection, selectedDate) {
+        const hasDate = /^\d{4}-\d{2}-\d{2}$/.test(String(selectedDate || ''));
+        const dateClause = hasDate ? "AND DATE(datetime(kickoff_at, '-5 hours')) = ?" : '';
+        const dateParams = hasDate ? [selectedDate] : [];
         const [summary, recent] = await Promise.all([
             db.query(connection, `
                 SELECT market,
@@ -671,28 +676,84 @@ function createBotHandler(dependencies = {}) {
                 FROM prematch_predictions
                 WHERE status IN ('won', 'lost', 'void')
                   AND conviction IN ('ALTA', 'MEDIA')
+                  ${dateClause}
                 GROUP BY market
                 ORDER BY decided_count DESC, market
-            `),
+            `, dateParams),
             db.query(connection, `
                 SELECT id, home_team, away_team, kickoff_at, market, selection, line, odds, probability, status
                 FROM prematch_predictions
                 WHERE conviction IN ('ALTA', 'MEDIA')
-                  AND status IN ('won', 'lost', 'void')
-                ORDER BY settled_at DESC, kickoff_at DESC, id DESC
-                LIMIT 30
-            `)
+                  AND status IN ('won', 'lost', 'void', 'open')
+                  ${dateClause}
+                ORDER BY kickoff_at DESC, id DESC
+            `, dateParams)
         ]);
         return { summary: summary.rows || [], recent: recent.rows || [] };
     }
 
-    async function showPerformance(chatId) {
+    async function queryPrematchHistoryDates(connection) {
+        const result = await db.query(connection, `
+            SELECT DISTINCT DATE(datetime(kickoff_at, '-5 hours')) AS local_date
+            FROM prematch_predictions
+            WHERE conviction IN ('ALTA', 'MEDIA')
+              AND status IN ('won', 'lost', 'void', 'open')
+              AND DATE(datetime(kickoff_at, '-5 hours')) IS NOT NULL
+            ORDER BY local_date DESC
+            LIMIT 6
+        `);
+        return (result.rows || []).map(row => row.local_date).filter(value => /^\d{4}-\d{2}-\d{2}$/.test(value));
+    }
+
+    function dateButtonLabel(date) {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            day: '2-digit', month: '2-digit', timeZone: HISTORY_TIME_ZONE
+        }).formatToParts(new Date(`${date}T12:00:00Z`));
+        const dateParts = Object.fromEntries(parts.map(part => [part.type, part.value]));
+        const dateLabel = `${dateParts.day.padStart(2, '0')}/${dateParts.month.padStart(2, '0')}`;
+        const todayParts = new Intl.DateTimeFormat('en-CA', {
+            year: 'numeric', month: '2-digit', day: '2-digit', timeZone: HISTORY_TIME_ZONE
+        }).formatToParts(new Date(Number(now())));
+        const today = Object.fromEntries(todayParts.map(part => [part.type, part.value]));
+        const todayIso = `${today.year}-${today.month}-${today.day}`;
+        const yesterdayDate = new Date(`${todayIso}T12:00:00Z`);
+        yesterdayDate.setUTCDate(yesterdayDate.getUTCDate() - 1);
+        const yesterday = yesterdayDate.toISOString().slice(0, 10);
+        if (date === todayIso) return `📅 Hoy (${dateLabel})`;
+        if (date === yesterday) return `📅 Ayer (${dateLabel})`;
+        return `📅 ${dateLabel}`;
+    }
+
+    function historyKeyboard(dates, selectedDate) {
+        const buttons = dates.map(date => ({
+            text: dateButtonLabel(date), callback_data: `historial_date:${date}`
+        }));
+        buttons.push({ text: '📊 Todo', callback_data: 'historial_date:all' });
+        const rows = [];
+        for (let index = 0; index < buttons.length; index += 2) rows.push(buttons.slice(index, index + 2));
+        rows.push([{
+            text: '📥 Descargar Excel (.xlsx)',
+            callback_data: `historial_xlsx:${selectedDate || 'all'}`
+        }]);
+        return { inline_keyboard: rows };
+    }
+
+    async function showPerformance(chatId, requestedDate) {
         // El historial lee columnas nuevas (conviction): se migra el esquema
         // antes de abrir la conexion en modo solo lectura.
         await database.ensureSchemaSafe(db, logger);
         const connection = await db.openDb({ readOnly: true });
         try {
-            await settleOldPrematchBeforeHistory(connection);
+            const dates = await queryPrematchHistoryDates(connection);
+            const todayParts = new Intl.DateTimeFormat('en-CA', {
+                year: 'numeric', month: '2-digit', day: '2-digit', timeZone: HISTORY_TIME_ZONE
+            }).formatToParts(new Date(Number(now())));
+            const todayPartsMap = Object.fromEntries(todayParts.map(part => [part.type, part.value]));
+            const todayIso = `${todayPartsMap.year}-${todayPartsMap.month}-${todayPartsMap.day}`;
+            const selectedDate = requestedDate === 'all' ? 'all'
+                : /^\d{4}-\d{2}-\d{2}$/.test(String(requestedDate || ''))
+                    ? requestedDate : (dates[0] || todayIso);
+            if (selectedDate !== 'all') await settleOldPrematchBeforeHistory(connection, selectedDate);
             const [result, prematchHistory] = await Promise.all([
                 db.query(connection, `
                 SELECT market_key, conviction,
@@ -707,7 +768,7 @@ function createBotHandler(dependencies = {}) {
                 GROUP BY market_key, conviction
                 ORDER BY settled DESC, market_key, conviction
                 `),
-                queryPrematchHistory(connection)
+                queryPrematchHistory(connection, selectedDate)
             ]);
             const rows = result.rows || [];
             const prematchRows = prematchHistory.summary;
@@ -769,8 +830,8 @@ function createBotHandler(dependencies = {}) {
                 }
             }
             if (recentPrematchRows.length) {
-                lines.push('', '<b>Últimas jugadas cerradas</b>');
-                const resultIcons = { won: '✅', lost: '❌', void: '⚪' };
+                lines.push('', '<b>Jugadas del período</b>');
+                const resultIcons = { won: '✅', lost: '❌', void: '⚪', open: '🟠 PENDIENTE' };
                 for (const row of recentPrematchRows) {
                     const home = String(row.home_team || 'Local');
                     const away = String(row.away_team || 'Visita');
@@ -789,18 +850,19 @@ function createBotHandler(dependencies = {}) {
             if (prematchRows.length || recentPrematchRows.length) {
                 try {
                     const image = await renderHistoryPngBuffer({
-                        rows: recentPrematchRows, summaries: prematchRows, timeZone
+                        rows: recentPrematchRows, summaries: prematchRows, timeZone: HISTORY_TIME_ZONE,
+                        selectedDate
                     });
                     if (typeof telegram.sendPhoto !== 'function') throw new Error('telegram_send_photo_unavailable');
                     await telegram.sendPhoto(chatId, image, {
                         filename: 'historial_jugadas.png',
-                        caption: 'Historial prepartido · últimas jugadas cerradas',
-                        reply_markup: {
-                            inline_keyboard: [[{
-                                text: '📥 Descargar Excel (.xlsx)',
-                                callback_data: 'historial_xlsx'
-                            }]]
-                        }
+                        caption: selectedDate === 'all'
+                            ? 'Historial prepartido · Todo el acumulado'
+                            : `Historial prepartido · ${new Intl.DateTimeFormat('es-PE', {
+                                weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric',
+                                timeZone: HISTORY_TIME_ZONE
+                            }).format(new Date(`${selectedDate}T12:00:00Z`)).replace(/[,.]/g, '')}`,
+                        reply_markup: historyKeyboard(dates, selectedDate)
                     });
                     return;
                 } catch (error) {
@@ -827,7 +889,15 @@ function createBotHandler(dependencies = {}) {
         if (command === 'vivo') return showLive(chatId);
         if (command === 'top') return showTop(chatId);
         if (command === 'tickets') return showTickets(chatId);
-        if (['rendimiento', 'historial'].includes(command)) return showPerformance(chatId);
+        if (['rendimiento', 'historial'].includes(command)) {
+            const argument = text.replace(/^\/[^\s@]+(?:@[^\s]+)?\s*/, '').trim().toLowerCase();
+            if (!argument) return showPerformance(chatId);
+            if (argument === 'todo') return showPerformance(chatId, 'all');
+            if (/^\d{4}-\d{2}-\d{2}$/.test(argument)
+                && !Number.isNaN(Date.parse(`${argument}T00:00:00Z`))) return showPerformance(chatId, argument);
+            await telegram.sendMessage(chatId, 'Usá /historial, /historial YYYY-MM-DD o /historial todo.');
+            return;
+        }
         if (command) {
             await telegram.sendMessage(chatId, 'Comando no reconocido. Usá /ayuda para ver las opciones.');
             return;
@@ -869,15 +939,24 @@ function createBotHandler(dependencies = {}) {
             }
         };
         const data = String(callback.data || '');
-        if (data === 'historial_xlsx') {
+        const historyDate = data.match(/^historial_date:(all|\d{4}-\d{2}-\d{2})$/);
+        if (historyDate) {
+            await answerCallback();
+            await showPerformance(chatId, historyDate[1]);
+            return;
+        }
+        const historyXlsx = data.match(/^historial_xlsx(?::(all|\d{4}-\d{2}-\d{2}))?$/);
+        if (historyXlsx) {
+            const selectedDate = historyXlsx[1] || 'all';
             await answerCallback('Preparando el Excel');
             await database.ensureSchemaSafe(db, logger);
             const connection = await db.openDb({ readOnly: true });
             try {
-                await settleOldPrematchBeforeHistory(connection);
-                const history = await queryPrematchHistory(connection);
+                if (selectedDate !== 'all') await settleOldPrematchBeforeHistory(connection, selectedDate);
+                const history = await queryPrematchHistory(connection, selectedDate);
                 const document = await renderHistoryXlsxBuffer({
-                    rows: history.recent, summaries: history.summary, timeZone
+                    rows: history.recent, summaries: history.summary, timeZone: HISTORY_TIME_ZONE,
+                    selectedDate
                 });
                 if (typeof telegram.sendDocument !== 'function') throw new Error('telegram_send_document_unavailable');
                 await telegram.sendDocument(chatId, document, {

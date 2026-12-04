@@ -219,3 +219,46 @@ test('liquida por event_id un partido guardado la noche anterior que cruza media
         await conn.close();
     }
 });
+
+test('liquida una sola vez por partido y prioriza kickoff_at DESC', async () => {
+    const requests = [];
+    const settledIds = [];
+    const predictions = [
+        { id: 'old-1', match_id: 'old-match', kickoff_at: '2026-12-01T20:00:00Z', market: '1X2', selection: 'HOME', line: null, odds: 1.8 },
+        { id: 'new-1', match_id: 'new-match', kickoff_at: '2026-12-03T20:00:00Z', market: '1X2', selection: 'HOME', line: null, odds: 1.7 },
+        { id: 'new-2', match_id: 'new-match', kickoff_at: '2026-12-03T20:00:00Z', market: 'BTTS', selection: 'YES', line: null, odds: 2 },
+        { id: 'old-2', match_id: 'old-match', kickoff_at: '2026-12-01T20:00:00Z', market: 'BTTS', selection: 'NO', line: null, odds: 1.9 }
+    ];
+    let active = 0;
+    let maxActive = 0;
+    const result = await S.settlePendingPrematchPredictions({}, {
+        db: {
+            async getPendingPrematchPredictions(_conn, _cutoff, _limit, filters) {
+                assert.deepEqual(filters, { localDate: undefined });
+                return predictions;
+            },
+            async settlePrematchPrediction(_conn, id) {
+                settledIds.push(id);
+                return { changes: 1 };
+            }
+        },
+        espn: {
+            async obtenerResumenEnVivoESPN(matchId) {
+                requests.push(matchId);
+                active++;
+                maxActive = Math.max(maxActive, active);
+                await Promise.resolve();
+                active--;
+                return { esFinal: true, estado: 'FT', local: { goles: 2 }, visitante: { goles: 1 } };
+            }
+        },
+        now: () => Date.parse('2026-12-04T12:00:00Z'),
+        logger: { info() {} }
+    });
+    assert.deepEqual(requests, ['new-match', 'old-match']);
+    assert.equal(new Set(requests).size, 2);
+    assert.deepEqual(settledIds.sort(), ['new-1', 'new-2', 'old-1', 'old-2']);
+    assert.equal(maxActive, 2);
+    assert.equal(result.checked_matches, 2);
+    assert.equal(result.settled, 4);
+});

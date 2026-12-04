@@ -192,7 +192,8 @@ async function settlePendingPrematchPredictions(conn, options = {}) {
         const predictions = await database.getPendingPrematchPredictions(
             conn,
             cutoff,
-            options.limit || 100
+            options.limit || 100,
+            { localDate: options.localDate }
         );
         openFound = (predictions || []).length;
         const byMatch = new Map();
@@ -203,58 +204,68 @@ async function settlePendingPrematchPredictions(conn, options = {}) {
             byMatch.get(key).push(prediction);
         }
 
-        for (const [matchId, rows] of byMatch) {
-            if (summary.checked_matches >= Math.max(1, Number(options.maxMatches) || 6)) break;
-            if (options.deadline && Date.now() > options.deadline) break;
-            summary.checked_matches++;
-            let info;
-            try {
-                info = await espn.obtenerResumenEnVivoESPN(matchId, {
-                    usarFiveDollar: false,
-                    omitirExtrasLentos: true,
-                    omitirAlineaciones: true,
-                    ...(Number.isFinite(Number(options.timeoutMs)) ? { timeoutMs: Number(options.timeoutMs) } : {})
-                });
-            } catch (_) {
-                summary.errors++;
-                continue;
-            }
-            if (!info) {
-                summary.deferred++;
-                continue;
-            }
-
-            const state = String(info.estado || '');
-            const abandoned = /abandon|postpon|cancel|suspend/i.test(state);
-            const extraTime = /\b(AET|ET|Pens|Penalties|Shootout)\b/i.test(state);
-            const home = info.local?.goles === null || info.local?.goles === undefined
-                ? null : Number(info.local.goles);
-            const away = info.visitante?.goles === null || info.visitante?.goles === undefined
-                ? null : Number(info.visitante.goles);
-            const validScore = Number.isInteger(home) && home >= 0 && Number.isInteger(away) && away >= 0;
-            if (!abandoned && (!info.esFinal || extraTime || !validScore)) {
-                summary.deferred++;
-                continue;
-            }
-
-            for (const prediction of rows) {
-                const result = abandoned || extraTime
-                    ? _void(prediction.odds)
-                    : settleByMarket(prediction.market, prediction.selection, prediction.line, {
-                        ft90Home: home,
-                        ft90Away: away,
-                        marketOdds: prediction.odds
+        const orderedMatches = [...byMatch.entries()].sort((a, b) => {
+            const kickoffA = Date.parse(a[1][0]?.kickoff_at || '') || 0;
+            const kickoffB = Date.parse(b[1][0]?.kickoff_at || '') || 0;
+            return kickoffB - kickoffA || String(a[0]).localeCompare(String(b[0]));
+        }).slice(0, Math.max(1, Number(options.maxMatches) || 6));
+        let nextMatch = 0;
+        const worker = async () => {
+            while (nextMatch < orderedMatches.length) {
+                if (options.deadline && Date.now() > options.deadline) return;
+                const [matchId, rows] = orderedMatches[nextMatch++];
+                summary.checked_matches++;
+                let info;
+                try {
+                    info = await espn.obtenerResumenEnVivoESPN(matchId, {
+                        usarFiveDollar: false,
+                        omitirExtrasLentos: true,
+                        omitirAlineaciones: true,
+                        ...(Number.isFinite(Number(options.timeoutMs)) ? { timeoutMs: Number(options.timeoutMs) } : {})
                     });
-                const update = await database.settlePrematchPrediction(
-                    conn,
-                    prediction.id,
-                    result.status,
-                    result.profit_1u,
-                    new Date(nowMs).toISOString()
-                );
-                summary.settled += Number(update?.changes) || 0;
+                } catch (_) {
+                    summary.errors++;
+                    continue;
+                }
+                if (!info) {
+                    summary.deferred++;
+                    continue;
+                }
+
+                const state = String(info.estado || '');
+                const abandoned = /abandon|postpon|cancel|suspend/i.test(state);
+                const extraTime = /\b(AET|ET|Pens|Penalties|Shootout)\b/i.test(state);
+                const home = info.local?.goles === null || info.local?.goles === undefined
+                    ? null : Number(info.local.goles);
+                const away = info.visitante?.goles === null || info.visitante?.goles === undefined
+                    ? null : Number(info.visitante.goles);
+                const validScore = Number.isInteger(home) && home >= 0 && Number.isInteger(away) && away >= 0;
+                if (!abandoned && (!info.esFinal || extraTime || !validScore)) {
+                    summary.deferred++;
+                    continue;
+                }
+
+                for (const prediction of rows) {
+                    const result = abandoned || extraTime
+                        ? _void(prediction.odds)
+                        : settleByMarket(prediction.market, prediction.selection, prediction.line, {
+                            ft90Home: home,
+                            ft90Away: away,
+                            marketOdds: prediction.odds
+                        });
+                    const update = await database.settlePrematchPrediction(
+                        conn,
+                        prediction.id,
+                        result.status,
+                        result.profit_1u,
+                        new Date(nowMs).toISOString()
+                    );
+                    summary.settled += Number(update?.changes) || 0;
+                }
             }
-        }
+        };
+        const concurrency = Math.max(1, Math.min(5, Math.trunc(Number(options.concurrency) || 5)));
+        await Promise.all(Array.from({ length: Math.min(concurrency, orderedMatches.length) }, worker));
         return summary;
     } finally {
         const payload = JSON.stringify({

@@ -6,6 +6,7 @@ const ExcelJS = require('exceljs');
 const { selectionName } = require('./formatter');
 
 const FONT_PATH = path.join(__dirname, 'assets', 'DejaVuSans.ttf');
+const HISTORY_TIME_ZONE = 'America/Lima';
 const GROUPS = [
     { key: 'resultado', title: 'Ganadores y Doble Oportunidad', markets: ['1X2', 'DOUBLE_CHANCE'] },
     { key: 'goles', title: 'Goles (Más / Menos)', markets: ['OVER_UNDER'] },
@@ -15,8 +16,30 @@ const GROUPS = [
 const STATUS = {
     won: { label: 'GANADA', background: '#DCFCE7', color: '#166534' },
     lost: { label: 'PERDIDA', background: '#FEE2E2', color: '#991B1B' },
-    void: { label: 'DEVUELTA', background: '#E2E8F0', color: '#334155' }
+    void: { label: 'DEVUELTA', background: '#E2E8F0', color: '#334155' },
+    open: { label: 'PENDIENTE', background: '#FEF3C7', color: '#92400E' }
 };
+
+function localDate(kickoff, timeZone = HISTORY_TIME_ZONE) {
+    const date = new Date(kickoff);
+    if (!kickoff || Number.isNaN(date.getTime())) return '';
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        year: 'numeric', month: '2-digit', day: '2-digit', timeZone
+    }).formatToParts(date);
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+}
+
+function historyTitle(selectedDate, timeZone) {
+    if (selectedDate === 'all') return 'Historial prepartido · Todo';
+    if (!selectedDate) return 'Historial de jugadas';
+    const [year, month, day] = selectedDate.split('-').map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day, 12));
+    const label = new Intl.DateTimeFormat('es-PE', {
+        weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric', timeZone
+    }).format(date).replace(/[,.]/g, '');
+    return `Historial prepartido · ${label}`;
+}
 
 function escapeXml(value) {
     return String(value ?? '')
@@ -38,7 +61,7 @@ function percent(value) {
     return Number.isFinite(number) ? `${(number * 100).toFixed(1)}%` : '—';
 }
 
-function formattedDate(kickoff, timeZone = process.env.LA_TIMEZONE || 'America/Lima') {
+function formattedDate(kickoff, timeZone = HISTORY_TIME_ZONE) {
     const date = new Date(kickoff);
     if (!kickoff || Number.isNaN(date.getTime())) return 'Sin fecha';
     return new Intl.DateTimeFormat('es-PE', {
@@ -67,11 +90,14 @@ function marketSummaryForGroup(group, summaries = []) {
     };
 }
 
-function prepareHistorySections(rows = [], summaries = [], { timeZone } = {}) {
+function prepareHistorySections(rows = [], summaries = [], { timeZone = HISTORY_TIME_ZONE, selectedDate } = {}) {
+    const filteredRows = selectedDate && selectedDate !== 'all'
+        ? (rows || []).filter(row => localDate(row.kickoff_at, timeZone) === selectedDate)
+        : (rows || []);
     const sections = GROUPS.map(group => ({
         ...group,
         summary: marketSummaryForGroup(group, summaries),
-        rows: (rows || [])
+        rows: filteredRows
             .filter(row => group.markets.includes(String(row.market || '').toUpperCase()))
             .map(row => {
                 const home = String(row.home_team || 'Local');
@@ -103,7 +129,7 @@ function svgText(x, y, value, { size = 18, fill = '#0F172A', weight = 400, ancho
     return `<text x="${x}" y="${y}" font-family="DejaVu Sans" font-size="${size}" font-weight="${weight}" fill="${fill}" text-anchor="${anchor}">${escapeXml(value)}</text>`;
 }
 
-function buildHistorySvg(sections) {
+function buildHistorySvg(sections, title = 'Historial de jugadas') {
     const visibleSections = sections.filter(section => section.rows.length);
     const width = 1600;
     const margin = 32;
@@ -119,8 +145,8 @@ function buildHistorySvg(sections) {
     const pieces = [
         `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
         '<rect width="100%" height="100%" fill="#F8FAFC"/>',
-        svgText(margin, 56, 'Historial de jugadas', { size: 32, weight: 700 }),
-        svgText(margin, 88, 'Pronósticos prepartido recomendados · resultados confirmados', { size: 17, fill: '#475569' })
+        svgText(margin, 56, title, { size: 32, weight: 700 }),
+        svgText(margin, 88, 'Pronósticos prepartido recomendados · resultados confirmados y pendientes', { size: 17, fill: '#475569' })
     ];
 
     if (summaryRows.length) {
@@ -188,15 +214,15 @@ function buildHistorySvg(sections) {
         currentY += tableHeight(section) + 18;
     });
     if (!visibleSections.length) {
-        pieces.push(svgText(margin + 24, currentY + 28, 'Todavía no hay jugadas prepartido cerradas para mostrar.', { size: 17, fill: '#475569' }));
+        pieces.push(svgText(margin + 24, currentY + 28, 'Todavía no hay jugadas prepartido para mostrar.', { size: 17, fill: '#475569' }));
     }
     pieces.push('</svg>');
     return pieces.join('');
 }
 
-async function renderHistoryPngBuffer({ rows = [], summaries = [], timeZone } = {}) {
-    const sections = prepareHistorySections(rows, summaries, { timeZone });
-    const svg = buildHistorySvg(sections);
+async function renderHistoryPngBuffer({ rows = [], summaries = [], timeZone, selectedDate } = {}) {
+    const sections = prepareHistorySections(rows, summaries, { timeZone, selectedDate });
+    const svg = buildHistorySvg(sections, historyTitle(selectedDate, timeZone));
     const renderer = new Resvg(svg, {
         font: { fontFiles: [FONT_PATH], loadSystemFonts: false }
     });
@@ -212,8 +238,8 @@ function applyHeaderStyle(row) {
     row.height = 24;
 }
 
-async function renderHistoryXlsxBuffer({ rows = [], summaries = [], timeZone } = {}) {
-    const sections = prepareHistorySections(rows, summaries, { timeZone });
+async function renderHistoryXlsxBuffer({ rows = [], summaries = [], timeZone, selectedDate } = {}) {
+    const sections = prepareHistorySections(rows, summaries, { timeZone, selectedDate });
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'Agente Deportivo';
     workbook.created = new Date();
@@ -223,7 +249,7 @@ async function renderHistoryXlsxBuffer({ rows = [], summaries = [], timeZone } =
         { key: 'odds', width: 12 }, { key: 'probability', width: 14 }, { key: 'status', width: 15 }
     ];
     sheet.mergeCells('A1:F1');
-    sheet.getCell('A1').value = 'Historial de jugadas prepartido';
+    sheet.getCell('A1').value = historyTitle(selectedDate, timeZone);
     sheet.getCell('A1').font = { bold: true, size: 16, color: { argb: 'FF0F172A' } };
     sheet.getCell('A1').alignment = { vertical: 'middle' };
     sheet.getRow(1).height = 30;

@@ -759,15 +759,19 @@ async function insertPrematchPrediction(conn, row) {
     `, cols.map(key => _clean(normalizedRow[key])));
 }
 
-async function getPendingPrematchPredictions(conn, cutoffIso, limit = 30) {
+async function getPendingPrematchPredictions(conn, cutoffIso, limit = 30, options = {}) {
     const safeLimit = Math.max(1, Math.min(100, Math.trunc(Number(limit) || 30)));
+    const dayFilter = /^\d{4}-\d{2}-\d{2}$/.test(String(options.localDate || ''))
+        ? "AND DATE(datetime(kickoff_at, '-5 hours')) = ?" : '';
+    const params = [String(cutoffIso)];
+    if (dayFilter) params.push(String(options.localDate));
     return _rows(conn, `
         SELECT id, match_id, kickoff_at, market, selection, line, odds
         FROM prematch_predictions
-        WHERE status = 'open' AND kickoff_at <= ?
-        ORDER BY kickoff_at ASC, match_id ASC
+        WHERE status = 'open' AND kickoff_at <= ? ${dayFilter}
+        ORDER BY kickoff_at DESC, match_id ASC
         LIMIT ${safeLimit}
-    `, [String(cutoffIso)]);
+    `, params);
 }
 
 async function settlePrematchPrediction(conn, id, status, profit1u, settledAt) {

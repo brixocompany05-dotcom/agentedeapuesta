@@ -81,6 +81,7 @@ function createHarness({
     historyRows,
     prematchHistoryRows = [],
     recentPrematchRows = [],
+    prematchHistoryDates = [],
     openPrematchCount = 0,
     neverResolveOpenPrematchCount = false,
     persistPrematchPredictions,
@@ -206,7 +207,9 @@ function createHarness({
                     return { rows: [{ open_count: openPrematchCount }] };
                 }
                 if (/FROM\s+prematch_predictions/i.test(sql)) {
-                    if (/ORDER BY settled_at DESC/i.test(sql)) return { rows: recentPrematchRows };
+                    if (/AS local_date/i.test(sql)) return { rows: prematchHistoryDates.map(local_date => ({ local_date })) };
+                    if (/AS estimated_avg/i.test(sql)) return { rows: prematchHistoryRows };
+                    if (/ORDER BY kickoff_at DESC/i.test(sql)) return { rows: recentPrematchRows };
                     return { rows: prematchHistoryRows };
                 }
                 return { rows: historyRows === undefined ? [{
@@ -373,6 +376,7 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
     let reportInput;
     const harness = createHarness({
         historyRows: [],
+        prematchHistoryDates: ['2026-12-02'],
         prematchHistoryRows: [{
             market: 'OVER_UNDER',
             won_count: 1,
@@ -384,7 +388,8 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     assert.equal(harness.sentPhotos.length, 1);
-    assert.equal(harness.sentPhotos[0].options.reply_markup.inline_keyboard[0][0].callback_data, 'historial_xlsx');
+    assert.equal(harness.sentPhotos[0].options.reply_markup.inline_keyboard.at(-1)[0].callback_data,
+        'historial_xlsx:2026-12-02');
     assert.equal(reportInput.summaries[0].estimated_avg, 0.75);
     const prematchSummaryQuery = harness.dbCalls.find(([kind, sql]) => kind === 'query'
         && /AS estimated_avg/.test(sql))?.[1] || '';
@@ -400,15 +405,15 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
     const aggregateDb = new DatabaseSync(':memory:');
     try {
         aggregateDb.exec(`
-            CREATE TABLE prematch_predictions (market TEXT, status TEXT, probability REAL, conviction TEXT);
+            CREATE TABLE prematch_predictions (market TEXT, status TEXT, probability REAL, conviction TEXT, kickoff_at TEXT);
             INSERT INTO prematch_predictions VALUES
-                ('OVER_UNDER', 'won', 0.75, 'ALTA'),
-                ('OVER_UNDER', 'lost', 0.75, 'MEDIA'),
-                ('OVER_UNDER', 'won', 0.99, 'BAJA'),
-                ('OVER_UNDER', 'lost', 0.10, 'EVITAR'),
-                ('OVER_UNDER', 'won', 0.05, 'DESCARTAR');
+                ('OVER_UNDER', 'won', 0.75, 'ALTA', '2026-12-03T04:00:00Z'),
+                ('OVER_UNDER', 'lost', 0.75, 'MEDIA', '2026-12-03T04:00:00Z'),
+                ('OVER_UNDER', 'won', 0.99, 'BAJA', '2026-12-03T04:00:00Z'),
+                ('OVER_UNDER', 'lost', 0.10, 'EVITAR', '2026-12-03T04:00:00Z'),
+                ('OVER_UNDER', 'won', 0.05, 'DESCARTAR', '2026-12-03T04:00:00Z');
         `);
-        const [aggregate] = aggregateDb.prepare(prematchSummaryQuery).all();
+        const [aggregate] = aggregateDb.prepare(prematchSummaryQuery).all('2026-12-02');
         assert.equal(aggregate.won_count, 1);
         assert.equal(aggregate.decided_count, 2);
         assert.equal(aggregate.void_count, 0);
@@ -423,15 +428,15 @@ test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y dev
     let reportInput;
     const recentPrematchRows = [
         {
-            id: 'void-row', home_team: 'Almería', away_team: 'Eibar', market: 'DNB',
+            id: 'void-row', kickoff_at: '2026-12-03T01:00:00Z', home_team: 'Almería', away_team: 'Eibar', market: 'DNB',
             selection: 'HOME', line: null, odds: 2.05, probability: 0.51, status: 'void'
         },
         {
-            id: 'lost-row', home_team: 'Celta', away_team: 'Getafe', market: 'OVER_UNDER',
+            id: 'lost-row', kickoff_at: '2026-12-03T00:00:00Z', home_team: 'Celta', away_team: 'Getafe', market: 'OVER_UNDER',
             selection: 'OVER', line: 2.5, odds: null, probability: 0.63, status: 'lost'
         },
         {
-            id: 'won-row', home_team: 'Arsenal', away_team: 'Chelsea', market: '1X2',
+            id: 'won-row', kickoff_at: '2026-12-02T23:00:00Z', home_team: 'Arsenal', away_team: 'Chelsea', market: '1X2',
             selection: 'HOME', line: null, odds: 1.4, probability: 0.74, status: 'won'
         }
     ];
@@ -441,6 +446,7 @@ test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y dev
             market: '1X2', won_count: 1, decided_count: 1, void_count: 0, estimated_avg: 0.74
         }],
         recentPrematchRows,
+        prematchHistoryDates: ['2026-12-02'],
         renderHistoryPngBuffer: async input => { reportInput = input; return Buffer.from('png'); }
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
@@ -448,11 +454,11 @@ test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y dev
     assert.deepEqual(reportInput.rows.map(row => row.id), ['void-row', 'lost-row', 'won-row']);
 
     const recentQuery = harness.dbCalls.find(([kind, sql]) => kind === 'query'
-        && /ORDER BY settled_at DESC/.test(sql))?.[1] || '';
+        && /ORDER BY kickoff_at DESC/.test(sql))?.[1] || '';
     assert.match(recentQuery, /conviction IN \('ALTA', 'MEDIA'\)/);
-    assert.match(recentQuery, /status IN \('won', 'lost', 'void'\)/);
-    assert.match(recentQuery, /ORDER BY settled_at DESC, kickoff_at DESC, id DESC/);
-    assert.match(recentQuery, /LIMIT 30/);
+    assert.match(recentQuery, /status IN \('won', 'lost', 'void', 'open'\)/);
+    assert.match(recentQuery, /DATE\(datetime\(kickoff_at, '-5 hours'\)\) = \?/);
+    assert.match(recentQuery, /ORDER BY kickoff_at DESC, id DESC/);
 
     const queryDb = new DatabaseSync(':memory:');
     try {
@@ -469,7 +475,7 @@ test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y dev
                 ('low-row', 'Descartado', 'Local', '1X2', 'HOME', NULL, 1.9, 0.99, 'won', 'BAJA', '2026-12-03T04:00:00.000Z', '2026-12-03T02:00:00.000Z'),
                 ('avoid-row', 'Evitado', 'Visitante', '1X2', 'AWAY', NULL, 2.1, 0.05, 'lost', 'EVITAR', '2026-12-03T05:00:00.000Z', '2026-12-03T03:00:00.000Z');
         `);
-        const sqlRows = queryDb.prepare(recentQuery).all();
+        const sqlRows = queryDb.prepare(recentQuery).all('2026-12-02');
         assert.deepEqual(sqlRows.map(row => row.id), ['void-row', 'lost-row', 'won-row']);
     } finally {
         queryDb.close();
@@ -480,6 +486,7 @@ test('/historial ofrece una imagen y el callback entrega el Excel generado en me
     const generated = [];
     const harness = createHarness({
         historyRows: [],
+        prematchHistoryDates: ['2026-12-02'],
         prematchHistoryRows: [{ market: 'BTTS', won_count: 1, decided_count: 2, void_count: 0, estimated_avg: 0.7 }],
         recentPrematchRows: [{
             id: 'row', home_team: 'Inter', away_team: 'Milan', kickoff_at: '2026-12-03T01:00:00Z',
@@ -492,19 +499,44 @@ test('/historial ofrece una imagen y el callback entrega el Excel generado en me
     const photo = harness.sentPhotos.at(-1);
     assert.equal(photo.options.filename, 'historial_jugadas.png');
     assert.match(photo.options.caption, /Historial prepartido/);
-    assert.deepEqual(photo.options.reply_markup.inline_keyboard, [[{
-        text: '📥 Descargar Excel (.xlsx)', callback_data: 'historial_xlsx'
-    }]]);
+    assert.deepEqual(photo.options.reply_markup.inline_keyboard, [[
+        { text: '📅 02/12', callback_data: 'historial_date:2026-12-02' },
+        { text: '📊 Todo', callback_data: 'historial_date:all' }
+    ], [{ text: '📥 Descargar Excel (.xlsx)', callback_data: 'historial_xlsx:2026-12-02' }]]);
 
     await harness.handler({ callback_query: {
-        id: 'history-xlsx', data: 'historial_xlsx', message: { chat: { id: 99 } }
+        id: 'history-xlsx', data: 'historial_xlsx:2026-12-02', message: { chat: { id: 99 } }
     } });
     assert.equal(harness.sentDocuments.length, 1);
     assert.equal(harness.sentDocuments[0].options.filename, 'historial_jugadas.xlsx');
     assert.equal(harness.sentDocuments[0].document.toString(), 'valid-xlsx');
     assert.equal(generated.length, 1);
     assert.equal(generated[0].rows[0].id, 'row');
+    assert.equal(generated[0].selectedDate, '2026-12-02');
     assert.ok(harness.dbCalls.some(call => call[0] === 'callback' && call[1] === 'history-xlsx'));
+});
+
+test('/historial_date actualiza la vista diaria y confirma el callback', async () => {
+    const rendered = [];
+    const harness = createHarness({
+        historyRows: [],
+        prematchHistoryDates: ['2026-12-04', '2026-12-03'],
+        prematchHistoryRows: [{ market: '1X2', won_count: 1, decided_count: 1, void_count: 0, estimated_avg: 0.7 }],
+        recentPrematchRows: [{
+            id: 'yesterday', kickoff_at: '2026-12-04T02:00:00Z', home_team: 'Local', away_team: 'Visita',
+            market: '1X2', selection: 'HOME', odds: 1.8, probability: 0.7, status: 'won'
+        }],
+        renderHistoryPngBuffer: async input => { rendered.push(input); return Buffer.from('png'); }
+    });
+    await harness.handler({ callback_query: {
+        id: 'history-date', data: 'historial_date:2026-12-03', message: { chat: { id: 99 }, message_id: 5 }
+    } });
+    assert.ok(harness.dbCalls.some(call => call[0] === 'callback' && call[1] === 'history-date'));
+    assert.equal(rendered[0].selectedDate, '2026-12-03');
+    const filteredQuery = harness.dbCalls.filter(([kind, sql]) => kind === 'query')
+        .find(([, sql]) => /SELECT id, home_team/.test(sql))[1];
+    assert.match(filteredQuery, /DATE\(datetime\(kickoff_at, '-5 hours'\)\) = \?/);
+    assert.equal(harness.sentPhotos.length, 1);
 });
 
 test('/historial vuelve a texto limpio cuando el render del PNG falla', async () => {
@@ -581,7 +613,7 @@ test('el guardado de /tickets registra éxito y error con eventos estructurados'
         && entry.error === 'write unavailable'));
 });
 
-test('/historial intenta liquidar prematch vencidas y usa caché de cinco minutos', async () => {
+test('/historial vuelve a liquidar pendientes en consultas consecutivas', async () => {
     const calls = [];
     const harness = createHarness({
         openPrematchCount: 2,
@@ -595,10 +627,11 @@ test('/historial intenta liquidar prematch vencidas y usa caché de cinco minuto
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
     assert.equal(calls[0].minAgeMs, 150 * 60 * 1000);
-    assert.equal(calls[0].maxMatches, 1);
-    assert.equal(calls[0].timeoutMs, 4000);
+    assert.equal(calls[0].maxMatches, 100);
+    assert.equal(calls[0].timeoutMs, 9000);
+    assert.equal(calls[0].concurrency, 5);
     assert.equal(harness.sentPhotos.length, 2);
     assert.match(harness.sentPhotos.at(-1).options.caption, /Historial prepartido/);
 });
