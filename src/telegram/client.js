@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { getProviderBreaker } = require('../utils/resilience');
 
 const MAX_MESSAGE_LENGTH = 4096;
 
@@ -64,6 +65,8 @@ function createTelegramClient({
         if (typeof fetchImpl !== 'function') throw new Error('fetch_unavailable');
         let lastError;
         const attempts = retryDelays.length + 1;
+        const telegramBreaker = getProviderBreaker('telegram');
+        const started = Date.now();
 
         for (let attempt = 0; attempt < attempts; attempt++) {
             try {
@@ -87,6 +90,7 @@ function createTelegramClient({
                     error.telegramErrorCode = result?.error_code ?? null;
                     throw error;
                 }
+                telegramBreaker.recordSuccess({ latencyMs: Date.now() - started });
                 return result;
             } catch (error) {
                 lastError = error;
@@ -103,6 +107,11 @@ function createTelegramClient({
                 }
             }
         }
+        telegramBreaker.recordFailure({
+            status: lastError?.httpStatus ?? null,
+            reason: String(lastError?.message || `telegram_request_failed:${method}`),
+            latencyMs: Date.now() - started
+        });
         throw lastError || new Error(`telegram_request_failed:${method}`);
     }
 

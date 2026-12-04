@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const { estimatePrematch } = require('./prematch_model');
@@ -5,6 +6,9 @@ const { estimatePrematch } = require('./prematch_model');
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const number = value => Number.isFinite(Number(value)) ? Number(value) : 0;
 
+/**
+ * @param {any} [context]
+ */
 function estimateLive(context = {}) {
     const prior = context.prior || estimatePrematch(context);
     if (!Number.isFinite(prior?.lambda_home) || !Number.isFinite(prior?.lambda_away)) {

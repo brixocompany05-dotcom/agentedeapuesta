@@ -601,7 +601,7 @@ test('/historial_date actualiza la vista diaria y confirma el callback', async (
     } });
     assert.ok(harness.dbCalls.some(call => call[0] === 'callback' && call[1] === 'history-date'));
     assert.equal(rendered[0].selectedDate, '2026-12-03');
-    const filteredQuery = harness.dbCalls.filter(([kind, sql]) => kind === 'query')
+    const filteredQuery = harness.dbCalls.filter(([kind]) => kind === 'query')
         .find(([, sql]) => /SELECT id, home_team/.test(sql))[1];
     assert.match(filteredQuery, /DATE\(datetime\(kickoff_at, '-5 hours'\)\) = \?/);
     assert.equal(harness.sentPhotos.length, 0);

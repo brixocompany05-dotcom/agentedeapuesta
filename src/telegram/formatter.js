@@ -65,12 +65,6 @@ function fixtureButtonLabel(fixture, {
     return `${prefix}${short(home, homeLimit)}${separator}${short(away, awayLimit)}`;
 }
 
-function number(value, digits = 2) {
-    if (value === null || value === undefined || value === '') return null;
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed.toFixed(digits) : null;
-}
-
 function percent(value) {
     if (value === null || value === undefined || value === '') return 'n/d';
     const parsed = Number(value);
@@ -161,7 +155,7 @@ function marketName(marketKey) {
 
 function flattenMarkets(markets = {}) {
     const picks = [];
-    for (const [marketKey, group] of Object.entries(markets || {})) {
+    for (const group of Object.values(markets || {})) {
         if (!group || typeof group !== 'object') continue;
         for (const value of Object.values(group)) {
             if (value && typeof value === 'object' && 'probability' in value) {

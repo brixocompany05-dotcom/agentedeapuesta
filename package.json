@@ -4,7 +4,11 @@
   "description": "Pronosticador de fútbol en vivo con ESPN, FiveDollarFootballAPI y almacenamiento LA_* en Turso.",
   "main": "index.js",
   "scripts": {
+    "dev": "node index.js",
     "start": "node index.js",
+    "build": "node scripts/check_syntax.js",
+    "lint": "eslint .",
+    "typecheck": "tsc -p jsconfig.json --noEmit",
     "test": "node --test tests/*.test.js",
     "check": "node scripts/check_syntax.js"
   },
@@ -16,7 +20,12 @@
   },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",
-    "dejavu-fonts-ttf": "^2.37.3",
     "exceljs": "^4.4.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "typescript": "^7.0.2"
   }
 }

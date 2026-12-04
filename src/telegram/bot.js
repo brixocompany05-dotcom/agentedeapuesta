@@ -9,19 +9,43 @@ const { compareTopPicks } = predictionService;
 const { buildTickets, legsFromVerdict } = require('../engine/tickets');
 const { createTelegramClient } = require('./client');
 const historyReport = require('./history_report');
+const { queryPerformanceReport, formatPerformanceMessage } = require('../engine/performance');
+const { setBounded } = require('../utils/ttl_cache');
 const {
     escapeHtml,
     fixtureButtonLabel,
     formatTickets,
     formatVerdict,
-    flattenMarkets,
     marketName,
     percent,
     selectionName
 } = require('./formatter');
+const {
+    logError,
+    logInfo,
+    todayLocal,
+    isIsoCalendarDate,
+    historyDateLabel,
+    fixtureIsLive,
+    fixtureTitle,
+    fixtureTime,
+    fixtureButton,
+    chunk,
+    buildFixturePage,
+    fixtureMatchInput,
+    commandName,
+    plainSearchText,
+    matchesTeam,
+    sortFixturesByKickoff,
+    convictionName,
+    countLabel,
+    buildHistoryKeyboard,
+    buildHistoryCalendarKeyboard
+} = require('./bot_views');
 
 const PREMATCH_CACHE_MS = 4 * 60 * 1000;
 const LIVE_CACHE_MS = 30 * 1000;
+const MAX_BOT_CACHE_ENTRIES = 300;
 const MAX_FIXTURES_PER_MESSAGE = 12;
 const MAX_TOP_MATCHES = 10;
 const TOP_CONCURRENCY = 4;
@@ -44,190 +68,7 @@ const TELEGRAM_COMMANDS = [
     { command: 'ayuda', description: 'Cómo usar el bot' }
 ];
 
-function logError(logger, event, error, extra = {}) {
-    logger.error(JSON.stringify({
-        event,
-        ...extra,
-        error: String(error?.message || error)
-    }));
-}
 
-function logInfo(logger, event, fields = {}) {
-    const write = logger.info || logger.log || logger.warn || logger.error;
-    if (typeof write !== 'function') return;
-    write.call(logger, JSON.stringify({ event, ...fields }));
-}
-
-function todayLocal(timeZone = process.env.LA_TIMEZONE || 'America/Lima', date = new Date()) {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-    }).formatToParts(date);
-    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
-    return `${values.year}-${values.month}-${values.day}`;
-}
-
-function isIsoCalendarDate(value) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ''))) return false;
-    const date = new Date(`${value}T12:00:00.000Z`);
-    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
-}
-
-function shiftCalendarDay(value, offset) {
-    const date = new Date(`${value}T12:00:00.000Z`);
-    date.setUTCDate(date.getUTCDate() + offset);
-    return date.toISOString().slice(0, 10);
-}
-
-function shiftCalendarMonth(value, offset) {
-    const date = new Date(`${value}-01T12:00:00.000Z`);
-    date.setUTCMonth(date.getUTCMonth() + offset);
-    return date.toISOString().slice(0, 7);
-}
-
-function historyDateLabel(value) {
-    const [year, month, day] = value.split('-');
-    return `${day}/${month}/${year}`;
-}
-
-function fixtureIsLive(fixture) {
-    return Boolean(fixture?.esEnVivo);
-}
-
-function fixtureTitle(fixture) {
-    const home = String(fixture.local?.nombre || 'Local');
-    const away = String(fixture.visitante?.nombre || 'Visitante');
-    return `${home.slice(0, 100)} vs ${away.slice(0, 100)}`;
-}
-
-function fixtureTime(fixture, timeZone = process.env.LA_TIMEZONE || 'America/Lima', parseMinute) {
-    if (fixtureIsLive(fixture)) {
-        const minute = Number(fixture.minuto)
-            || Number(parseMinute?.(fixture.estado)?.minuto)
-            || Number(String(fixture.estado || '').match(/\d+/)?.[0])
-            || 0;
-        const minuteLabel = /half.?time|descanso|entretiempo/i.test(String(fixture.estado || ''))
-            ? 'al descanso'
-            : minute ? `minuto ${minute}` : 'minuto no disponible';
-        return `${minuteLabel} · marcador ${fixture.local?.goles ?? 0}-${fixture.visitante?.goles ?? 0}`;
-    }
-    const date = new Date(fixture.fecha);
-    if (Number.isNaN(date.getTime())) return 'hora por confirmar';
-    return new Intl.DateTimeFormat('es-ES', {
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-        timeZone
-    }).format(date);
-}
-
-function fixtureButton(fixture, label, { refresh = false } = {}) {
-    if (!/^[a-z0-9_-]+\.[a-z0-9._-]+$/i.test(String(fixture.ligaId || ''))) return null;
-    const callbackData = `${refresh ? 'r' : 'm'}:${fixture.ligaId}:${fixture.id}`;
-    if (!label || Array.from(label).length > 42 || Buffer.byteLength(callbackData, 'utf8') > 64) return null;
-    return { text: label, callback_data: callbackData };
-}
-
-function paginationButton(kind, page, label) {
-    const callbackData = `p:${kind}:${page}`;
-    if (Buffer.byteLength(callbackData, 'utf8') > 64) return null;
-    return { text: label, callback_data: callbackData };
-}
-
-function chunk(items, size) {
-    const pages = [];
-    for (let index = 0; index < items.length; index += size) pages.push(items.slice(index, index + size));
-    return pages;
-}
-
-function buildFixturePage(fixtures, {
-    live = false,
-    page = 1,
-    pageCount = 1,
-    totalCount = fixtures.length,
-    title,
-    kind = live ? 'live' : 'today',
-    timeZone,
-    parseMinute,
-    refreshLive = false
-} = {}) {
-    const heading = title || (live ? 'Partidos en vivo' : 'Partidos de hoy');
-    const pageTitle = `${heading} · página ${page} de ${pageCount}${live ? ` (${totalCount})` : ''}`;
-    const lines = [`<b>${escapeHtml(pageTitle)}</b>`, 'Tocá un partido para ver el análisis:'];
-    const keyboard = [];
-    for (const fixture of fixtures) {
-        const label = fixtureButtonLabel(fixture, { timeZone, parseMinute });
-        const button = fixtureButton(fixture, label);
-        if (button) keyboard.push([button]);
-    }
-    if (page > 1 || page < pageCount || (live && refreshLive)) {
-        const navigation = [];
-        if (page > 1) navigation.push(paginationButton(kind, page - 1, 'Anterior'));
-        if (page < pageCount) navigation.push(paginationButton(kind, page + 1, 'Siguiente'));
-        if (live && refreshLive) {
-            const callbackData = `v:${page}`;
-            if (Buffer.byteLength(callbackData, 'utf8') <= 64) {
-                navigation.push({ text: '🔄 Actualizar', callback_data: callbackData });
-            }
-        }
-        keyboard.push(navigation.filter(Boolean));
-    }
-    return { text: lines.join('\n'), reply_markup: { inline_keyboard: keyboard } };
-}
-
-function fixtureMatchInput(fixture) {
-    return {
-        matchId: String(fixture.id),
-        leagueSlug: fixture.ligaId,
-        leagueName: fixture.ligaNombre,
-        homeTeamId: fixture.local?.id || undefined,
-        awayTeamId: fixture.visitante?.id || undefined,
-        homeTeamName: fixture.local?.nombre || undefined,
-        awayTeamName: fixture.visitante?.nombre || undefined,
-        fiveDollarFixture: fixture.fiveDollarFixture || undefined,
-        fiveDollarFixturesCount: fixture.fiveDollarFixturesCount || undefined
-    };
-}
-
-function commandName(text) {
-    const first = String(text || '').trim().split(/\s+/, 1)[0].toLowerCase();
-    return first.startsWith('/') ? first.slice(1).split('@', 1)[0] : null;
-}
-
-function plainSearchText(text) {
-    return String(text || '').trim().replace(/^\/\S+\s*/, '');
-}
-
-function matchesTeam(fixture, query, normalizer) {
-    const target = normalizer(query);
-    if (!target) return false;
-    return [fixture.local?.nombre, fixture.visitante?.nombre]
-        .some(name => {
-            const candidate = normalizer(name);
-            return Boolean(candidate) && (candidate.includes(target) || target.includes(candidate));
-        });
-}
-
-function sortFixturesByKickoff(fixtures) {
-    return fixtures.slice().sort((left, right) => {
-        const leftTime = new Date(left.fecha).getTime();
-        const rightTime = new Date(right.fecha).getTime();
-        const safeLeft = Number.isFinite(leftTime) ? leftTime : Number.MAX_SAFE_INTEGER;
-        const safeRight = Number.isFinite(rightTime) ? rightTime : Number.MAX_SAFE_INTEGER;
-        return safeLeft - safeRight;
-    });
-}
-
-function convictionName(conviction) {
-    return ({ ALTA: 'Fuerte', MEDIA: 'Posible', DESCARTAR: 'No recomendada' })[conviction] || 'Sin evaluar';
-}
-
-function countLabel(value, singular, plural) {
-    const count = Number(value) || 0;
-    return `${count} ${count === 1 ? singular : plural}`;
-}
 
 function createBotHandler(dependencies = {}) {
     const espn = dependencies.espn || ESPN;
@@ -248,7 +89,11 @@ function createBotHandler(dependencies = {}) {
     const historySettlementTimeoutMs = dependencies.historySettlementTimeoutMs
         || PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS;
     const cache = dependencies.cache || new Map();
+    const maxCacheEntries = Number.isFinite(dependencies.maxCacheEntries)
+        ? dependencies.maxCacheEntries
+        : MAX_BOT_CACHE_ENTRIES;
     const historySettlementInFlight = new Map();
+    let missingChatIdLogged = false;
     const telegram = dependencies.telegram || createTelegramClient({
         token: env.LA_BOT_TOKEN,
         fetchImpl: dependencies.fetchImpl,
@@ -259,13 +104,24 @@ function createBotHandler(dependencies = {}) {
     const normalize = espn.norm || (value => String(value || '').toLowerCase());
 
     async function cached(key, ttl, loader) {
+        const currentNow = now();
         const existing = cache.get(key);
-        if (existing && existing.expiresAt > now()) return existing.value;
+        if (existing && existing.expiresAt > currentNow) return existing.value;
+        if (existing) cache.delete(key);
         const pending = Promise.resolve().then(loader);
-        cache.set(key, { expiresAt: now() + ttl, value: pending });
+        const pruneOptions = {
+            now: currentNow,
+            maxEntries: maxCacheEntries,
+            isExpired: (entry, ts) => !entry || entry.expiresAt <= ts
+        };
+        setBounded(cache, key, { expiresAt: currentNow + ttl, value: pending }, pruneOptions);
         try {
             const value = await pending;
-            cache.set(key, { expiresAt: now() + ttl, value });
+            const completedNow = now();
+            setBounded(cache, key, { expiresAt: completedNow + ttl, value }, {
+                ...pruneOptions,
+                now: completedNow
+            });
             return value;
         } catch (error) {
             cache.delete(key);
@@ -896,42 +752,11 @@ function createBotHandler(dependencies = {}) {
 
     function historyKeyboard(selectedDate) {
         const today = todayLocal(HISTORY_TIME_ZONE, new Date(Number(now())));
-        return { inline_keyboard: [
-            [
-                { text: '◀️', callback_data: `historial_date:${shiftCalendarDay(selectedDate, -1)}` },
-                { text: `📅 ${historyDateLabel(selectedDate)}`, callback_data: `historial_cal:${selectedDate.slice(0, 7)}:${selectedDate}` },
-                selectedDate === today
-                    ? { text: '·', callback_data: 'historial_noop' }
-                    : { text: '▶️', callback_data: `historial_date:${shiftCalendarDay(selectedDate, 1)}` }
-            ],
-            [{ text: '📥 Descargar Excel (.xlsx)', callback_data: `historial_xlsx:${selectedDate}` }]
-        ] };
+        return buildHistoryKeyboard(selectedDate, today);
     }
 
     function historyCalendarKeyboard(month, selectedDate) {
-        const [year, monthNumber] = month.split('-').map(Number);
-        const monthStart = new Date(Date.UTC(year, monthNumber - 1, 1, 12));
-        const dayCount = new Date(Date.UTC(year, monthNumber, 0)).getUTCDate();
-        const firstWeekday = (monthStart.getUTCDay() + 6) % 7;
-        const monthLabel = new Intl.DateTimeFormat('es-PE', {
-            month: 'long', year: 'numeric', timeZone: 'UTC'
-        }).format(monthStart);
-        const calendarData = (targetMonth, targetDate = selectedDate) => `historial_cal:${targetMonth}:${targetDate}`;
-        const rows = [[
-            { text: '‹', callback_data: calendarData(shiftCalendarMonth(month, -1)) },
-            { text: monthLabel, callback_data: 'historial_noop' },
-            { text: '›', callback_data: calendarData(shiftCalendarMonth(month, 1)) }
-        ], 'Lu Ma Mi Ju Vi Sa Do'.split(' ').map(day => ({ text: day, callback_data: 'historial_noop' }))];
-        const cells = Array(firstWeekday).fill(null);
-        for (let day = 1; day <= dayCount; day++) cells.push(day);
-        while (cells.length % 7) cells.push(null);
-        for (let index = 0; index < cells.length; index += 7) {
-            rows.push(cells.slice(index, index + 7).map(day => day
-                ? { text: String(day).padStart(2, '0'), callback_data: `historial_date:${year}-${String(monthNumber).padStart(2, '0')}-${String(day).padStart(2, '0')}` }
-                : { text: '·', callback_data: 'historial_noop' }));
-        }
-        rows.push([{ text: '↩️ Volver', callback_data: `historial_back:${selectedDate}` }]);
-        return { inline_keyboard: rows };
+        return buildHistoryCalendarKeyboard(month, selectedDate);
     }
 
     async function updateHistoryPhoto(chatId, messageId, photo, options) {
@@ -1107,6 +932,23 @@ function createBotHandler(dependencies = {}) {
             await telegram.sendMessage(chatId, 'Usá /historial o /historial YYYY-MM-DD.');
             return;
         }
+        if (['metricas', 'calibracion'].includes(command)) {
+            const argument = text.replace(/^\/[^\s@]+(?:@[^\s]+)?\s*/, '').trim().toLowerCase();
+            const days = argument === 'todo' || argument === 'all'
+                ? 0
+                : /^\d+$/.test(argument)
+                    ? Math.max(1, Math.min(365, Number(argument)))
+                    : 30;
+            await database.ensureSchemaSafe(db, logger);
+            const connection = await db.openDb({ readOnly: true });
+            try {
+                const report = await queryPerformanceReport(connection, { days, dbImpl: db });
+                await telegram.sendMessage(chatId, formatPerformanceMessage(report), { parse_mode: 'HTML' });
+            } finally {
+                await connection.close();
+            }
+            return;
+        }
         if (command) {
             await telegram.sendMessage(chatId, 'Comando no reconocido. Usá /ayuda para ver las opciones.');
             return;
@@ -1270,7 +1112,15 @@ function createBotHandler(dependencies = {}) {
         const callback = update?.callback_query;
         const chatId = message?.chat?.id ?? callback?.message?.chat?.id;
         if (chatId === undefined || chatId === null) return;
-        if (env.LA_CHAT_ID && String(chatId) !== String(env.LA_CHAT_ID)) return;
+        const allowedChatId = String(env.LA_CHAT_ID || '').trim();
+        if (!allowedChatId) {
+            if (!missingChatIdLogged) {
+                missingChatIdLogged = true;
+                logger?.warn?.(JSON.stringify({ event: 'telegram_chat_id_missing_rejecting_update' }));
+            }
+            return;
+        }
+        if (String(chatId) !== allowedChatId) return;
         try {
             if (message) await handleMessage(message);
             else if (callback) await handleCallback(callback);

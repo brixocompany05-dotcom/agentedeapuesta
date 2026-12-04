@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 function finite(value, fallback = 0) {
@@ -30,6 +31,20 @@ function probability(matrix, predicate) {
     return sum;
 }
 
+/**
+ * @typedef {Object} ScoreMatrixOptions
+ * @property {number} [maxGoals]
+ * @property {number} [scoreHome]
+ * @property {number} [scoreAway]
+ * @property {number} [rho]
+ * @property {number[]} [lines]
+ */
+
+/**
+ * @param {number} lambdaHome
+ * @param {number} lambdaAway
+ * @param {ScoreMatrixOptions} [options]
+ */
 function scoreMatrix(lambdaHome, lambdaAway, options = {}) {
     const maxGoals = Math.max(1, Math.min(12, Math.trunc(finite(options.maxGoals, 8))));
     const homeRate = Math.max(0, finite(lambdaHome));
@@ -60,6 +75,7 @@ function scoreMatrix(lambdaHome, lambdaAway, options = {}) {
         currentHome + currentAway + 0.5,
         currentHome + currentAway + 1.5
     ])].sort((a, b) => a - b);
+    /** @type {Record<string, { line: number, over: number, under: number, push: number }>} */
     const totals = {};
     for (const line of lines) {
         const key = String(line);

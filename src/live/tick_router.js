@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 /**
@@ -13,6 +14,7 @@
 const crypto = require('crypto');
 require('../db/env').loadEnv();
 const db = require('../db/db');
+const { logEvent, recordTickRun, recordTickError } = require('../utils/resilience');
 
 const LOCK_KEY = 'live_analyst_tick';
 const LOCK_TTL_MS = 10 * 60 * 1000;
@@ -34,6 +36,9 @@ function sendJson(res, status, payload) {
 
 /**
  * Handler inyectable para tests. En producción usa db/collector reales.
+ * @param {any} req
+ * @param {any} res
+ * @param {any} [opts]
  */
 async function handle(req, res, opts = {}) {
     if (req.method !== 'POST') {
@@ -54,6 +59,7 @@ async function handle(req, res, opts = {}) {
     }
 
     inFlight = true;
+    /** @type {any} */
     let conn = null;
     let acquired = false;
     const ownerId = crypto.randomUUID();
@@ -61,6 +67,7 @@ async function handle(req, res, opts = {}) {
     const acquireLock = opts.acquireLock || db.acquireLock;
     const releaseLock = opts.releaseLock || db.releaseLock;
     const runOnce = opts.runOnce || require('./collector').runOnce;
+    const logger = opts.logger || console;
 
     try {
         conn = await openDb();
@@ -71,6 +78,7 @@ async function handle(req, res, opts = {}) {
         }
 
         const run = await runOnce(conn);
+        recordTickRun(run);
         sendJson(res, 200, {
             ok: true,
             run_id: run.run_id,
@@ -82,11 +90,21 @@ async function handle(req, res, opts = {}) {
             errors: run.errors,
             duration_ms: run.duration_ms
         });
-    } catch (_) {
+    } catch (error) {
+        recordTickError(error);
+        logEvent(logger, 'error', 'tick_failed', {
+            error: error instanceof Error ? error.message : String(error)
+        });
         sendJson(res, 500, { ok: false, error: 'tick_failed' });
     } finally {
         if (conn && acquired) {
-            try { await releaseLock(conn, LOCK_KEY, ownerId); } catch (_) {}
+            try {
+                await releaseLock(conn, LOCK_KEY, ownerId);
+            } catch (error) {
+                logEvent(logger, 'error', 'tick_lock_release_failed', {
+                    error: error instanceof Error ? error.message : String(error)
+                });
+            }
         }
         if (conn) {
             try { await conn.close(); } catch (_) {}

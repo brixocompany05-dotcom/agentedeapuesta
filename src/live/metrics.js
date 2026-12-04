@@ -176,7 +176,7 @@ function _pressureFrom(zs, weights) {
  * Los snapshots históricos con xgot/xg siguen leyéndose, pero no otorgan un
  * tier de presión que ya no podemos refrescar.
  */
-function _pressureForSide(deltas, side, scales = DEFAULT_SCALES) {
+function _pressureForSide(deltas, side, _scales = DEFAULT_SCALES) {
     // Tier 1 — ESPN con commentary (xG por texto y tiros al área).
     const zXt = _zField(deltas, 'espn_xg_text', side, ESPN_FALLBACK_SCALES.xg_text);
     const zSf = _zField(deltas, 'sot', side, ESPN_FALLBACK_SCALES.sot);

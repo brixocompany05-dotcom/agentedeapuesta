@@ -13,6 +13,8 @@
 const fs = require('fs');
 const path = require('path');
 const ODDS = require('./odds_feed');
+const { setBounded } = require('../utils/ttl_cache');
+const { getProviderBreaker } = require('../utils/resilience');
 
 const BASE_URL = 'https://api.5dollarfootballapi.com/v1';
 const TTL_LISTA_MS = 10 * 60 * 1000;
@@ -21,6 +23,10 @@ const TTL_ODDS_LIVE_MS = 10 * 1000;
 const TTL_ODDS_PRE_MS = 10 * 60 * 1000;
 const TTL_STATS_LIVE_MS = 10 * 1000;
 const TTL_EVENTS_LIVE_MS = 60 * 1000;
+const MAX_CACHE_LISTA = 30;
+const MAX_CACHE_ODDS = 500;
+const MAX_CACHE_STATS = 300;
+const MAX_CACHE_EVENTS = 300;
 const MAX_REQ_POR_MIN = 9; // margen de seguridad bajo el tope real de 10/min
 const KICKOFF_TOLERANCE_MS = 4 * 60 * 60 * 1000; // ±4 h: evita cruzar partidos de otro día/hora
 
@@ -215,11 +221,25 @@ async function fetchFiveDollar(endpoint, {
     timeoutMs = 4500,
     signal = null,
     prematchDiagnostics = null,
-    onApiResponse = null
+    onApiResponse = null,
+    useCircuitBreaker = !fetchOverride,
+    circuitBreaker = null,
+    retryDelayMs = fetchOverride ? 0 : 250
 } = {}) {
     const key = apiKeyOverride || obtenerFiveDollarApiKey();
     if (!key) return null;
     if (process.env.NODE_TEST_CONTEXT && !fetchOverride && !apiKeyOverride) return null;
+    const breaker = circuitBreaker || getProviderBreaker('five_dollar');
+    if (useCircuitBreaker && !breaker.canRequest()) {
+        breaker.recordShortCircuit();
+        notifyApiResponse(onApiResponse, { reason: 'circuit_open' });
+        logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_error', {
+            status: null,
+            endpoint: endpoint.split('?')[0],
+            reason: 'circuit_open'
+        });
+        return null;
+    }
     if (!puedeConsumirCuota()) {
         notifyApiResponse(onApiResponse, { reason: 'local_rate_limit' });
         logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_error', {
@@ -232,6 +252,7 @@ async function fetchFiveDollar(endpoint, {
 
     const intentos = Math.max(1, Math.min(3, Number(maxIntentos) || 2));
     const doFetch = fetchOverride || fetch;
+    const started = Date.now();
     let lastFailure = { status: null, reason: 'network_error' };
     for (let intento = 0; intento < intentos; intento++) {
         if (intento > 0 && !puedeConsumirCuota()) {
@@ -240,16 +261,22 @@ async function fetchFiveDollar(endpoint, {
         }
         registrarLlamada();
         try {
+            const effectiveTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0
+                ? Number(timeoutMs)
+                : 4500;
             const res = await doFetch(`${BASE_URL}${endpoint}`, {
                 headers: {
                     Authorization: `Bearer ${key}`,
                     Accept: 'application/json'
                 },
-                signal: signal ? AbortSignal.any([AbortSignal.timeout(4500), signal]) : AbortSignal.timeout(4500)
+                signal: signal
+                    ? AbortSignal.any([AbortSignal.timeout(effectiveTimeoutMs), signal])
+                    : AbortSignal.timeout(effectiveTimeoutMs)
             });
             if (res && res.ok) {
                 const json = await res.json().catch(() => null);
                 if (json && json.success === 1) {
+                    if (useCircuitBreaker) breaker.recordSuccess({ latencyMs: Date.now() - started });
                     notifyApiResponse(onApiResponse, {
                         status: res.status ?? 200,
                         ok: true,
@@ -258,6 +285,13 @@ async function fetchFiveDollar(endpoint, {
                         dataCount: Array.isArray(json.data) ? json.data.length : null
                     });
                     return rawResponse ? json : json.data;
+                }
+                if (useCircuitBreaker) {
+                    breaker.recordFailure({
+                        status: res.status ?? 200,
+                        reason: json === null ? 'invalid_json' : 'unexpected_envelope',
+                        latencyMs: Date.now() - started
+                    });
                 }
                 notifyApiResponse(onApiResponse, {
                     status: res.status ?? 200,
@@ -281,6 +315,14 @@ async function fetchFiveDollar(endpoint, {
             notifyApiResponse(onApiResponse, { ...lastFailure, ok: false });
             // No reintentar si es error de autenticación o límite de cuota
             if (res && [400, 401, 403, 404, 429].includes(res.status)) {
+                if (useCircuitBreaker && (res.status === 429 || res.status === 401 || res.status === 403)) {
+                    breaker.recordFailure({
+                        status: res.status,
+                        reason: lastFailure.reason,
+                        latencyMs: Date.now() - started,
+                        tripImmediately: res.status === 429
+                    });
+                }
                 logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_error', {
                     status: res.status,
                     endpoint: endpoint.split('?')[0],
@@ -288,10 +330,23 @@ async function fetchFiveDollar(endpoint, {
                 });
                 return null;
             }
+            if (intento < intentos - 1 && retryDelayMs > 0) {
+                await new Promise(resolve => setTimeout(resolve, retryDelayMs * (intento + 1)));
+            }
         } catch (_) {
             // reintento único ante caída transitoria
             lastFailure = { status: null, reason: 'network_error' };
+            if (intento < intentos - 1 && retryDelayMs > 0) {
+                await new Promise(resolve => setTimeout(resolve, retryDelayMs * (intento + 1)));
+            }
         }
+    }
+    if (useCircuitBreaker && lastFailure.reason !== 'local_rate_limit') {
+        breaker.recordFailure({
+            status: lastFailure.status,
+            reason: lastFailure.reason,
+            latencyMs: Date.now() - started
+        });
     }
     logPrematchApiEvent(prematchDiagnostics, 'five_dollar_prematch_error', {
         status: lastFailure.status,
@@ -369,7 +424,12 @@ async function cargarFixturesDesdeApi(opts, {
             cacheListaLive.ts = Date.now();
             cacheListaLive.data = result.todos;
         } else {
-            cacheLista.set(cacheKey, { ts: Date.now(), data: result.todos });
+            const now = Date.now();
+            setBounded(cacheLista, cacheKey, { ts: now, data: result.todos }, {
+                now,
+                maxEntries: MAX_CACHE_LISTA,
+                isExpired: (entry, current) => (current - entry.ts) >= TTL_LISTA_MS
+            });
         }
     }
     return result.todos;
@@ -391,6 +451,7 @@ async function obtenerFixturesHoy({
     if (!bypassCache && cached?.data && (ahora - cached.ts) < ttl) {
         return soloEnVivo ? cached.data.filter(esFixtureEnVivo) : cached.data;
     }
+    if (!soloEnVivo && cached && (ahora - cached.ts) >= ttl) cacheLista.delete(cacheKey);
     if (soloCache) return [];
     if (bypassCache) {
         const fresh = await cargarFixturesDesdeApi(opts, {
@@ -1003,13 +1064,19 @@ async function obtenerCuotasMatch(local, visita, {
     if (!esEnVivo && !forceEndpoint && fixtureOverride) {
         const inlineOdds = normalizarCuotasFixture(fixtureOverride);
         if (inlineOdds?.markets?.length) {
-            cacheOdds.set(`${cacheKey}:inline`, { ts: Date.now(), data: inlineOdds });
+            const now = Date.now();
+            setBounded(cacheOdds, `${cacheKey}:inline`, { ts: now, ttl: TTL_ODDS_PRE_MS, data: inlineOdds }, {
+                now,
+                maxEntries: MAX_CACHE_ODDS,
+                isExpired: (entry, current) => (current - entry.ts) >= (entry.ttl || TTL_ODDS_PRE_MS)
+            });
             return inlineOdds;
         }
     }
     const cached = cacheOdds.get(cacheKey);
     if (!opts?.bypassCache && cached
         && (Date.now() - cached.ts) < ttl) return cached.data;
+    if (cached && (Date.now() - cached.ts) >= ttl) cacheOdds.delete(cacheKey);
     if (soloCache) return null;
     if (!opts?.bypassCache && oddsEnVuelo.has(cacheKey)) return oddsEnVuelo.get(cacheKey);
     const pending = (async () => {
@@ -1047,7 +1114,12 @@ async function obtenerCuotasMatch(local, visita, {
             });
             return null;
         }
-        cacheOdds.set(cacheKey, { ts: Date.now(), data: norm });
+        const now = Date.now();
+        setBounded(cacheOdds, cacheKey, { ts: now, ttl, data: norm }, {
+            now,
+            maxEntries: MAX_CACHE_ODDS,
+            isExpired: (entry, current) => (current - entry.ts) >= (entry.ttl || TTL_ODDS_PRE_MS)
+        });
         return norm;
     })().finally(() => {
         if (oddsEnVuelo.get(cacheKey) === pending) oddsEnVuelo.delete(cacheKey);
@@ -1064,12 +1136,20 @@ async function obtenerStatsMatch(local, visita, {
     const id = String(fix.id);
     const cached = cacheStats.get(id);
     if (!opts?.bypassCache && cached && (Date.now() - cached.ts) < TTL_STATS_LIVE_MS) return cached.data;
+    if (cached && (Date.now() - cached.ts) >= TTL_STATS_LIVE_MS) cacheStats.delete(id);
     if (soloCache) return null;
 
     const raw = await fetchFiveDollar(`/fixtures/${id}/statistics`, opts);
     if (!raw) return null;
     const norm = normalizarStatsFiveDollar(raw, fix);
-    if (norm) cacheStats.set(id, { ts: Date.now(), data: norm });
+    if (norm) {
+        const now = Date.now();
+        setBounded(cacheStats, id, { ts: now, data: norm }, {
+            now,
+            maxEntries: MAX_CACHE_STATS,
+            isExpired: (entry, current) => (current - entry.ts) >= TTL_STATS_LIVE_MS
+        });
+    }
     return norm;
 }
 
@@ -1081,11 +1161,19 @@ async function obtenerEventosMatch(local, visita, {
     const id = String(fix.id);
     const cached = cacheEvents.get(id);
     if (!opts?.bypassCache && cached && (Date.now() - cached.ts) < TTL_EVENTS_LIVE_MS) return cached.data;
+    if (cached && (Date.now() - cached.ts) >= TTL_EVENTS_LIVE_MS) cacheEvents.delete(id);
     if (soloCache) return null;
 
     const raw = await fetchFiveDollar(`/fixtures/${id}/events`, opts);
     const evs = Array.isArray(raw?.events) ? raw.events : null;
-    if (evs) cacheEvents.set(id, { ts: Date.now(), data: evs });
+    if (evs) {
+        const now = Date.now();
+        setBounded(cacheEvents, id, { ts: now, data: evs }, {
+            now,
+            maxEntries: MAX_CACHE_EVENTS,
+            isExpired: (entry, current) => (current - entry.ts) >= TTL_EVENTS_LIVE_MS
+        });
+    }
     return evs;
 }
 
@@ -1107,5 +1195,6 @@ module.exports = {
     fechaLocal,
     inicioDiaLocalEpoch,
     fixturesEndpoint,
-    normalizarCuotasFixture
+    normalizarCuotasFixture,
+    fetchFiveDollar
 };
