@@ -212,7 +212,8 @@ async function fetchFiveDollar(endpoint, {
     fetchOverride = null,
     rawResponse = false,
     maxIntentos = 2,
-    timeoutMs = 8000,
+    timeoutMs = 4500,
+    signal = null,
     prematchDiagnostics = null,
     onApiResponse = null
 } = {}) {
@@ -230,7 +231,6 @@ async function fetchFiveDollar(endpoint, {
     }
 
     const intentos = Math.max(1, Math.min(3, Number(maxIntentos) || 2));
-    const timeout = Math.max(1000, Math.min(15000, Number(timeoutMs) || 8000));
     const doFetch = fetchOverride || fetch;
     let lastFailure = { status: null, reason: 'network_error' };
     for (let intento = 0; intento < intentos; intento++) {
@@ -245,7 +245,7 @@ async function fetchFiveDollar(endpoint, {
                     Authorization: `Bearer ${key}`,
                     Accept: 'application/json'
                 },
-                signal: AbortSignal.timeout(timeout)
+                signal: signal ? AbortSignal.any([AbortSignal.timeout(4500), signal]) : AbortSignal.timeout(4500)
             });
             if (res && res.ok) {
                 const json = await res.json().catch(() => null);

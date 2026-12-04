@@ -27,6 +27,10 @@ const MAX_TOP_MATCHES = 10;
 const TOP_CONCURRENCY = 4;
 const TOP_TIMEOUT_MS = 30 * 1000;
 const MATCH_ANALYSIS_TIMEOUT_MS = 20 * 1000;
+const TICKETS_MAX_MATCHES = 18;
+const TICKETS_CONCURRENCY = 5;
+const TICKETS_BUDGET_MS = 18 * 1000;
+const TICKETS_RESPONSE_TIMEOUT_MS = 22 * 1000;
 const PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS = 12 * 1000;
 const HISTORY_TIME_ZONE = 'America/Lima';
 const NO_TICKETS_MESSAGE = 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.';
@@ -181,7 +185,9 @@ function fixtureMatchInput(fixture) {
         homeTeamId: fixture.local?.id || undefined,
         awayTeamId: fixture.visitante?.id || undefined,
         homeTeamName: fixture.local?.nombre || undefined,
-        awayTeamName: fixture.visitante?.nombre || undefined
+        awayTeamName: fixture.visitante?.nombre || undefined,
+        fiveDollarFixture: fixture.fiveDollarFixture || undefined,
+        fiveDollarFixturesCount: fixture.fiveDollarFixturesCount || undefined
     };
 }
 
@@ -235,6 +241,9 @@ function createBotHandler(dependencies = {}) {
     const topConcurrency = dependencies.topConcurrency || TOP_CONCURRENCY;
     const topTimeoutMs = dependencies.topTimeoutMs || TOP_TIMEOUT_MS;
     const matchAnalysisTimeoutMs = dependencies.matchAnalysisTimeoutMs || MATCH_ANALYSIS_TIMEOUT_MS;
+    const ticketsBudgetMs = dependencies.ticketsBudgetMs || TICKETS_BUDGET_MS;
+    const ticketsResponseTimeoutMs = dependencies.ticketsResponseTimeoutMs || TICKETS_RESPONSE_TIMEOUT_MS;
+    const ticketsCatalogTimeoutMs = dependencies.ticketsCatalogTimeoutMs || 4500;
     const settlePrematch = dependencies.settlePrematchPredictions || settlePendingPrematchPredictions;
     const historySettlementTimeoutMs = dependencies.historySettlementTimeoutMs
         || PREMATCH_HISTORY_SETTLEMENT_TIMEOUT_MS;
@@ -288,6 +297,31 @@ function createBotHandler(dependencies = {}) {
         }) || null;
     }
 
+    function findPrematchFiveDollarMatch(fixtures, espnFixture) {
+        const home = espnFixture.local?.nombre || '';
+        const away = espnFixture.visitante?.nombre || '';
+        const kickoff = Date.parse(espnFixture.fecha || '');
+        const matches = (fixtures || []).filter(item => {
+            const candidateHome = item?.teams?.home?.name || item?.home_team?.name || '';
+            const candidateAway = item?.teams?.away?.name || item?.away_team?.name || '';
+            const namesMatch = typeof fiveDollar.coincideEquipo === 'function'
+                ? fiveDollar.coincideEquipo(candidateHome, home) && fiveDollar.coincideEquipo(candidateAway, away)
+                : normalize(candidateHome) === normalize(home) && normalize(candidateAway) === normalize(away);
+            const candidateKickoff = fiveDollar.fixtureKickoffMs?.(item)
+                ?? Date.parse(item?.kickoff_utc || item?.kickoff || item?.date || '');
+            const kickoffMatches = !Number.isFinite(kickoff) || !Number.isFinite(candidateKickoff)
+                || Math.abs(candidateKickoff - kickoff) <= 4 * 60 * 60 * 1000;
+            return namesMatch && kickoffMatches;
+        });
+        return matches.sort((left, right) => {
+            const leftKickoff = fiveDollar.fixtureKickoffMs?.(left)
+                ?? Date.parse(left?.kickoff_utc || left?.kickoff || left?.date || '');
+            const rightKickoff = fiveDollar.fixtureKickoffMs?.(right)
+                ?? Date.parse(right?.kickoff_utc || right?.kickoff || right?.date || '');
+            return Math.abs(leftKickoff - kickoff) - Math.abs(rightKickoff - kickoff);
+        })[0] || null;
+    }
+
     function mergeLiveFixture(espnFixture, fiveDollarFixture) {
         if (!fiveDollarFixture) return espnFixture;
         const live = fiveDollar.extraerDatosEnVivoFixture(fiveDollarFixture);
@@ -310,9 +344,15 @@ function createBotHandler(dependencies = {}) {
         };
     }
 
-    async function loadFixtures(kind, date, { bypassCache = false } = {}) {
+    async function loadFixtures(kind, date, { bypassCache = false, signal } = {}) {
         if (kind !== 'live') {
-            return sortFixturesByKickoff(await espn.obtenerPartidosPorFecha(date));
+            const requestOptions = {
+                ...(bypassCache ? { bypassCache: true } : {}),
+                ...(signal ? { signal } : {})
+            };
+            return sortFixturesByKickoff(await espn.obtenerPartidosPorFecha(
+                date, Object.keys(requestOptions).length ? requestOptions : undefined
+            ));
         }
         let fiveDollarFixtures = [];
         if (fiveDollarConfigured()) {
@@ -332,7 +372,7 @@ function createBotHandler(dependencies = {}) {
 
     async function getFixtures(kind = 'today', options = {}) {
         const date = todayLocal(timeZone, new Date(now()));
-        if (kind === 'live' && options.bypassCache) {
+        if (options.bypassCache || options.signal) {
             return loadFixtures(kind, date, options);
         }
         const live = kind === 'live';
@@ -340,9 +380,9 @@ function createBotHandler(dependencies = {}) {
             () => loadFixtures(kind, date, options));
     }
 
-    async function getAnalysis(fixture, { bypassCache = false } = {}) {
+    async function getAnalysis(fixture, { bypassCache = false, signal } = {}) {
         const live = fixtureIsLive(fixture);
-        const input = { ...fixtureMatchInput(fixture), bypassCache, timeZone };
+        const input = { ...fixtureMatchInput(fixture), bypassCache, timeZone, signal };
         const key = `analysis:${live ? 'live' : 'prematch'}:${input.leagueSlug}:${input.matchId}`;
         if (bypassCache) return predictor.analyzeMatch(input);
         return cached(key, live ? LIVE_CACHE_MS : PREMATCH_CACHE_MS,
@@ -585,19 +625,25 @@ function createBotHandler(dependencies = {}) {
      * Analiza los partidos de hoy en paralelo con limite de tiempo.
      * Lo usan /top y /tickets.
      */
-    async function analyzeTodayFixtures(fixtures, { event }) {
+    async function analyzeTodayFixtures(fixtures, {
+        event,
+        concurrency = topConcurrency,
+        timeoutMs = topTimeoutMs,
+        bypassCache = false
+    }) {
         const verdicts = new Array(fixtures.length);
         let next = 0;
         let timedOut = false;
         let failed = 0;
+        const controller = new AbortController();
         const matchTimeouts = new Set();
-        const workers = Array.from({ length: Math.min(topConcurrency, fixtures.length) }, async () => {
+        const workers = Array.from({ length: Math.min(concurrency, fixtures.length) }, async () => {
             while (!timedOut && next < fixtures.length) {
                 const index = next++;
                 let matchTimeout;
                 try {
                     verdicts[index] = await Promise.race([
-                        getAnalysis(fixtures[index]),
+                        getAnalysis(fixtures[index], { bypassCache, signal: controller.signal }),
                         new Promise((_, reject) => {
                             matchTimeout = setTimeout(() => reject(new Error('match_analysis_timeout')), matchAnalysisTimeoutMs);
                             matchTimeouts.add(matchTimeout);
@@ -618,11 +664,13 @@ function createBotHandler(dependencies = {}) {
             new Promise(resolve => {
                 timeout = setTimeout(() => {
                     timedOut = true;
+                    controller.abort(new Error('analysis_budget_exhausted'));
                     resolve('timeout');
-                }, topTimeoutMs);
+                }, Math.max(0, timeoutMs));
             })
         ]);
         clearTimeout(timeout);
+        if (result === 'timeout') controller.abort(new Error('analysis_budget_exhausted'));
         for (const handle of matchTimeouts) clearTimeout(handle);
         matchTimeouts.clear();
         return {
@@ -634,71 +682,175 @@ function createBotHandler(dependencies = {}) {
     }
 
     async function showTickets(chatId) {
-        await telegram.sendMessage(chatId, 'Armando tickets con las mejores jugadas de hoy...');
-        const logFunnel = ({ fixtures = [], analyzed = [], legs = [], tickets = [], failed = 0, result = 'complete' } = {}) => {
-            const prematchAnalyzed = analyzed.filter(item => item.verdict?.mode === 'prematch');
-            const diagnostics = prematchAnalyzed.map(item => item.verdict?.five_dollar_diagnostics || {});
-            logInfo(logger, 'tickets_funnel', {
-                prematch_total: fixtures.filter(fixture => !fixtureIsLive(fixture)).length,
-                complete_count: prematchAnalyzed.filter(item => item.verdict.data_quality === 'complete').length,
-                five_dollar_key_present: fiveDollarConfigured(),
-                five_dollar_fixtures_count: diagnostics.reduce((maximum, item) =>
-                    Math.max(maximum, Number(item.fixtures_count) || 0), 0),
-                five_dollar_matched_count: diagnostics.filter(item => item.fixture_matched).length,
-                legs_with_odds_count: legs.length,
-                tickets_built_count: tickets.length,
-                analysis_failed_count: failed,
-                analysis_timed_out: result === 'timeout'
-            });
+        const startedAt = Date.now();
+        const commandController = new AbortController();
+        let responsePromise = null;
+        let budgetTimeout;
+        const respond = (message, options) => {
+            if (responsePromise) return responsePromise;
+            responsePromise = Promise.resolve(telegram.sendMessage(chatId, message, options))
+                .then(result => {
+                    logInfo(logger, 'tickets_stage', {
+                        stage: 'sent',
+                        duration_ms: Date.now() - startedAt,
+                        response_sent: true
+                    });
+                    return result;
+                })
+                .catch(error => {
+                    responsePromise = null;
+                    throw error;
+                });
+            return responsePromise;
         };
-        let fixtures;
+        budgetTimeout = setTimeout(() => {
+            commandController.abort(new Error('tickets_response_deadline'));
+            respond(NO_TICKETS_MESSAGE).catch(error =>
+                logError(logger, 'tickets_timeout_reply_failed', error));
+        }, ticketsResponseTimeoutMs);
         try {
-            fixtures = (await getFixtures('today')).filter(fixture => !fixture.esFinal);
-        } catch (error) {
-            logError(logger, 'telegram_tickets_fixtures_failed', error);
-            logFunnel({ failed: 1, result: 'failed' });
-            await telegram.sendMessage(chatId, NO_TICKETS_MESSAGE);
-            return;
-        }
-        if (!fixtures.length) {
-            logFunnel({ fixtures });
-            await telegram.sendMessage(chatId, NO_TICKETS_MESSAGE);
-            return;
-        }
-        const { analyzed, result, failed } = await analyzeTodayFixtures(fixtures, {
-            event: 'telegram_tickets_match_failed'
-        });
-        persistPrematchInBackground(analyzed);
-        const legs = analyzed.flatMap(item => legsFromVerdict(item.verdict));
-        const tickets = buildTickets(legs);
-        logFunnel({ fixtures, analyzed, legs, tickets, failed, result });
-        if (!tickets.length) {
-            await telegram.sendMessage(chatId, NO_TICKETS_MESSAGE);
-            return;
-        }
-        const text = formatTickets(tickets, { timeZone });
-        const seen = new Set();
-        const keyboard = [];
-        for (const ticket of tickets) {
-            for (const leg of ticket.legs) {
-                if (seen.has(leg.match_id)) continue;
-                seen.add(leg.match_id);
-                const fixture = analyzed.find(item => String(item.fixture.id) === String(leg.match_id))?.fixture;
-                if (!fixture) continue;
-                const button = fixtureButton(fixture, fixtureButtonLabel(fixture, {
-                    timeZone,
-                    parseMinute: espn.parsearMinuto
-                }));
-                if (button) keyboard.push([button]);
+            await telegram.sendMessage(chatId, 'Armando tickets con las mejores jugadas de hoy...');
+            const today = todayLocal(timeZone, new Date(now()));
+            const catalogStartedAt = Date.now();
+            let catalog = [];
+            if (fiveDollarConfigured()) {
+                const catalogController = new AbortController();
+                const catalogSignal = AbortSignal.any([catalogController.signal, commandController.signal]);
+                let catalogTimeout;
+                const catalogResult = await Promise.race([
+                    fiveDollar.obtenerFixturesHoy({
+                        fecha: today,
+                        timeZone,
+                        opts: { timeoutMs: 4500, signal: catalogSignal }
+                    }),
+                    new Promise((_, reject) => {
+                        catalogTimeout = setTimeout(() => {
+                            catalogController.abort(new Error('five_dollar_catalog_timeout'));
+                            reject(new Error('five_dollar_catalog_timeout'));
+                        }, Math.min(4500, ticketsCatalogTimeoutMs));
+                    })
+                ]).catch(error => {
+                    logError(logger, 'tickets_catalog_failed', error);
+                    return [];
+                }).finally(() => clearTimeout(catalogTimeout));
+                catalog = Array.isArray(catalogResult) ? catalogResult : [];
             }
+
+            let scoreboard = [];
+            if (catalog.length && !commandController.signal.aborted) {
+                try {
+                    scoreboard = await getFixtures('today', {
+                        bypassCache: true,
+                        signal: commandController.signal
+                    });
+                } catch (error) {
+                    logError(logger, 'telegram_tickets_fixtures_failed', error);
+                }
+            }
+            const eligible = [];
+            for (const fixture of scoreboard.filter(item => !item.esFinal && !fixtureIsLive(item))) {
+                const catalogFixture = findPrematchFiveDollarMatch(catalog, fixture);
+                if (!catalogFixture) continue;
+                const normalizedOdds = fiveDollar.normalizarCuotasFixture?.(catalogFixture);
+                const hasVerifiedOdds = normalizedOdds?.fuente === '5dollarfootballapi'
+                    && (normalizedOdds.markets || []).some(quote =>
+                        !quote.derived
+                        && ['opening', 'closing'].includes(String(quote.phase || '').toLowerCase())
+                        && Number(quote.price) > 1
+                        && Boolean(quote.bookmaker));
+                if (!hasVerifiedOdds) continue;
+                eligible.push({
+                    ...fixture,
+                    fiveDollarFixture: catalogFixture,
+                    fiveDollarFixturesCount: catalog.length
+                });
+            }
+            const orderedFixtures = eligible
+                .sort((left, right) => Date.parse(left.fecha) - Date.parse(right.fecha))
+                .slice(0, TICKETS_MAX_MATCHES);
+            const logFunnel = ({ fixtures = [], analyzed = [], legs = [], tickets = [], failed = 0, result = 'complete' } = {}) => {
+                const prematchAnalyzed = analyzed.filter(item => item.verdict?.mode === 'prematch');
+                const diagnostics = prematchAnalyzed.map(item => item.verdict?.five_dollar_diagnostics || {});
+                logInfo(logger, 'tickets_funnel', {
+                    prematch_total: fixtures.filter(fixture => !fixtureIsLive(fixture)).length,
+                    complete_count: prematchAnalyzed.filter(item => item.verdict.data_quality === 'complete').length,
+                    five_dollar_key_present: fiveDollarConfigured(),
+                    five_dollar_fixtures_count: diagnostics.reduce((maximum, item) =>
+                        Math.max(maximum, Number(item.fixtures_count) || 0), 0),
+                    five_dollar_matched_count: diagnostics.filter(item => item.fixture_matched).length,
+                    legs_with_odds_count: legs.length,
+                    tickets_built_count: tickets.length,
+                    analysis_failed_count: failed,
+                    analysis_timed_out: result === 'timeout'
+                });
+            };
+            logInfo(logger, 'tickets_stage', {
+                stage: 'catalog_ok',
+                duration_ms: Date.now() - catalogStartedAt,
+                catalog_count: catalog.length,
+                fixtures_with_verified_odds: eligible.length,
+                analysis_candidates: orderedFixtures.length,
+                max_candidates: TICKETS_MAX_MATCHES
+            });
+
+            if (!orderedFixtures.length || commandController.signal.aborted) {
+                logFunnel({ fixtures: orderedFixtures });
+                await respond(NO_TICKETS_MESSAGE);
+                return;
+            }
+            const analysisStartedAt = Date.now();
+            const remainingBudget = Math.max(0, startedAt + ticketsBudgetMs - Date.now());
+            const { analyzed, result, failed } = await analyzeTodayFixtures(orderedFixtures, {
+                event: 'telegram_tickets_match_failed',
+                concurrency: TICKETS_CONCURRENCY,
+                timeoutMs: remainingBudget,
+                bypassCache: true
+            });
+            logInfo(logger, 'tickets_stage', {
+                stage: 'analysis_ok',
+                duration_ms: Date.now() - analysisStartedAt,
+                analyzed_count: analyzed.length,
+                failed_count: failed,
+                timed_out: result === 'timeout'
+            });
+            persistPrematchInBackground(analyzed);
+            const legs = analyzed.flatMap(item => legsFromVerdict(item.verdict));
+            const tickets = buildTickets(legs);
+            logFunnel({ fixtures: orderedFixtures, analyzed, legs, tickets, failed, result });
+            if (Date.now() - startedAt >= ticketsResponseTimeoutMs) {
+                await respond(NO_TICKETS_MESSAGE);
+                return;
+            }
+            if (!tickets.length) {
+                await respond(NO_TICKETS_MESSAGE);
+                return;
+            }
+            const ticketText = formatTickets(tickets, { timeZone });
+            const seen = new Set();
+            const keyboard = [];
+            for (const ticket of tickets) {
+                for (const leg of ticket.legs) {
+                    if (seen.has(leg.match_id)) continue;
+                    seen.add(leg.match_id);
+                    const fixture = analyzed.find(item => String(item.fixture.id) === String(leg.match_id))?.fixture;
+                    if (!fixture) continue;
+                    const button = fixtureButton(fixture, fixtureButtonLabel(fixture, {
+                        timeZone,
+                        parseMinute: espn.parsearMinuto
+                    }));
+                    if (button) keyboard.push([button]);
+                }
+            }
+            const status = result === 'timeout' || failed
+                ? '\nEl análisis llegó al límite de tiempo; estos son resultados parciales.'
+                : '';
+            await respond(ticketText + status, {
+                parse_mode: 'HTML',
+                reply_markup: { inline_keyboard: keyboard }
+            });
+        } finally {
+            clearTimeout(budgetTimeout);
         }
-        const status = result === 'timeout' || failed
-            ? '\nEl análisis llegó al límite de tiempo; estos son resultados parciales.'
-            : '';
-        await telegram.sendMessage(chatId, `${text}${status}`, {
-            parse_mode: 'HTML',
-            reply_markup: { inline_keyboard: keyboard }
-        });
     }
     async function queryPrematchHistory(connection, selectedDate) {
         const hasDate = /^\d{4}-\d{2}-\d{2}$/.test(String(selectedDate || ''));
@@ -1139,6 +1291,10 @@ module.exports = {
     TOP_CONCURRENCY,
     TOP_TIMEOUT_MS,
     MATCH_ANALYSIS_TIMEOUT_MS,
+    TICKETS_MAX_MATCHES,
+    TICKETS_CONCURRENCY,
+    TICKETS_BUDGET_MS,
+    TICKETS_RESPONSE_TIMEOUT_MS,
     createBotHandler,
     handleTelegramUpdate: update => defaultHandler(update),
 };

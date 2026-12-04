@@ -92,13 +92,17 @@ function createHarness({
     now,
     topTimeoutMs,
     matchAnalysisTimeoutMs,
+    ticketsBudgetMs,
+    ticketsResponseTimeoutMs,
+    ticketsCatalogTimeoutMs,
+    neverResolveCatalog = false,
     analysisDelayMs = 0,
     neverResolveAnalysis = false,
     analysisErrors = [],
     neverResolveMatches = [],
     topPickOverrides = {},
-    fiveDollarKey = false,
-    fiveDollarFixtures = [],
+    fiveDollarKey = true,
+    fiveDollarFixtures: suppliedFiveDollarFixtures,
     analysisDiagnostics = {},
     editNotModified = false,
     editMediaFailure = false,
@@ -115,6 +119,18 @@ function createHarness({
             visitante: { id: 'a-403', nombre: 'Liverpool', goles: 0, rojas: 1 }
         })
     ];
+    const fiveDollarFixtures = suppliedFiveDollarFixtures || fixtures
+        .filter(item => !item.esEnVivo && !item.esFinal && Number.isFinite(new Date(item.fecha).getTime()))
+        .map(item => ({
+            id: 'fd-' + item.id,
+            kickoff_utc: new Date(item.fecha).toISOString(),
+            status: 'scheduled',
+            teams: {
+                home: { name: item.local.nombre },
+                away: { name: item.visitante.nombre }
+            },
+            verifiedOdds: true
+        }));
     const sent = [];
     const sentPhotos = [];
     const sentDocuments = [];
@@ -188,10 +204,18 @@ function createHarness({
         fiveDollar: {
             obtenerFiveDollarApiKey: () => fiveDollarKey ? 'test-api-key' : '',
             async obtenerFixturesHoy(options) {
+                events.push('fiveDollarCatalog');
                 fiveDollarCalls.push(options);
+                if (neverResolveCatalog) return new Promise(() => {});
                 return fiveDollarFixtures;
             },
             buscarFixtureEnLista: FIVE_DOLLAR.buscarFixtureEnLista,
+            normalizarCuotasFixture(fixture) {
+                return fixture?.verifiedOdds ? {
+                    fuente: '5dollarfootballapi',
+                    markets: [{ price: 1.8, phase: 'closing', derived: false, bookmaker: 'bet365' }]
+                } : null;
+            },
             extraerDatosEnVivoFixture: FIVE_DOLLAR.extraerDatosEnVivoFixture
         },
         predictor: {
@@ -252,7 +276,10 @@ function createHarness({
             }
         },
         topTimeoutMs,
-        matchAnalysisTimeoutMs
+        matchAnalysisTimeoutMs,
+        ticketsBudgetMs,
+        ticketsResponseTimeoutMs,
+        ticketsCatalogTimeoutMs
     });
     const fiveDollarCalls = [];
     return { handler, sent, sentPhotos, sentDocuments, edited, editedMedia, editedMarkups, analyzed, scoreboardCalls, fiveDollarCalls, dbCalls, events, logs, maxConcurrentAnalysis: () => maxConcurrentAnalysis };
@@ -969,8 +996,80 @@ test('/tickets logs the full unexpected command error and replies with its fallb
     assert.equal(harness.sent.at(-1).text, 'No pude completar esa consulta. Intentá nuevamente en unos minutos.');
 });
 
+test('/tickets prefiltra 5Dollar sin cuota verificada antes de analizar y analiza máximo 18 en orden', async () => {
+    const fixtures = Array.from({ length: 22 }, (_, index) => fixture(
+        700 + index,
+        'Home ' + index,
+        'Away ' + index,
+        { fecha: new Date(Date.parse('2026-12-04T12:00:00Z') + index * 60_000) }
+    ));
+    const catalog = fixtures.map((item, index) => ({
+        id: 'fd-' + item.id,
+        kickoff_utc: item.fecha.toISOString(),
+        status: 'scheduled',
+        teams: { home: { name: item.local.nombre }, away: { name: item.visitante.nombre } },
+        verifiedOdds: index !== 1 && index !== 20
+    }));
+    const topPickOverrides = Object.fromEntries(fixtures.map(item => [String(item.id), [{
+        market_key: '1X2', selection: 'HOME', probability: 0.75,
+        conviction: 'ALTA', market_odds: 1.8
+    }]]));
+    const harness = createHarness({
+        fixtures,
+        fiveDollarFixtures: catalog,
+        analysisDelayMs: 5,
+        topPickOverrides
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    assert.equal(harness.analyzed.length, 18);
+    assert.deepEqual(harness.analyzed.map(item => item.matchId),
+        ['700', ...Array.from({ length: 17 }, (_, i) => String(702 + i))]);
+    assert.ok(harness.maxConcurrentAnalysis() <= 5);
+    assert.equal(harness.maxConcurrentAnalysis(), 5);
+    assert.ok(harness.events.indexOf('fiveDollarCatalog') < harness.events.indexOf('scoreboard'));
+    assert.ok(harness.events.indexOf('scoreboard') < harness.events.indexOf('analysis'));
+    const stageNames = harness.logs.filter(item => item.event === 'tickets_stage').map(item => item.stage);
+    assert.deepEqual(stageNames, ['catalog_ok', 'analysis_ok', 'sent']);
+});
+
+test('/tickets devuelve tickets parciales cuando vence el presupuesto global', async () => {
+    const harness = createHarness({
+        neverResolveMatches: ['402'],
+        ticketsBudgetMs: 30,
+        topPickOverrides: {
+            '401': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.85 }],
+            '402': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.10 }],
+            '404': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA', market_odds: 1.90 }]
+        }
+    });
+    const started = Date.now();
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    assert.ok(Date.now() - started < 500);
+    assert.match(harness.sent.at(-1).text, /Tickets de hoy/);
+    assert.match(harness.sent.at(-1).text, /resultados parciales/);
+});
+
+test('/tickets responde aunque el catálogo no termine de cargar', async () => {
+    const harness = createHarness({
+        neverResolveCatalog: true,
+        ticketsCatalogTimeoutMs: 100,
+        ticketsResponseTimeoutMs: 20
+    });
+    const started = Date.now();
+    await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
+    assert.ok(Date.now() - started < 500);
+    assert.equal(harness.sent.at(-1).text, 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.');
+    assert.ok(harness.logs.some(item => item.event === 'tickets_stage' && item.stage === 'sent'));
+});
+
 test('/tickets responde claro cuando no hay jugadas con cuota verificada', async () => {
-    const harness = createHarness();
+    const harness = createHarness({
+        topPickOverrides: {
+            '401': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA' }],
+            '402': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA' }],
+            '404': [{ market_key: '1X2', selection: 'HOME', probability: 0.75, conviction: 'ALTA' }]
+        }
+    });
     await harness.handler({ message: { chat: { id: 99 }, text: '/tickets' } });
     assert.equal(harness.sent[0].text, 'Armando tickets con las mejores jugadas de hoy...');
     assert.equal(harness.sent.at(-1).text, 'Hoy no hay suficientes jugadas fuertes con cuota verificada para armar tickets seguros.');
@@ -987,7 +1086,7 @@ test('/tickets responde claro cuando no hay jugadas con cuota verificada', async
     }, {
         prematch_total: 3,
         complete_count: 3,
-        five_dollar_key_present: false,
+        five_dollar_key_present: true,
         five_dollar_fixtures_count: 0,
         five_dollar_matched_count: 0,
         legs_with_odds_count: 0,

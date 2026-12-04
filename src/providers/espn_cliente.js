@@ -16,18 +16,21 @@ function num(value) {
     return Number.isFinite(parsed) ? parsed : null;
 }
 
-async function fetchConTimeout(url, opciones = {}, timeoutMs = 15000, reintentos = 1) {
+function espnRequestSignal(parentSignal) {
+    const timeoutSignal = AbortSignal.timeout(4500);
+    return parentSignal ? AbortSignal.any([timeoutSignal, parentSignal]) : timeoutSignal;
+}
+
+async function fetchConTimeout(url, opciones = {}, timeoutMs = 4500, reintentos = 1) {
     const intentos = Math.max(1, reintentos);
     let ultimoError = null;
     for (let i = 0; i < intentos; i++) {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), timeoutMs);
         try {
-            const response = await fetch(url, { ...opciones, signal: controller.signal });
-            clearTimeout(timeout);
-            return response;
+            return await fetch(url, {
+                ...opciones,
+                signal: espnRequestSignal(opciones.signal)
+            });
         } catch (error) {
-            clearTimeout(timeout);
             ultimoError = error;
             if (i < intentos - 1) await new Promise(resolve => setTimeout(resolve, 500 * (i + 1)));
         }
@@ -214,10 +217,9 @@ async function resolveScoreboardLeague(event, fetchImpl, options = {}) {
     if (cached && cached.expiresAt > Date.now()) return cached.promise || cached.value;
 
     const logger = options.logger || console;
-    const timeoutMs = options.leagueMetadataTimeoutMs || 5000;
     const promise = (async () => {
         const url = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(event.id)}`;
-        const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+        const response = await fetchImpl(url, { signal: espnRequestSignal(options.signal) });
         if (!response?.ok) throw new Error(`ESPN league summary HTTP ${response?.status || 'no_response'}`);
         const summary = await response.json();
         const league = summary?.header?.league;
@@ -986,11 +988,8 @@ function extractH2H(summary, homeTeamId, awayTeamId) {
 async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamId } = {}, options = {}) {
     if (!matchId) throw new Error('matchId is required');
     const fetchImpl = options.fetchImpl || globalThis.fetch;
-    const requestedTimeout = Number(options.timeoutMs);
-    const timeoutMs = Math.max(1000, Math.min(15000, Number.isFinite(requestedTimeout) && requestedTimeout > 0
-        ? requestedTimeout : 8000));
     const getJson = async url => {
-        const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+        const response = await fetchImpl(url, { signal: espnRequestSignal(options.signal) });
         if (!response?.ok) throw new Error(`ESPN HTTP ${response?.status || 'no_response'}`);
         return response.json();
     };
@@ -1117,7 +1116,7 @@ async function obtenerPartidosPorFecha(date, options = {}) {
     if (digits.length !== 8) throw new Error('date must be YYYY-MM-DD or YYYYMMDD');
     const fetchImpl = options.fetchImpl || globalThis.fetch;
     const url = `${ESPN_ALL_SCOREBOARD}?dates=${digits}`;
-    const response = await fetchImpl(url, { signal: AbortSignal.timeout(10000) });
+    const response = await fetchImpl(url, { signal: espnRequestSignal(options.signal) });
     if (!response?.ok) throw new Error(`ESPN scoreboard HTTP ${response?.status || 'no_response'}`);
     const data = await response.json();
     return mapScoreboardEvents(data.events || [], fetchImpl, options);
@@ -1714,11 +1713,7 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     let data = opts.summaryData || null;
     if (!data) {
         const url = `${ESPN_ALL_SUMMARY}?event=${encodeURIComponent(eventId)}`;
-        const requestedTimeout = Number(opts.timeoutMs);
-        const timeoutMs = Number.isFinite(requestedTimeout)
-            ? Math.max(500, Math.min(10000, requestedTimeout)) : 10000;
-        const retries = Number.isFinite(requestedTimeout) ? 0 : 1;
-        const res = await fetchConTimeout(url, {}, timeoutMs, retries);
+        const res = await fetchConTimeout(url, { signal: opts.signal }, 4500, 0);
         if (!res.ok) throw new Error(`ESPN summary HTTP ${res.status}`);
         data = await res.json();
     }
@@ -1849,7 +1844,8 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     const fechaEvento = data.header?.competitions?.[0]?.date || null;
     const fdOpts = {
         ...(opts?.fiveDollarTimeoutMs ? { timeoutMs: opts.fiveDollarTimeoutMs } : {}),
-        ...(opts?.fiveDollarMaxIntentos !== undefined ? { maxIntentos: opts.fiveDollarMaxIntentos } : {})
+        ...(opts?.fiveDollarMaxIntentos !== undefined ? { maxIntentos: opts.fiveDollarMaxIntentos } : {}),
+        ...(opts?.signal ? { signal: opts.signal } : {})
     };
     const faltaPrecioLive = esEnVivo && !cuotas?.esPrecioEnVivoVerificado;
     const faltaLiveMultiLinea = esEnVivo && !cuotas?.live?.totalesPorLinea;

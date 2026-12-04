@@ -74,9 +74,9 @@ test('analyzeMatch keeps ESPN analysis when the 5Dollar odds catalog fails', asy
             }
         }
     });
-    assert.equal(providerOptions.timeoutMs, 8000);
-    assert.equal(providerOptions.fiveDollarTimeoutMs, 5000);
-    assert.equal(fiveDollarOptions.timeoutMs, 5000);
+    assert.equal(providerOptions.timeoutMs, 4500);
+    assert.equal(providerOptions.fiveDollarTimeoutMs, 4500);
+    assert.equal(fiveDollarOptions.timeoutMs, 4500);
     assert.equal(result.mode, 'prematch');
     assert.ok(result.top_picks.length > 0);
 });
@@ -190,9 +190,14 @@ test('persistPrematchPredictions guarda todos los mercados, calcula cuota justa 
         verdict
     }];
     let schemaReadyCalls = 0;
+    const batchSizes = [];
     const db = {
         ...database,
         async ensureSchemaReady() { schemaReadyCalls++; return true; },
+        async insertPrematchPredictionsBatch(conn, rows) {
+            batchSizes.push(rows.length);
+            return database.insertPrematchPredictionsBatch(conn, rows);
+        },
         openDb: () => database.openDb({ dbPath })
     };
     try {
@@ -202,6 +207,7 @@ test('persistPrematchPredictions guarda todos los mercados, calcula cuota justa 
         assert.equal(first.inserted, 9);
         assert.equal(second.candidates, 9);
         assert.equal(second.inserted, 0);
+        assert.deepEqual(batchSizes, [9, 9]);
         assert.equal(schemaReadyCalls, 2);
 
         const conn = await database.openDb({ dbPath });

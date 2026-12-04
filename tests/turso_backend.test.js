@@ -68,6 +68,31 @@ test('query envía nulls y decodifica filas', async () => {
     assert.equal(calls[0].body.requests[1].type, 'close');
 });
 
+test('batch Turso envía todas las inserciones en una sola petición HTTP', async () => {
+    const calls = [];
+    const conn = new TursoConnection({
+        url: 'https://demo.turso.io',
+        token: 't',
+        fetchImpl: async (_url, init) => {
+            calls.push(JSON.parse(init.body));
+            return response({
+                results: [
+                    executeResult({ changes: 1 }),
+                    executeResult({ changes: 1 }),
+                    { type: 'ok', response: { type: 'close' } }
+                ]
+            });
+        }
+    });
+    const result = await conn.batch([
+        { sql: 'INSERT INTO t VALUES (?)', args: ['a'] },
+        { sql: 'INSERT INTO t VALUES (?)', args: ['b'] }
+    ], 'write');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].requests.filter(request => request.type === 'execute').length, 2);
+    assert.equal(result.changes, 2);
+});
+
 test('transacción usa baton para BEGIN, query y COMMIT', async () => {
     const bodies = [];
     const queue = [

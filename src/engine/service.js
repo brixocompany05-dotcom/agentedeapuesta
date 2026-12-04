@@ -306,12 +306,8 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
     await database.ensureSchemaReady();
     const conn = await database.openDb();
     try {
-        let inserted = 0;
-        for (const row of uniqueRows) {
-            const result = await database.insertPrematchPrediction(conn, row);
-            inserted += Number(result?.changes) || 0;
-        }
-        return { inserted, candidates: uniqueRows.length };
+        const result = await database.insertPrematchPredictionsBatch(conn, uniqueRows);
+        return { inserted: Number(result?.changes) || 0, candidates: uniqueRows.length };
     } finally {
         await conn.close();
     }
@@ -543,8 +539,9 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     const matchId = String(input.matchId || '');
     if (!matchId) throw new Error('matchId is required');
     const providerOptions = {
-        timeoutMs: 8000,
-        fiveDollarTimeoutMs: 5000,
+        timeoutMs: 4500,
+        fiveDollarTimeoutMs: 4500,
+        signal: input.signal,
         ...(dependencies.providerOptions || {})
     };
     const context = await espn.fetchPrematchContext({
@@ -570,17 +567,21 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                 timeoutMs: providerOptions.fiveDollarTimeoutMs,
                 bypassCache
             };
-            const fixtures = await fiveDollar.obtenerFixturesHoy({
+            const fixtures = input.fiveDollarFixture
+                ? [input.fiveDollarFixture]
+                : await fiveDollar.obtenerFixturesHoy({
                 soloEnVivo: match.state === 'in',
                 fecha: isPrematchFixture ? (input.prematchDate || localDateFor(match.kickoff, timeZone)) : null,
                 timeZone,
                 opts: fixtureOptions
             });
-            fiveDollarFixturesCount = Array.isArray(fixtures) ? fixtures.length : 0;
+            fiveDollarFixturesCount = input.fiveDollarFixture
+                ? Number(input.fiveDollarFixturesCount) || 1
+                : Array.isArray(fixtures) ? fixtures.length : 0;
             const homeName = match.home?.name || match.homeName || input.homeTeamName;
             const awayName = match.away?.name || match.awayName || input.awayTeamName;
-            let matchedFixture = null;
-            if (homeName && awayName) {
+            let matchedFixture = input.fiveDollarFixture || null;
+            if (!matchedFixture && homeName && awayName) {
                 matchedFixture = fiveDollar.buscarFixtureEnLista(
                     fixtures, homeName, awayName,
                     { fecha: match.kickoff || null, esEnVivo: match.state === 'in' }
@@ -823,7 +824,8 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                         esEnVivo: false,
                         fecha: match.kickoff || null,
                         opts: {
-                            ...(dependencies.providerOptions || {}),
+                            ...providerOptions,
+                            timeoutMs: providerOptions.fiveDollarTimeoutMs,
                             bypassCache,
                             prematchFixturesCount: fiveDollarFixturesCount
                         },

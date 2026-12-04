@@ -745,18 +745,40 @@ function prematchPredictionId(row) {
         .digest('hex');
 }
 
-/** Inserta una prediccion prematch solo si no existe la misma señal/modelo. */
-async function insertPrematchPrediction(conn, row) {
+function prematchPredictionInsertStatement(row) {
     const lineKey = row.line === null || row.line === undefined ? -1 : Number(row.line);
     if (!Number.isFinite(lineKey)) throw new Error('insert prematch_predictions: línea inválida');
     const normalizedRow = { ...row, line_key: lineKey };
     const cols = Object.keys(normalizedRow).filter(key => normalizedRow[key] !== undefined);
     if (!cols.length) throw new Error('insert prematch_predictions: fila vacía');
-    return query(conn, `
-        INSERT INTO prematch_predictions (${cols.join(', ')})
-        VALUES (${cols.map(() => '?').join(', ')})
-        ON CONFLICT DO NOTHING
-    `, cols.map(key => _clean(normalizedRow[key])));
+    return {
+        sql: 'INSERT INTO prematch_predictions (' + cols.join(', ') + ') VALUES ('
+            + cols.map(() => '?').join(', ') + ') ON CONFLICT DO NOTHING',
+        args: cols.map(key => _clean(normalizedRow[key]))
+    };
+}
+
+/** Inserta una prediccion prematch solo si no existe la misma señal/modelo. */
+async function insertPrematchPrediction(conn, row) {
+    const statement = prematchPredictionInsertStatement(row);
+    return query(conn, statement.sql, statement.args);
+}
+
+/** Guarda todas las filas en una llamada batch remota o una transacción local. */
+async function insertPrematchPredictionsBatch(conn, rows) {
+    const statements = (Array.isArray(rows) ? rows : []).map(prematchPredictionInsertStatement);
+    if (!statements.length) return { changes: 0 };
+    if (conn.kind === 'turso' && typeof conn.batch === 'function') {
+        return conn.batch(statements, 'write');
+    }
+    return withTransaction(conn, async () => {
+        let changes = 0;
+        for (const statement of statements) {
+            const result = await query(conn, statement.sql, statement.args);
+            changes += Number(result?.changes) || 0;
+        }
+        return { changes };
+    });
 }
 
 async function getPendingPrematchPredictions(conn, cutoffIso, limit = 30, options = {}) {
@@ -1219,6 +1241,7 @@ module.exports = {
     upsertPrediction,
     prematchPredictionId,
     insertPrematchPrediction,
+    insertPrematchPredictionsBatch,
     getPendingPrematchPredictions,
     settlePrematchPrediction,
     upsertMarket,

@@ -127,6 +127,24 @@ class TursoConnection {
         return { baton: json?.baton || null, executes };
     }
 
+    async batch(statements, mode = 'write') {
+        if (this.closed) throw new Error('TursoConnection cerrada');
+        if (!['read', 'write'].includes(mode)) throw new Error('Turso batch mode inválido');
+        const requests = (Array.isArray(statements) ? statements : []).map(statement => ({
+            type: 'execute',
+            stmt: {
+                sql: String(statement?.sql || ''),
+                args: (statement?.args || []).map(encodeArg)
+            }
+        }));
+        if (!requests.length) return { results: [], changes: 0 };
+        const result = await this._pipeline(requests, { close: true });
+        return {
+            results: result.executes,
+            changes: result.executes.reduce((total, item) => total + (Number(item.changes) || 0), 0)
+        };
+    }
+
     async query(sql, args = []) {
         if (this.closed) throw new Error('TursoConnection cerrada');
         const request = {
