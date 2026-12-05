@@ -9,6 +9,7 @@
 
 const ODDS = require('./odds_feed');
 const FIVE_DOLLAR = require('./five_dollar_cliente');
+const SCORES365 = require('./scores365_cliente');
 const { pruneMap } = require('../utils/ttl_cache');
 const { getProviderBreaker } = require('../utils/resilience');
 const {
@@ -1462,7 +1463,10 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     const golesLocalNum = Number(homeComp?.score?.value ?? homeComp?.score ?? 0) || 0;
     const golesVisitaNum = Number(awayComp?.score?.value ?? awayComp?.score ?? 0) || 0;
 
-    // 3) Rescate y complemento desde 5DollarFootballAPI cuando falta telemetría, faltan SOT con goles, o faltan dangerousAttacks
+    // 3) Rescate y complemento desde 5DollarFootballAPI cuando falta telemetría, faltan SOT con goles, o faltan dangerousAttacks.
+    //    Enriquecimiento 365Scores (xG/xGOT/xA, tiros en área, grandes ocasiones,
+    //    palos) en PARALELO con 5Dollar vía Promise.allSettled: nunca bloquea ni
+    //    suma su latencia al ciclo si 365Scores tarda o falla.
     const sotTotalEspn = (statsL.shotsOnTarget || 0) + (statsV.shotsOnTarget || 0);
     const faltaSotConGoles = (golesLocalNum + golesVisitaNum) >= 1 && sotTotalEspn === 0;
     // 5Dollar es la única fuente de dangerous_attacks: se pide siempre que
@@ -1472,16 +1476,45 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         || statsV.attacks === null || statsV.attacks === undefined;
     let fiveDollarStatsStatus = 'not_requested';
     let fiveDollarStatsError = null;
-    if (esEnVivo && (!telemetriaDisponible || faltaSotConGoles || faltaPeligroDA || faltanAtaques)
-        && opts?.usarFiveDollar !== false && !opts?.soloFiveDollarCache) {
+    let scores365StatsStatus = 'not_requested';
+    let scores365StatsError = null;
+    const quiereFiveDollarStats = esEnVivo && (!telemetriaDisponible || faltaSotConGoles || faltaPeligroDA || faltanAtaques)
+        && opts?.usarFiveDollar !== false && !opts?.soloFiveDollarCache;
+    const quiereScores365 = esEnVivo && opts?.usarScores365 !== false;
+    if (quiereFiveDollarStats) {
         const hasFiveDollarKey = Boolean(FIVE_DOLLAR.obtenerFiveDollarApiKey());
         fiveDollarStatsStatus = hasFiveDollarKey ? 'no_match_or_stats' : 'no_api_key';
-        try {
-            const s5 = await FIVE_DOLLAR.obtenerStatsMatch(nombreLocal, nombreVisita, {
+    }
+    // Foto ESPN-only de tiros en área ANTES de fusionar 365Scores: permite que
+    // collector_rows conserve espn_shots_in_box_* como estimación ESPN y pueda
+    // comparar ESPN vs 365Scores en la DB.
+    statsL.espnShotsInsideBox = statsL.shotsInsideBox ?? null;
+    statsV.espnShotsInsideBox = statsV.shotsInsideBox ?? null;
+    const [fiveDollarResult, scores365Result] = await Promise.allSettled([
+        quiereFiveDollarStats
+            ? FIVE_DOLLAR.obtenerStatsMatch(nombreLocal, nombreVisita, {
                 esEnVivo: true,
                 fecha: fechaEvento,
                 opts: fdOpts
-            });
+            })
+            : Promise.resolve(null),
+        quiereScores365
+            ? SCORES365.obtenerStats365({
+                espnMatchId: String(eventId),
+                homeName: nombreLocal,
+                awayName: nombreVisita,
+                fetchImpl: opts.scores365FetchImpl || opts.fetchImpl || undefined,
+                signal: opts.signal,
+                env: opts.scores365Env
+            })
+            : Promise.resolve(null)
+    ]);
+    if (quiereFiveDollarStats) {
+        if (fiveDollarResult.status === 'rejected') {
+            fiveDollarStatsStatus = 'error';
+            fiveDollarStatsError = String(fiveDollarResult.reason?.message || fiveDollarResult.reason);
+        } else {
+            const s5 = fiveDollarResult.value;
             if (s5?.telemetriaDisponible) {
                 fiveDollarStatsStatus = 'loaded';
                 if (!telemetriaDisponible) {
@@ -1515,9 +1548,57 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
                 statsAvailability.dangerousAttacks ||= s5.statsAvailability?.dangerousAttacks === true;
                 statsAvailability.attacks ||= s5.statsAvailability?.attacks === true;
             }
-        } catch (error) {
-            fiveDollarStatsStatus = 'error';
-            fiveDollarStatsError = String(error?.message || error);
+        }
+    }
+    if (quiereScores365) {
+        if (scores365Result.status === 'rejected') {
+            scores365StatsStatus = 'error';
+            scores365StatsError = String(scores365Result.reason?.message || scores365Result.reason);
+        } else {
+            const s365 = scores365Result.value;
+            scores365StatsStatus = s365?.status || 'error';
+            if (s365?.status === 'loaded' && s365.statsL && s365.statsV) {
+                const camposAvanzados = ['xg', 'xgot', 'xa', 'shotsInsideBox', 'shotsOutsideBox',
+                    'bigChances', 'bigChancesMissed', 'hitWoodwork', 'passesIntoFinalThird'];
+                const camposBasicos = ['totalShots', 'shotsOnTarget', 'wonCorners', 'possessionPct', 'attacks'];
+                // Básicos (tiros/córners/posesión/ataques): solo se completan si
+                // ESPN/5Dollar los dejaron nulos o seguimos sin telemetría ya
+                // fusionado 5Dollar; nunca se pisa un dato real ya presente.
+                const camposBasicosLlenados = new Set();
+                const aplicar365 = (dst, src, lado) => {
+                    if (!src) return;
+                    for (const campo of camposAvanzados) {
+                        if (src[campo] !== null && src[campo] !== undefined) dst[campo] = src[campo];
+                    }
+                    for (const campo of camposBasicos) {
+                        const sinDato = dst[campo] === null || dst[campo] === undefined;
+                        if (src[campo] !== null && src[campo] !== undefined && (!telemetriaDisponible || sinDato)) {
+                            dst[campo] = src[campo];
+                            camposBasicosLlenados.add(`${lado}:${campo}`);
+                        }
+                    }
+                };
+                aplicar365(statsL, s365.statsL, 'L');
+                aplicar365(statsV, s365.statsV, 'V');
+                if (!telemetriaDisponible && camposBasicosLlenados.size) telemetriaDisponible = true;
+                const llenadoAmbos = campo =>
+                    camposBasicosLlenados.has(`L:${campo}`) && camposBasicosLlenados.has(`V:${campo}`);
+                if (llenadoAmbos('totalShots')) statsAvailability.totalShots = true;
+                if (llenadoAmbos('shotsOnTarget')) statsAvailability.shotsOnTarget = true;
+                if (llenadoAmbos('wonCorners')) statsAvailability.corners = true;
+                if (llenadoAmbos('possessionPct')) statsAvailability.possession = true;
+                if (llenadoAmbos('attacks')) statsAvailability.attacks = true;
+                // Tiros al palo: solo reflejar 365Scores si ESPN no trajo palos
+                // en contextoVivo (0/ausente), sin duplicar los ya contados.
+                if (contextoVivo && typeof contextoVivo === 'object') {
+                    if (!contextoVivo.palosL && s365.statsL.hitWoodwork !== null && s365.statsL.hitWoodwork !== undefined) {
+                        contextoVivo.palosL = s365.statsL.hitWoodwork;
+                    }
+                    if (!contextoVivo.palosV && s365.statsV.hitWoodwork !== null && s365.statsV.hitWoodwork !== undefined) {
+                        contextoVivo.palosV = s365.statsV.hitWoodwork;
+                    }
+                }
+            }
         }
     }
 
@@ -1598,6 +1679,8 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
         fiveDollarStatsError,
         fiveDollarOddsStatus,
         fiveDollarOddsError,
+        scores365StatsStatus,
+        scores365StatsError,
         telemetriaDisponible,
         scoreAvailable: homeComp?.score !== null && homeComp?.score !== undefined
             && awayComp?.score !== null && awayComp?.score !== undefined,

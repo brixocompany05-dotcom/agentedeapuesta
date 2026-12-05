@@ -188,11 +188,14 @@ const PROVIDERS = {
     espn: createCircuitBreaker({ name: 'espn', failureThreshold: 5, cooldownMs: 45_000 }),
     five_dollar: createCircuitBreaker({ name: 'five_dollar', failureThreshold: 4, cooldownMs: 60_000 }),
     telegram: createCircuitBreaker({ name: 'telegram', failureThreshold: 5, cooldownMs: 30_000 }),
-    deepseek: createCircuitBreaker({ name: 'deepseek', failureThreshold: 3, cooldownMs: 180_000 })
+    deepseek: createCircuitBreaker({ name: 'deepseek', failureThreshold: 3, cooldownMs: 180_000 }),
+    // Capa opcional y no bloqueante: si 365Scores empieza a fallar, el breaker
+    // deja de intentarlo una ventana sin afectar ESPN/5Dollar.
+    scores365: createCircuitBreaker({ name: 'scores365', failureThreshold: 5, cooldownMs: 60_000 })
 };
 
 /**
- * @param {'espn' | 'five_dollar' | 'telegram' | 'deepseek'} name
+ * @param {'espn' | 'five_dollar' | 'telegram' | 'deepseek' | 'scores365'} name
  */
 function getProviderBreaker(name) {
     return PROVIDERS[name];

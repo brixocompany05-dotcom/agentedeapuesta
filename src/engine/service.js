@@ -31,7 +31,17 @@ function snapshotToLiveStats(snapshot = {}) {
         dangerousAttacksHome: 'dangerous_attacks_home',
         dangerousAttacksAway: 'dangerous_attacks_away',
         redCardsHome: 'red_home',
-        redCardsAway: 'red_away'
+        redCardsAway: 'red_away',
+        xgHome: 'xg_home',
+        xgAway: 'xg_away',
+        xgotHome: 'xgot_home',
+        xgotAway: 'xgot_away',
+        shotsInBoxHome: 'shots_in_box_home',
+        shotsInBoxAway: 'shots_in_box_away',
+        bigChancesHome: 'big_chances_home',
+        bigChancesAway: 'big_chances_away',
+        bigChancesMissedHome: 'big_chances_missed_home',
+        bigChancesMissedAway: 'big_chances_missed_away'
     };
     const stats = {};
     for (const [target, source] of Object.entries(pairs)) {
@@ -65,7 +75,11 @@ async function readLiveSnapshots(matchId, dependencies = {}) {
                         minute, score_home, score_away, red_home, red_away,
                         shots_home, shots_away, sot_home, sot_away,
                         corners_home, corners_away, possession_home, possession_away,
-                        dangerous_attacks_home, dangerous_attacks_away
+                        dangerous_attacks_home, dangerous_attacks_away,
+                        xg_home, xg_away, xgot_home, xgot_away,
+                        shots_in_box_home, shots_in_box_away,
+                        big_chances_home, big_chances_away,
+                        big_chances_missed_home, big_chances_missed_away
                  FROM snapshots
                  WHERE match_id = ? AND captured_at_utc >= ?
                  ORDER BY captured_at_utc DESC
@@ -860,7 +874,19 @@ async function analyzeMatch(input = {}, dependencies = {}) {
                 attacksHome: info.statsL?.attacks ?? null,
                 attacksAway: info.statsV?.attacks ?? null,
                 redCardsHome: info.local?.rojas ?? snapshotStats.redCardsHome ?? 0,
-                redCardsAway: info.visitante?.rojas ?? snapshotStats.redCardsAway ?? 0
+                redCardsAway: info.visitante?.rojas ?? snapshotStats.redCardsAway ?? 0,
+                // xG/xGOT y volumen de área: fresco de ESPN+365Scores si está,
+                // si no el último snapshot persistido por el collector.
+                xgHome: info.statsL?.xg ?? snapshotStats.xgHome ?? null,
+                xgAway: info.statsV?.xg ?? snapshotStats.xgAway ?? null,
+                xgotHome: info.statsL?.xgot ?? snapshotStats.xgotHome ?? null,
+                xgotAway: info.statsV?.xgot ?? snapshotStats.xgotAway ?? null,
+                shotsInBoxHome: info.statsL?.shotsInsideBox ?? snapshotStats.shotsInBoxHome ?? null,
+                shotsInBoxAway: info.statsV?.shotsInsideBox ?? snapshotStats.shotsInBoxAway ?? null,
+                bigChancesHome: info.statsL?.bigChances ?? snapshotStats.bigChancesHome ?? null,
+                bigChancesAway: info.statsV?.bigChances ?? snapshotStats.bigChancesAway ?? null,
+                bigChancesMissedHome: info.statsL?.bigChancesMissed ?? snapshotStats.bigChancesMissedHome ?? null,
+                bigChancesMissedAway: info.statsV?.bigChancesMissed ?? snapshotStats.bigChancesMissedAway ?? null
             };
             const deltas = Object.keys(snapshotContext.deltas).length
                 ? snapshotContext.deltas

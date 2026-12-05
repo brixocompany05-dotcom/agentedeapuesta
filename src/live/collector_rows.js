@@ -244,6 +244,11 @@ function snapshotRowFromInfo(info, match) {
          */
         const pick = (homeKey, awayKey) => num(side === 'home' ? cv[homeKey] : cv[awayKey]);
         const boxDirect = num(stats.shotsInsideBox);
+        // Foto ESPN-only tomada por espn_cliente antes de fusionar 365Scores.
+        // Si existe, espn_shots_in_box_* conserva la estimación de ESPN aunque
+        // stats.shotsInsideBox ya traiga el dato directo de 365Scores.
+        const tieneFotoEspn = Object.prototype.hasOwnProperty.call(stats, 'espnShotsInsideBox');
+        const espnPreBox = tieneFotoEspn ? num(stats.espnShotsInsideBox) : null;
         const boxFromText = tieneComentario
             ? (pick('ocasionClaraL', 'ocasionClaraV') ?? 0) + (pick('tirosAreaL', 'tirosAreaV') ?? 0)
             : null;
@@ -254,7 +259,7 @@ function snapshotRowFromInfo(info, match) {
             : null;
         return {
             xgText: tieneComentario ? pick('xgShotL', 'xgShotV') : null,
-            shotsInBox: boxDirect !== null ? boxDirect : boxFromText,
+            shotsInBox: tieneFotoEspn ? espnPreBox : (boxFromText !== null ? boxFromText : boxDirect),
             bigChances: bigFromText
         };
     };
@@ -281,11 +286,13 @@ function snapshotRowFromInfo(info, match) {
         last_goal_ts_utc: lastEventTsFromInfo(info, ev => Boolean(ev?.gol)),
         last_red_ts_utc: lastEventTsFromInfo(info, ev => /red/i.test(String(ev?.tipo || ''))),
 
-        // ESPN no aporta estas métricas de forma consistente; se guarda NULL, no 0.
-        xg_home: null,
-        xg_away: null,
-        xgot_home: null,
-        xgot_away: null,
+        // xG/xGOT directos de 365Scores cuando el enriquecimiento los trajo;
+        // NULL honesto cuando no vienen (nunca 0 inventado). La estimación
+        // ESPN por texto sigue en espn_xg_text_* para comparar.
+        xg_home: num(sl.xg),
+        xg_away: num(sv.xg),
+        xgot_home: num(sl.xgot),
+        xgot_away: num(sv.xgot),
         shots_home: tel ? num(sl.totalShots) : null,
         shots_away: tel ? num(sv.totalShots) : null,
         sot_home: tel ? num(sl.shotsOnTarget) : null,
@@ -294,8 +301,8 @@ function snapshotRowFromInfo(info, match) {
         shots_in_box_away: tel ? (num(sv.shotsInsideBox) ?? espnAway.shotsInBox) : null,
         big_chances_home: tel ? (num(sl.bigChances) ?? espnHome.bigChances) : null,
         big_chances_away: tel ? (num(sv.bigChances) ?? espnAway.bigChances) : null,
-        big_chances_missed_home: null,
-        big_chances_missed_away: null,
+        big_chances_missed_home: num(sl.bigChancesMissed),
+        big_chances_missed_away: num(sv.bigChancesMissed),
         touches_box_home: null,
         touches_box_away: null,
         corners_home: tel ? num(sl.wonCorners) : null,

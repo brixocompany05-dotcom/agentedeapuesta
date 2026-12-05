@@ -1,0 +1,449 @@
+'use strict';
+
+/**
+ * CLIENTE 365SCORES (webws.365scores.com) — capa de enriquecimiento EN VIVO.
+ * =========================================================================
+ * Fuente opcional y NO bloqueante sobre ESPN: aporta xG/xGOT/xA, tiros dentro
+ * del área, grandes ocasiones (creadas/falladas), tiros al palo y pases al
+ * último tercio, métricas que ESPN no publica de forma consistente.
+ *
+ * Garantías estrictas:
+ *  - Kill switch `LA_SCORES365_ENABLED` (activo por defecto salvo '0').
+ *  - En `NODE_TEST_CONTEXT` nunca hay red real salvo `fetchImpl` inyectado.
+ *  - Timeout corto (3500 ms) y máximo 1 intento por pedido.
+ *  - Cualquier error HTTP/timeout/JSON inesperado devuelve `null` en silencio:
+ *    este módulo NUNCA lanza y nunca debe ensuciar `errors` de `collector_runs`.
+ *  - Emparejamiento estricto con ESPN: ambos equipos en el mismo orden; si hay
+ *    más de un candidato ambiguo se devuelve `null` (no se adivina).
+ */
+
+const { pruneMap } = require('../utils/ttl_cache');
+const { getProviderBreaker } = require('../utils/resilience');
+const { coincideNombre } = require('./espn_matching');
+
+const LIVE_GAMES_URL = 'https://webws.365scores.com/web/games/allscores/?appTypeId=5&langId=1&timezoneName=UTC&sports=1&onlyLiveGames=true';
+const STATS_BASE_URL = 'https://webws.365scores.com/web/game/stats/?appTypeId=5&langId=1&timezoneName=UTC&games=';
+
+const TIMEOUT_MS = 3500;
+const LIVE_LIST_TTL_MS = 45 * 1000;
+const STATS_TTL_MS = 45 * 1000;
+const MAPPING_TTL_MS = 3 * 60 * 60 * 1000;
+const MAX_STATS_CACHE_ENTRIES = 300;
+const MAX_MAPPING_CACHE_ENTRIES = 500;
+
+const cacheLiveGames = new Map();
+const cacheStatsByGame = new Map();
+const cacheMapping = new Map();
+let liveGamesInFlight = null;
+
+const FIELD_BY_STAT_NAME = {
+    'expected goals': 'xg',
+    'expected goals on target': 'xgot',
+    'expected assists': 'xa',
+    'shots inside the box': 'shotsInsideBox',
+    'shots outside the box': 'shotsOutsideBox',
+    'big chances created': 'bigChances',
+    'big chances missed': 'bigChancesMissed',
+    'hit woodwork': 'hitWoodwork',
+    'passes into final third': 'passesIntoFinalThird',
+    'total shots': 'totalShots',
+    'shots on target': 'shotsOnTarget',
+    corners: 'wonCorners',
+    possession: 'possessionPct',
+    attacks: 'attacks'
+};
+
+const SIDE_FIELDS = [
+    'xg', 'xgot', 'xa', 'shotsInsideBox', 'shotsOutsideBox', 'bigChances',
+    'bigChancesMissed', 'hitWoodwork', 'passesIntoFinalThird',
+    'totalShots', 'shotsOnTarget', 'wonCorners', 'possessionPct', 'attacks'
+];
+
+function isScores365Enabled(env = process.env) {
+  return String(env?.LA_SCORES365_ENABLED ?? '').trim() !== '0';
+}
+
+function emptySide() {
+    const side = {};
+    for (const field of SIDE_FIELDS) side[field] = null;
+    return side;
+}
+
+/**
+ * Parsea un valor de 365Scores de forma segura: decimales (`"2.91"`), enteros
+ * (`"13"`) y porcentajes (`"63%"` -> 63). Ausente/vacío/no numérico -> `null`
+ * (nunca se inventa un 0).
+ */
+function parseStatNumber(value) {
+    if (value === null || value === undefined || value === '') return null;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    const cleaned = String(value).trim().replace(/%$/, '').replace(',', '.').trim();
+    if (cleaned === '' || cleaned === '-') return null;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
+}
+
+function getBreaker() {
+    try {
+        return getProviderBreaker('scores365') || null;
+    } catch (_) {
+        return null;
+    }
+}
+
+/**
+ * GET JSON con timeout único de 3500 ms y cortacircuitos por proveedor.
+ * Devuelve `{ ok: true, data }` o `{ ok: false, reason }`; NUNCA lanza.
+ * El cortacircuitos solo se usa sin `fetchImpl` inyectado (con mock de test
+ * no se contamina el estado global del breaker).
+ */
+async function fetchJson365(url, { fetchImpl = null, signal = null, env = process.env } = {}) {
+    if (!isScores365Enabled(env)) return { ok: false, reason: 'disabled' };
+    const injected = typeof fetchImpl === 'function';
+    if (process.env.NODE_TEST_CONTEXT && !injected) return { ok: false, reason: 'disabled' };
+
+    const breaker = injected ? null : getBreaker();
+    if (breaker && !breaker.canRequest()) {
+        breaker.recordShortCircuit();
+        return { ok: false, reason: 'circuit_open' };
+    }
+
+    const started = Date.now();
+    try {
+        const doFetch = injected ? fetchImpl : globalThis.fetch;
+        const timeoutSignal = AbortSignal.timeout(TIMEOUT_MS);
+        const effectiveSignal = signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
+        const res = await doFetch(url, {
+            signal: effectiveSignal,
+            headers: { Accept: 'application/json' }
+        });
+        if (!res || !res.ok) {
+            const status = res?.status ?? null;
+            if (breaker) {
+                breaker.recordFailure({
+                    status,
+                    reason: `http_${status ?? 'no_response'}`,
+                    latencyMs: Date.now() - started,
+                    tripImmediately: status === 429
+                });
+            }
+            return { ok: false, reason: 'http', status };
+        }
+        const data = await res.json().catch(() => null);
+        if (!data || typeof data !== 'object') {
+            if (breaker) {
+                breaker.recordFailure({
+                    status: res.status ?? 200,
+                    reason: 'invalid_json',
+                    latencyMs: Date.now() - started
+                });
+            }
+            return { ok: false, reason: 'invalid_json', status: res.status ?? 200 };
+        }
+        if (breaker) breaker.recordSuccess({ latencyMs: Date.now() - started });
+        return { ok: true, data };
+    } catch (_) {
+        if (breaker) {
+            breaker.recordFailure({
+                status: null,
+                reason: 'network_error',
+                latencyMs: Date.now() - started
+            });
+        }
+        return { ok: false, reason: 'network_error' };
+    }
+}
+
+function pruneCache(map, ttlMs, maxEntries) {
+    pruneMap(map, {
+        maxEntries,
+        isExpired: (entry, now) => !entry || (now - entry.ts) >= ttlMs
+    });
+}
+
+function readCache(map, key, ttlMs) {
+    const entry = map.get(key);
+    if (!entry) return null;
+    if ((Date.now() - entry.ts) >= ttlMs) {
+        map.delete(key);
+        return null;
+    }
+    return entry.data;
+}
+
+function writeCache(map, key, data, ttlMs, maxEntries) {
+    const now = Date.now();
+    map.set(key, { ts: now, data });
+    pruneCache(map, ttlMs, maxEntries);
+}
+
+/**
+ * Lista de partidos en vivo de 365Scores (caché global de 45 s: se llama una
+ * vez por ventana, no una vez por partido). Devuelve el array `games` o
+ * `null` ante cualquier error/disabled.
+ */
+async function fetchLiveGames365({ fetchImpl = null, signal = null, env = process.env, bypassCache = false } = {}) {
+    if (!bypassCache) {
+        const cached = readCache(cacheLiveGames, 'live', LIVE_LIST_TTL_MS);
+        if (cached) return cached;
+    }
+    if (liveGamesInFlight && !bypassCache) return liveGamesInFlight;
+    const pending = (async () => {
+        const result = await fetchJson365(LIVE_GAMES_URL, { fetchImpl, signal, env });
+        if (!result.ok) return null;
+        const games = Array.isArray(result.data.games) ? result.data.games : null;
+        if (!games) return null;
+        writeCache(cacheLiveGames, 'live', games, LIVE_LIST_TTL_MS, 5);
+        return games;
+    })().catch(() => null).finally(() => {
+        if (liveGamesInFlight === pending) liveGamesInFlight = null;
+    });
+    liveGamesInFlight = pending;
+    return pending;
+}
+
+function gameCompetitorNames(game) {
+    return {
+        homeName: game?.homeCompetitor?.name || game?.teams?.home?.name || game?.home?.name || '',
+        awayName: game?.awayCompetitor?.name || game?.teams?.away?.name || game?.away?.name || ''
+    };
+}
+
+function gameCompetitorIds(game) {
+    return {
+        gameId: game?.id ?? game?.gameId ?? null,
+        homeCompId: game?.homeCompetitor?.id ?? game?.teams?.home?.id ?? game?.homeCompetitorId ?? null,
+        awayCompId: game?.awayCompetitor?.id ?? game?.teams?.away?.id ?? game?.awayCompetitorId ?? null
+    };
+}
+
+/**
+ * Emparejamiento estricto en el MISMO orden (home con home, away con away),
+ * sin invertir local/visita. Si hay ≠1 candidato (0 o ambiguo) devuelve null.
+ * @returns {{ gameId: any, homeCompId: any, awayCompId: any, game: any } | null}
+ */
+function findGame365(games, homeName, awayName) {
+    if (!Array.isArray(games) || !homeName || !awayName) return null;
+    const candidates = games.filter(game => {
+        const { homeName: hName, awayName: aName } = gameCompetitorNames(game);
+        if (!hName || !aName) return false;
+        return coincideNombre(homeName, hName) && coincideNombre(awayName, aName);
+    });
+    if (candidates.length !== 1) return null;
+    const game = candidates[0];
+    const ids = gameCompetitorIds(game);
+    if (ids.gameId === null || ids.gameId === undefined) return null;
+    return { ...ids, game };
+}
+
+/**
+ * Ubica el array de estadísticas en las formas conocidas del payload:
+ *  - `sg.statistics` (forma documentada/testeada)
+ *  - `statistics` (forma real actual de webws.365scores.com)
+ *  - `gameStats[].statistics`
+ */
+function extractStatisticsArray(data) {
+    if (!data || typeof data !== 'object') return null;
+    if (Array.isArray(data.sg?.statistics)) return data.sg.statistics;
+    if (Array.isArray(data.statistics)) return data.statistics;
+    if (Array.isArray(data.gameStats)) {
+        for (const gs of data.gameStats) {
+            if (Array.isArray(gs?.statistics)) return gs.statistics;
+        }
+    }
+    return null;
+}
+
+function statEntryName(entry) {
+    return String(entry?.name || entry?.statisticName || entry?.label || entry?.title || '')
+        .trim()
+        .toLowerCase();
+}
+
+function statEntryValue(entry) {
+    return entry?.value ?? entry?.displayValue ?? entry?.statValue ?? entry?.val ?? null;
+}
+
+/**
+ * Parsea las estadísticas separando por `competitorId === homeCompId` versus
+ * `awayCompId`. Campos ausentes -> `null` (nunca 0 inventado).
+ * @returns {{ home: Record<string, number|null>, away: Record<string, number|null> } | null}
+ */
+function parseGameStats365(data, homeCompId = null, awayCompId = null) {
+    const statistics = extractStatisticsArray(data);
+    if (!statistics || !statistics.length) return null;
+
+    let homeId = homeCompId;
+    let awayId = awayCompId;
+    if ((homeId === null || homeId === undefined) || (awayId === null || awayId === undefined)) {
+        const game = Array.isArray(data.games) ? data.games[0] : null;
+        if (game) {
+            const ids = gameCompetitorIds(game);
+            if (homeId === null || homeId === undefined) homeId = ids.homeCompId;
+            if (awayId === null || awayId === undefined) awayId = ids.awayCompId;
+        }
+    }
+
+    const home = emptySide();
+    const away = emptySide();
+    let sawAny = false;
+
+    for (const entry of statistics) {
+        if (!entry || typeof entry !== 'object') continue;
+        const field = FIELD_BY_STAT_NAME[statEntryName(entry)];
+        if (!field) continue;
+
+        // Forma alternativa por lados: { name, homeValue, awayValue } / { home, away }
+        const homeAlt = entry.homeValue ?? entry.home;
+        const awayAlt = entry.awayValue ?? entry.away;
+        const competitorId = entry.competitorId ?? entry.competitorID ?? entry.teamId ?? null;
+
+        if (competitorId === null || competitorId === undefined) {
+            if (homeAlt !== undefined || awayAlt !== undefined) {
+                home[field] = parseStatNumber(homeAlt);
+                away[field] = parseStatNumber(awayAlt);
+                sawAny = true;
+            }
+            continue;
+        }
+        if (homeId !== null && homeId !== undefined && String(competitorId) === String(homeId)) {
+            home[field] = parseStatNumber(statEntryValue(entry));
+            sawAny = true;
+        } else if (awayId !== null && awayId !== undefined && String(competitorId) === String(awayId)) {
+            away[field] = parseStatNumber(statEntryValue(entry));
+            sawAny = true;
+        }
+    }
+
+    return sawAny ? { home, away } : null;
+}
+
+async function fetchGameStatsDetailed(gameId, { fetchImpl = null, signal = null, env = process.env, homeCompId = null, awayCompId = null, bypassCache = false } = {}) {
+    const cacheKey = String(gameId);
+    if (!bypassCache) {
+        const cached = readCache(cacheStatsByGame, cacheKey, STATS_TTL_MS);
+        if (cached) return { parsed: cached, error: false };
+    }
+    const url = `${STATS_BASE_URL}${encodeURIComponent(String(gameId))}`;
+    const result = await fetchJson365(url, { fetchImpl, signal, env });
+    if (!result.ok) return { parsed: null, error: true };
+    const parsed = parseGameStats365(result.data, homeCompId, awayCompId);
+    if (parsed) writeCache(cacheStatsByGame, cacheKey, parsed, STATS_TTL_MS, MAX_STATS_CACHE_ENTRIES);
+    return { parsed, error: false };
+}
+
+/**
+ * Estadísticas parseadas de un partido (`{ home, away }`) o `null` ante
+ * cualquier error/sin datos. Nunca lanza.
+ */
+async function fetchGameStats365(gameId, opts = {}) {
+    try {
+        const { parsed } = await fetchGameStatsDetailed(gameId, opts);
+        return parsed;
+    } catch (_) {
+        return null;
+    }
+}
+
+function getMapping(espnMatchId) {
+    return readCache(cacheMapping, espnMatchId, MAPPING_TTL_MS);
+}
+
+function setMapping(espnMatchId, mapping) {
+    writeCache(cacheMapping, espnMatchId, mapping, MAPPING_TTL_MS, MAX_MAPPING_CACHE_ENTRIES);
+}
+
+/**
+ * Enriquecimiento completo para un partido ESPN: resuelve el mapping
+ * `espnMatchId -> { gameId, homeCompId, awayCompId }` (caché 3 h) desde la
+ * lista live global (caché 45 s) y baja las stats (caché 45 s por partido).
+ *
+ * @returns {Promise<{ status: 'loaded'|'no_match'|'no_stats'|'disabled'|'error',
+ *   gameId: any, homeCompId: any, awayCompId: any,
+ *   statsL: object|null, statsV: object|null, home: object|null, away: object|null }>}
+ *   Nunca lanza excepciones.
+ */
+async function obtenerStats365({ espnMatchId = null, homeName = '', awayName = '', fetchImpl = null, signal = null, env = process.env, bypassCache = false } = {}) {
+    const empty = (status, extra = {}) => ({
+        status,
+        gameId: null,
+        homeCompId: null,
+        awayCompId: null,
+        statsL: null,
+        statsV: null,
+        home: null,
+        away: null,
+        ...extra
+    });
+    try {
+        if (!isScores365Enabled(env)) return empty('disabled');
+        if (process.env.NODE_TEST_CONTEXT && typeof fetchImpl !== 'function') return empty('disabled');
+        if (!homeName || !awayName) return empty('no_match');
+
+        const mappingKey = espnMatchId !== null && espnMatchId !== undefined ? String(espnMatchId) : null;
+        let mapping = (!bypassCache && mappingKey) ? getMapping(mappingKey) : null;
+
+        if (!mapping) {
+            const games = await fetchLiveGames365({ fetchImpl, signal, env, bypassCache });
+            if (!games) return empty('error');
+            const found = findGame365(games, homeName, awayName);
+            if (!found) return empty('no_match');
+            mapping = found;
+            if (mappingKey) setMapping(mappingKey, mapping);
+        }
+
+        const ids = {
+            gameId: mapping.gameId,
+            homeCompId: mapping.homeCompId,
+            awayCompId: mapping.awayCompId
+        };
+        const { parsed, error } = await fetchGameStatsDetailed(mapping.gameId, {
+            fetchImpl,
+            signal,
+            env,
+            homeCompId: mapping.homeCompId,
+            awayCompId: mapping.awayCompId,
+            bypassCache
+        });
+        if (error) return empty('error', ids);
+        if (!parsed) return empty('no_stats', ids);
+        return {
+            status: 'loaded',
+            ...ids,
+            statsL: parsed.home,
+            statsV: parsed.away,
+            home: parsed.home,
+            away: parsed.away
+        };
+    } catch (_) {
+        return empty('error');
+    }
+}
+
+function clearCaches() {
+    cacheLiveGames.clear();
+    cacheStatsByGame.clear();
+    cacheMapping.clear();
+    liveGamesInFlight = null;
+}
+
+module.exports = {
+    LIVE_GAMES_URL,
+    STATS_BASE_URL,
+    TIMEOUT_MS,
+    LIVE_LIST_TTL_MS,
+    STATS_TTL_MS,
+    MAPPING_TTL_MS,
+    isScores365Enabled,
+    parseStatNumber,
+    fetchLiveGames365,
+    fetchGameStats365,
+    findGame365,
+    findMapping365: findGame365,
+    parseGameStats365,
+    extractStatisticsArray,
+    obtenerStats365,
+    obtenerEnriquecimiento365: obtenerStats365,
+    clearCaches,
+    limpiarCaches: clearCaches
+};

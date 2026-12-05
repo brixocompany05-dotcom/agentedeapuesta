@@ -291,13 +291,32 @@ function estimateLive(context = {}) {
     const boxPressureHome = computeCenteredPressure('home', prior.lambda_home, minute, stats, deltas);
     const boxPressureAway = computeCenteredPressure('away', prior.lambda_away, minute, stats, deltas);
 
-    // Actualización Bayesiana Gamma-Poisson usando xG real por localización (ESPN commentary)
+    // Actualización Bayesiana Gamma-Poisson usando xG real:
+    //  1) 365Scores (`stats.xgHome/xgAway` + xGOT) tiene prioridad sobre la
+    //     estimación por texto de ESPN (`contextoVivo.xgShotL/V`).
+    //  2) Si faltan xG de 365Scores en algún lado, fallback exacto a ESPN text.
     const cv = context.contextoVivo;
     /** @type {number|null} */
     let xgMultHome = null;
     /** @type {number|null} */
     let xgMultAway = null;
-    if (cv && typeof cv === 'object' && cv.tieneComentario) {
+    /** @type {'scores365' | 'espn_text' | 'none'} */
+    let xg_source = 'none';
+    const xgHome365 = finiteOrNull(stats.xgHome);
+    const xgAway365 = finiteOrNull(stats.xgAway);
+    if (xgHome365 !== null && xgAway365 !== null) {
+        const xgotHome = finiteOrNull(stats.xgotHome);
+        const xgotAway = finiteOrNull(stats.xgotAway);
+        // Blend suave con xGOT para capturar calidad de remate al arco sin
+        // sobreajustar a atajadas/desvíos puntuales.
+        const xgEfectivoHome = xgotHome !== null ? 0.75 * xgHome365 + 0.25 * xgotHome : xgHome365;
+        const xgEfectivoAway = xgotAway !== null ? 0.75 * xgAway365 + 0.25 * xgotAway : xgAway365;
+        xgMultHome = gammaPoissonXgMultiplier(
+            prior.lambda_home, elapsedShare, xgEfectivoHome, finiteOrNull(deltas.delta_xg_home_10));
+        xgMultAway = gammaPoissonXgMultiplier(
+            prior.lambda_away, elapsedShare, xgEfectivoAway, finiteOrNull(deltas.delta_xg_away_10));
+        xg_source = 'scores365';
+    } else if (cv && typeof cv === 'object' && cv.tieneComentario) {
         const xgL = finiteOrNull(cv.xgShotL);
         const xgV = finiteOrNull(cv.xgShotV);
         const recL = finiteOrNull(cv.peligroRec10XGL);
@@ -306,6 +325,7 @@ function estimateLive(context = {}) {
         if (parsedShots > 0 || (minute >= 20 && xgL !== null && xgV !== null)) {
             xgMultHome = gammaPoissonXgMultiplier(prior.lambda_home, elapsedShare, xgL, recL);
             xgMultAway = gammaPoissonXgMultiplier(prior.lambda_away, elapsedShare, xgV, recV);
+            if (xgMultHome !== null || xgMultAway !== null) xg_source = 'espn_text';
         }
     }
 
@@ -390,6 +410,7 @@ function estimateLive(context = {}) {
             pressure_away: Number(pressureAway.toFixed(4)),
             xg_mult_home: xgMultHome !== null ? Number(xgMultHome.toFixed(4)) : null,
             xg_mult_away: xgMultAway !== null ? Number(xgMultAway.toFixed(4)) : null,
+            xg_source,
             game_state_home: Number(gameState.home.toFixed(4)),
             game_state_away: Number(gameState.away.toFixed(4)),
             tactical_home: Number(tacticalHome.toFixed(4)),

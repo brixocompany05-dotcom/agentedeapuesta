@@ -579,9 +579,13 @@ async function fetchLiveMatchData(event, opts = {}) {
     const warm = Boolean(opts.warmOnly);
     const info = await deps.espn.obtenerResumenEnVivoESPN(event.id, {
         usarFiveDollar: !warm,
+        // 365Scores solo en hot, apagado en warm igual que 5Dollar (rate limit
+        // y latencia del baseline temprano): enriquecimiento no bloqueante.
+        usarScores365: !warm,
         omitirExtrasLentos: true,
         omitirAlineaciones: true,
         incluirTabla: !warm,
+        ...(opts.scores365FetchImpl ? { scores365FetchImpl: opts.scores365FetchImpl } : {}),
         ...(warm ? {} : {
             fiveDollarTimeoutMs: 5000,
             fiveDollarMaxIntentos: 1
@@ -702,9 +706,23 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     dangerousAttacksHome: snapshot.dangerous_attacks_home,
                     dangerousAttacksAway: snapshot.dangerous_attacks_away,
                     possessionHome: snapshot.possession_home,
-                    possessionAway: snapshot.possession_away
+                    possessionAway: snapshot.possession_away,
+                    xgHome: snapshot.xg_home,
+                    xgAway: snapshot.xg_away,
+                    xgotHome: snapshot.xgot_home,
+                    xgotAway: snapshot.xgot_away,
+                    shotsInBoxHome: snapshot.shots_in_box_home,
+                    shotsInBoxAway: snapshot.shots_in_box_away,
+                    bigChancesHome: snapshot.big_chances_home,
+                    bigChancesAway: snapshot.big_chances_away,
+                    bigChancesMissedHome: snapshot.big_chances_missed_home,
+                    bigChancesMissedAway: snapshot.big_chances_missed_away
                 },
                 deltas: {
+                    delta_xg_home_10: snapshot.delta_xg_home_10,
+                    delta_xg_away_10: snapshot.delta_xg_away_10,
+                    delta_xgot_home_10: snapshot.delta_xgot_home_10,
+                    delta_xgot_away_10: snapshot.delta_xgot_away_10,
                     delta_shots_home_10: snapshot.delta_shots_home_10,
                     delta_shots_away_10: snapshot.delta_shots_away_10,
                     delta_sot_home_10: snapshot.delta_sot_home_10,
@@ -744,9 +762,23 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                         dangerousAttacksHome: snapshot.dangerous_attacks_home,
                         dangerousAttacksAway: snapshot.dangerous_attacks_away,
                         possessionHome: snapshot.possession_home,
-                        possessionAway: snapshot.possession_away
+                        possessionAway: snapshot.possession_away,
+                        xgHome: snapshot.xg_home,
+                        xgAway: snapshot.xg_away,
+                        xgotHome: snapshot.xgot_home,
+                        xgotAway: snapshot.xgot_away,
+                        shotsInBoxHome: snapshot.shots_in_box_home,
+                        shotsInBoxAway: snapshot.shots_in_box_away,
+                        bigChancesHome: snapshot.big_chances_home,
+                        bigChancesAway: snapshot.big_chances_away,
+                        bigChancesMissedHome: snapshot.big_chances_missed_home,
+                        bigChancesMissedAway: snapshot.big_chances_missed_away
                     },
                     deltas: {
+                        delta_xg_home_10: snapshot.delta_xg_home_10,
+                        delta_xg_away_10: snapshot.delta_xg_away_10,
+                        delta_xgot_home_10: snapshot.delta_xgot_home_10,
+                        delta_xgot_away_10: snapshot.delta_xgot_away_10,
                         delta_shots_home_10: snapshot.delta_shots_home_10,
                         delta_shots_away_10: snapshot.delta_shots_away_10,
                         delta_sot_home_10: snapshot.delta_sot_home_10,

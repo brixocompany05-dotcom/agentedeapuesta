@@ -290,6 +290,28 @@ async function evaluateLiveMatchAI(input, options = {}) {
             clear_chances: { home: cv.ocasionClaraL ?? null, away: cv.ocasionClaraV ?? null },
             woodwork: { home: cv.palosL ?? null, away: cv.palosV ?? null },
             xg_text: { home: cv.xgShotL ?? null, away: cv.xgShotV ?? null },
+            // Métricas directas (365Scores vía collector/service): null honesto
+            // cuando no están. No cambian cotas ni el contrato de respuesta.
+            xg: {
+                home: toFinite(input.stats?.xgHome) ?? toFinite(input.stats?.xg),
+                away: toFinite(input.stats?.xgAway) ?? toFinite(input.stats?.xg_away)
+            },
+            xgot: {
+                home: toFinite(input.stats?.xgotHome) ?? toFinite(input.stats?.xgot),
+                away: toFinite(input.stats?.xgotAway) ?? toFinite(input.stats?.xgot_away)
+            },
+            shots_in_box: {
+                home: toFinite(input.stats?.shotsInBoxHome) ?? toFinite(input.stats?.shots_in_box_home),
+                away: toFinite(input.stats?.shotsInBoxAway) ?? toFinite(input.stats?.shots_in_box_away)
+            },
+            big_chances: {
+                home: toFinite(input.stats?.bigChancesHome) ?? toFinite(input.stats?.big_chances_home),
+                away: toFinite(input.stats?.bigChancesAway) ?? toFinite(input.stats?.big_chances_away)
+            },
+            big_chances_missed: {
+                home: toFinite(input.stats?.bigChancesMissedHome) ?? toFinite(input.stats?.big_chances_missed_home),
+                away: toFinite(input.stats?.bigChancesMissedAway) ?? toFinite(input.stats?.big_chances_missed_away)
+            },
             sub_balance_off_minus_def: { home: cv.balanceCambiosL ?? null, away: cv.balanceCambiosV ?? null },
             keeper_injured_or_out: {
                 home: Boolean(cv.lesionPorteroL || cv.porteroSalioL),
