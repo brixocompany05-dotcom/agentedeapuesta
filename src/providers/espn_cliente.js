@@ -1503,6 +1503,10 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
                 espnMatchId: String(eventId),
                 homeName: nombreLocal,
                 awayName: nombreVisita,
+                // Paridad de categoría: sin liga ESPN no se puede distinguir
+                // primera división de juvenil/reserva/femenino en 365Scores.
+                leagueId: data.header?.league?.slug || '',
+                leagueName: data.header?.league?.name || '',
                 fetchImpl: opts.scores365FetchImpl || opts.fetchImpl || undefined,
                 signal: opts.signal,
                 env: opts.scores365Env

@@ -315,7 +315,9 @@ function estimateLive(context = {}) {
             prior.lambda_home, elapsedShare, xgEfectivoHome, finiteOrNull(deltas.delta_xg_home_10));
         xgMultAway = gammaPoissonXgMultiplier(
             prior.lambda_away, elapsedShare, xgEfectivoAway, finiteOrNull(deltas.delta_xg_away_10));
-        xg_source = 'scores365';
+        // Recién etiquetar la fuente si el multiplicador realmente se calculó:
+        // en minutos 1–5 elapsedShare < 0.06 y gamma devuelve null en ambos.
+        if (xgMultHome !== null || xgMultAway !== null) xg_source = 'scores365';
     } else if (cv && typeof cv === 'object' && cv.tieneComentario) {
         const xgL = finiteOrNull(cv.xgShotL);
         const xgV = finiteOrNull(cv.xgShotV);

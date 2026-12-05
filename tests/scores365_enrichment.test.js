@@ -2,7 +2,11 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
+const db = require('../src/db/db');
 const SCORES365 = require('../src/providers/scores365_cliente');
 const ESPN = require('../src/providers/espn_cliente');
 const collector = require('../src/live/collector');
@@ -549,4 +553,179 @@ test('ai_context: factPayload incluye xg/xgot/shots_in_box/big_chances sin cambi
     assert.equal(payload.tactical_signals.big_chances_missed.away, 1);
     // El xG por texto de ESPN sigue presente para contrastar.
     assert.equal(payload.tactical_signals.xg_text.home, 0.9);
+});
+
+function game365({ id, comp = '', homeId, home, awayId, away }) {
+    return {
+        id,
+        competitionDisplayName: comp,
+        statusText: '2nd Half',
+        homeCompetitor: { id: homeId, name: home },
+        awayCompetitor: { id: awayId, name: away }
+    };
+}
+
+test('365Scores: paridad de categoría (rechaza senior vs U21/Women y acepta misma categoría)', async () => {
+    reset365();
+    // Helper directo: sin falso positivo con Wolverhampton.
+    assert.equal(SCORES365.esCategoriaFemenina('', '', 'Wolverhampton Wanderers', 'Chelsea'), false);
+    assert.equal(SCORES365.esCategoriaFemenina('eng.1', 'Premier League', 'Arsenal', 'Chelsea'), false);
+    assert.equal(SCORES365.esCategoriaFemenina('eng.wsl', '', 'Arsenal', 'Chelsea'), true);
+    assert.equal(SCORES365.esCategoriaFemenina('', 'Women Premier League', 'Arsenal', 'Chelsea'), true);
+    assert.equal(SCORES365.esCategoriaFemenina('', '', 'Austria (W)', 'Switzerland'), true);
+
+    const sub21 = game365({
+        id: 9101, comp: 'Premier League 2',
+        homeId: 301, home: 'Arsenal U21', awayId: 302, away: 'Chelsea U21'
+    });
+    const women = game365({
+        id: 9102, comp: 'Women Super League',
+        homeId: 401, home: 'Arsenal W', awayId: 402, away: 'Chelsea W'
+    });
+
+    // Senior ESPN vs U21 en 365Scores: los nombres coinciden, la categoría no.
+    assert.equal(
+        SCORES365.findGame365([sub21], 'Arsenal', 'Chelsea', { leagueId: 'eng.1', leagueName: 'Premier League' }),
+        null);
+    assert.equal(SCORES365.findGame365([sub21], 'Arsenal', 'Chelsea'), null);
+
+    // Senior ESPN vs Women en 365Scores.
+    assert.equal(
+        SCORES365.findGame365([women], 'Arsenal', 'Chelsea', { leagueId: 'eng.1', leagueName: 'Premier League' }),
+        null);
+
+    // Viceversa: ESPN U21 contra 365Scores senior también se descarta.
+    assert.equal(
+        SCORES365.findGame365([gameFixture()], HOME_NAME, AWAY_NAME, { leagueId: 'eng.1', leagueName: 'Premier League 2' }),
+        null);
+
+    // Misma categoría en ambos lados: se acepta.
+    const foundU21 = SCORES365.findGame365(
+        [sub21], 'Arsenal U21', 'Chelsea U21', { leagueId: 'eng.1', leagueName: 'Premier League 2' });
+    assert.equal(foundU21.gameId, 9101);
+    const foundWomen = SCORES365.findGame365(
+        [women], 'Arsenal W', 'Chelsea W', { leagueId: 'eng.wsl', leagueName: 'Women Super League' });
+    assert.equal(foundWomen.gameId, 9102);
+    // Senior contra senior sigue pasando (regresión).
+    assert.equal(
+        SCORES365.findGame365([gameFixture()], HOME_NAME, AWAY_NAME, { leagueId: 'eng.1', leagueName: 'Premier League' }).gameId,
+        GAME_ID);
+
+    // Integración: obtenerStats365 con paridad rota devuelve no_match sin bajar stats.
+    reset365();
+    const fetchImpl = fetchRouter({ games: [sub21] });
+    const res = await SCORES365.obtenerStats365({
+        espnMatchId: 'espn-senior-vs-u21',
+        homeName: 'Arsenal',
+        awayName: 'Chelsea',
+        leagueId: 'eng.1',
+        leagueName: 'Premier League',
+        fetchImpl
+    });
+    assert.equal(res.status, 'no_match');
+    assert.equal(res.statsL, null);
+    assert.equal(fetchImpl.calls.length, 1);
+    assert.ok(fetchImpl.calls[0].includes('/web/games/allscores'));
+});
+
+test('estimateLive: xg_source none en minuto 2 aunque haya xgHome/xgAway de 365Scores', () => {
+    reset365();
+    const prior = { lambda_home: 1.8, lambda_away: 1.4, rho: -0.10, cov: 0.04, dataQuality: 'complete' };
+    const early = estimateLive({
+        prior,
+        minute: 2,
+        scoreHome: 0,
+        scoreAway: 0,
+        liveStatsAvailable: true,
+        stats: { xgHome: 1.2, xgotHome: 0.8, xgAway: 0.9, xgotAway: 0.5 },
+        deltas: { delta_xg_home_10: 0.5, delta_xg_away_10: 0.4 }
+    });
+    assert.equal(early.adjustments.xg_mult_home, null);
+    assert.equal(early.adjustments.xg_mult_away, null);
+    assert.equal(early.adjustments.xg_source, 'none');
+});
+
+test('collector: el context persistido incluye xg_home/xg_away/xgot y xg_source', async () => {
+    reset365();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'la-365ctx-'));
+    const file = path.join(dir, 'test.sqlite');
+    const conn = await db.openDb(file);
+    try {
+        const markets = [];
+        const addMarket = (market_key, selections, lines) => {
+            for (const selection of selections) for (const line of lines) {
+                markets.push({ market_key, selection, line, price: 1.9, bookmaker: 'TestBook', phase: 'inplay' });
+            }
+        };
+        addMarket('1X2', ['HOME', 'DRAW', 'AWAY'], [0]);
+        addMarket('DOUBLE_CHANCE', ['1X', 'X2', '12'], [0]);
+        addMarket('DNB', ['HOME', 'AWAY'], [0]);
+        addMarket('BTTS', ['YES', 'NO'], [0]);
+        addMarket('OVER_UNDER', ['OVER', 'UNDER'], [0.5, 1.5, 2.5, 3.5]);
+        addMarket('HT_UNDER_0_5', ['UNDER'], [0.5]);
+        const info = {
+            partidoId: 'm-365ctx',
+            ligaId: 'eng.1',
+            ligaNombre: 'Premier League',
+            estado: "27'",
+            esEnVivo: true,
+            esFinal: false,
+            minuto: 27,
+            telemetriaDisponible: true,
+            scoreAvailable: true,
+            local: { id: 'h1', nombre: 'Strong Home', goles: 0, rojas: 0 },
+            visitante: { id: 'a1', nombre: 'Weak Away', goles: 0, rojas: 0 },
+            statsL: {
+                totalShots: 12, shotsOnTarget: 5, wonCorners: 6, possessionPct: 62,
+                dangerousAttacks: 40, shotsInsideBox: 5,
+                xg: 1.85, xgot: 1.2, bigChancesMissed: 2
+            },
+            statsV: {
+                totalShots: 6, shotsOnTarget: 2, wonCorners: 3, possessionPct: 38,
+                dangerousAttacks: 20, shotsInsideBox: 2,
+                xg: 0.4, xgot: 0.1, bigChancesMissed: 1
+            },
+            statsAvailability: { totalShots: true, shotsOnTarget: true, corners: true, possession: true, dangerousAttacks: true },
+            tabla: {
+                local: { gamesPlayed: 20, points: 45, pointsFor: 60, pointsAgainst: 15, rank: 1, totalEquipos: 20 },
+                visita: { gamesPlayed: 20, points: 10, pointsFor: 15, pointsAgainst: 45, rank: 18, totalEquipos: 20 },
+                entries: [
+                    { gamesPlayed: 20, pointsFor: 60, pointsAgainst: 15 },
+                    { gamesPlayed: 20, pointsFor: 15, pointsAgainst: 45 }
+                ]
+            },
+            cuotas: { markets, esPrecioEnVivoVerificado: true, live: {}, apertura: null }
+        };
+        const res = await collector.processLiveMatch(conn, {
+            id: 'm-365ctx',
+            ligaId: 'eng.1',
+            ligaNombre: 'Premier League',
+            fecha: new Date('2026-01-01T00:00:00.000Z'),
+            local: { nombre: 'Strong Home', goles: 0 },
+            visitante: { nombre: 'Weak Away', goles: 0 }
+        }, {
+            enableAi: false,
+            deps: {
+                espn: {
+                    async obtenerResumenEnVivoESPN() {
+                        return info;
+                    }
+                }
+            }
+        });
+        assert.equal(res.skipped, false);
+        const rows = (await db.query(conn,
+            "SELECT context_json FROM model_predictions WHERE match_id = ? AND conviction != 'DESCARTAR' LIMIT 5",
+            ['m-365ctx'])).rows;
+        assert.ok(rows.length >= 1, 'debe haber al menos una predicción no DESCARTAR');
+        const ctx = JSON.parse(rows[0].context_json);
+        assert.equal(ctx.xg_home, 1.85);
+        assert.equal(ctx.xg_away, 0.4);
+        assert.equal(ctx.xgot_home, 1.2);
+        assert.equal(ctx.xgot_away, 0.1);
+        assert.equal(ctx.xg_source, 'scores365');
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });

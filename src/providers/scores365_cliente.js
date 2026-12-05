@@ -19,7 +19,7 @@
 
 const { pruneMap } = require('../utils/ttl_cache');
 const { getProviderBreaker } = require('../utils/resilience');
-const { coincideNombre } = require('./espn_matching');
+const { coincideNombre, esCategoriaJuvenilOReserva } = require('./espn_matching');
 
 const LIVE_GAMES_URL = 'https://webws.365scores.com/web/games/allscores/?appTypeId=5&langId=1&timezoneName=UTC&sports=1&onlyLiveGames=true';
 const STATS_BASE_URL = 'https://webws.365scores.com/web/game/stats/?appTypeId=5&langId=1&timezoneName=UTC&games=';
@@ -218,16 +218,56 @@ function gameCompetitorIds(game) {
 }
 
 /**
+ * Categoría femenina acotada por delimitadores: la alternativa `w` suelta
+ * exige borde, así nombres como "Wolverhampton" no disparan falso positivo.
+ * Misma firma que `esCategoriaJuvenilOReserva`: (ligaId, ligaNombre, local, visita).
+ */
+function esCategoriaFemenina(ligaId = '', ligaNombre = '', local = '', visita = '') {
+    const loc = typeof local === 'object' ? (local?.nombre || '') : String(local || '');
+    const vis = typeof visita === 'object' ? (visita?.nombre || '') : String(visita || '');
+    const texto = `${ligaId || ''} ${ligaNombre || ''} ${loc} ${vis}`;
+    return /(?:^|[\s._\-\/(])(women|womens|woman|femenin[ao]?|feminin[eo]?|ladies|wsl|nwsl|w)(?=$|[\s._\-\/)])/i.test(texto);
+}
+
+function categoriaDe365(game) {
+    const { homeName, awayName } = gameCompetitorNames(game);
+    const liga365 = game?.competitionDisplayName || game?.competition?.name || '';
+    return {
+        juvenilReserva: esCategoriaJuvenilOReserva(liga365, '', homeName, awayName),
+        femenina: esCategoriaFemenina(liga365, '', homeName, awayName)
+    };
+}
+
+function categoriaDeEspn(homeName, awayName, { leagueId = '', leagueName = '' } = {}) {
+    return {
+        juvenilReserva: esCategoriaJuvenilOReserva(leagueId, leagueName, homeName, awayName),
+        femenina: esCategoriaFemenina(leagueId, leagueName, homeName, awayName)
+    };
+}
+
+function mismaCategoria365Espn(cat365, catEspn) {
+    return cat365.juvenilReserva === catEspn.juvenilReserva
+        && cat365.femenina === catEspn.femenina;
+}
+
+/**
  * Emparejamiento estricto en el MISMO orden (home con home, away con away),
- * sin invertir local/visita. Si hay ≠1 candidato (0 o ambiguo) devuelve null.
+ * sin invertir local/visita, y con PARIDAD DE CATEGORÍA: si el partido de
+ * 365Scores es juvenil/reserva o femenino y el de ESPN no (o viceversa), el
+ * candidato se descarta (evita cruzar primera división con U19/U21/Women).
+ * Si hay ≠1 candidato (0 o ambiguo) devuelve null.
+ * @param {string} [opts.leagueId] liga ESPN (slug) para la categoría ESPN
+ * @param {string} [opts.leagueName] liga ESPN (nombre) para la categoría ESPN
  * @returns {{ gameId: any, homeCompId: any, awayCompId: any, game: any } | null}
  */
-function findGame365(games, homeName, awayName) {
+function findGame365(games, homeName, awayName, { leagueId = '', leagueName = '' } = {}) {
     if (!Array.isArray(games) || !homeName || !awayName) return null;
+    const catEspn = categoriaDeEspn(homeName, awayName, { leagueId, leagueName });
     const candidates = games.filter(game => {
         const { homeName: hName, awayName: aName } = gameCompetitorNames(game);
         if (!hName || !aName) return false;
-        return coincideNombre(homeName, hName) && coincideNombre(awayName, aName);
+        if (!coincideNombre(homeName, hName) || !coincideNombre(awayName, aName)) return false;
+        return mismaCategoria365Espn(categoriaDe365(game), catEspn);
     });
     if (candidates.length !== 1) return null;
     const game = candidates[0];
@@ -363,7 +403,7 @@ function setMapping(espnMatchId, mapping) {
  *   statsL: object|null, statsV: object|null, home: object|null, away: object|null }>}
  *   Nunca lanza excepciones.
  */
-async function obtenerStats365({ espnMatchId = null, homeName = '', awayName = '', fetchImpl = null, signal = null, env = process.env, bypassCache = false } = {}) {
+async function obtenerStats365({ espnMatchId = null, homeName = '', awayName = '', leagueId = '', leagueName = '', fetchImpl = null, signal = null, env = process.env, bypassCache = false } = {}) {
     const empty = (status, extra = {}) => ({
         status,
         gameId: null,
@@ -386,7 +426,7 @@ async function obtenerStats365({ espnMatchId = null, homeName = '', awayName = '
         if (!mapping) {
             const games = await fetchLiveGames365({ fetchImpl, signal, env, bypassCache });
             if (!games) return empty('error');
-            const found = findGame365(games, homeName, awayName);
+            const found = findGame365(games, homeName, awayName, { leagueId, leagueName });
             if (!found) return empty('no_match');
             mapping = found;
             if (mappingKey) setMapping(mappingKey, mapping);
@@ -435,6 +475,7 @@ module.exports = {
     STATS_TTL_MS,
     MAPPING_TTL_MS,
     isScores365Enabled,
+    esCategoriaFemenina,
     parseStatNumber,
     fetchLiveGames365,
     fetchGameStats365,
