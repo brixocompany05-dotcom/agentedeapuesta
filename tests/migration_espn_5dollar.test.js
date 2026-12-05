@@ -349,6 +349,7 @@ test('persist guarda precio real, bookmaker y edge en predicción y alerta', asy
             line: 2.5,
             price: 2.1,
             bookmaker: 'bet365',
+            market_phase: 'inplay',
             suspended: 0,
             implied_prob: 0.476,
             source_ts_utc: '2026-12-01T20:00:00.000Z'

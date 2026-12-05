@@ -1381,7 +1381,7 @@ async function obtenerResumenEnVivoESPN(eventId, opts = {}) {
     let tablaL = buscarEnTabla(idLocal, nombreLocal);
     let tablaV = buscarEnTabla(idVisita, nombreVisita);
     const slugLigaRes = data.header?.league?.slug || '';
-    if ((!tablaL || !tablaV) && slugLigaRes && !opts?.omitirExtrasLentos && !process.env.NODE_TEST_CONTEXT) {
+    if ((!tablaL || !tablaV) && slugLigaRes && (!opts?.omitirExtrasLentos || opts?.incluirTabla) && !process.env.NODE_TEST_CONTEXT) {
         const tablaExt = await obtenerTablaLigaESPN(slugLigaRes, idLocal, nombreLocal, idVisita, nombreVisita).catch(() => null);
         if (tablaExt) {
             if (!tablaL && tablaExt.local) tablaL = tablaExt.local;

@@ -408,10 +408,11 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
         const awayTeam = String((typeof awayValue === 'string' ? awayValue : awayValue?.name)
             || fixture.visitante?.nombre || '').trim();
         if (!homeTeam || !awayTeam) continue;
+        if (verdict.data_quality === 'minimal') continue;
         for (const pick of marketPicks(verdict)) {
             const probability = Number(pick?.probability);
             if (!pick?.market_key || !pick?.selection || !Number.isFinite(probability)
-                || probability < 0 || probability > 1) continue;
+                || probability <= 0 || probability >= 1) continue;
             const line = pick.line === null || pick.line === undefined || pick.line === ''
                 ? null : Number(pick.line);
             if (line !== null && !Number.isFinite(line)) continue;

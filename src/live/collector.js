@@ -368,19 +368,34 @@ async function persist(dbConn, matchRow, snapshot, {
         await db.upsertSnapshot(dbConn, snapshot);
 
         const marketRows = Array.isArray(markets) ? markets : [];
-        for (const marketRow of marketRows) {
+        // opening/closing: escribir solo la primera vez por partido/fase, para
+        // no repetir las mismas cuotas prematch en cada snapshot. inplay siempre.
+        let marketRowsToWrite = marketRows;
+        try {
+            const existingPhases = await db.query(dbConn,
+                "SELECT DISTINCT market_phase FROM snapshot_markets WHERE match_id = ? AND market_phase IN ('opening', 'closing')",
+                [matchRow.match_id]);
+            const fasesYaGuardadas = new Set((existingPhases.rows || []).map(r => r.market_phase));
+            if (fasesYaGuardadas.size) {
+                marketRowsToWrite = marketRows.filter(row =>
+                    row.market_phase === 'inplay' || !fasesYaGuardadas.has(row.market_phase));
+            }
+        } catch (_) {
+            marketRowsToWrite = marketRows;
+        }
+        for (const marketRow of marketRowsToWrite) {
             await db.upsertMarket(dbConn, marketRow);
         }
+        // Solo cuotas inplay reales cruzan con probabilidades en vivo: mezclar
+        // opening/closing genera edges falsos (+100%+) en mercados derivados.
         const marketIndex = new Map();
         for (const row of marketRows) {
+            if (row.market_phase !== 'inplay') continue;
             const key = marketPriceKey(row.market_key, row.selection, row.line);
-            const previous = marketIndex.get(key);
-            if (!previous || row.market_phase === 'inplay' || previous.market_phase !== 'inplay') {
-                marketIndex.set(key, {
-                    ...row,
-                    bookmaker: cleanBookmaker(row.source_bookmaker || row.bookmaker)
-                });
-            }
+            marketIndex.set(key, {
+                ...row,
+                bookmaker: cleanBookmaker(row.source_bookmaker || row.bookmaker)
+            });
         }
 
         const createdAlerts = [];
@@ -392,6 +407,22 @@ async function persist(dbConn, matchRow, snapshot, {
             // Diagnóstico de presión no calculable: no es predicción y no debe
             // ensuciar model_predictions ni los errores del run.
             if (evaluation?.is_diagnostic) continue;
+            // Evaluaciones ya resueltas (línea alcanzada / ambos ya marcaron):
+            // se omiten en silencio, no son errores de predicción.
+            const blockedReason = evaluation?.blocked_reason
+                || evaluation?.context?.blocked_reason
+                || (Array.isArray(evaluation?.reason_codes)
+                    ? evaluation.reason_codes.find(c =>
+                        c === 'line_already_reached' || c === 'both_teams_already_scored')
+                    : null);
+            const pModelNum = evaluation?.p_model === null || evaluation?.p_model === undefined
+                || evaluation?.p_model === ''
+                ? null : Number(evaluation.p_model);
+            if ((pModelNum === 0 || pModelNum === 1)
+                && (blockedReason === 'line_already_reached'
+                    || blockedReason === 'both_teams_already_scored')) {
+                continue;
+            }
             if (!validEvaluation(evaluation)) {
                 predictionErrors.push(`invalid_prediction_${evaluation?.market_key || i}`);
                 continue;
@@ -420,6 +451,16 @@ async function persist(dbConn, matchRow, snapshot, {
                     // Cuota real exacta (mismo market/selection/line) si 5Dollar la publicó.
                     const market = marketIndex.get(marketPriceKey(
                         evaluation.market_key, evaluation.selection, persistedLine)) || null;
+                    const esDescartar = evaluation.conviction === 'DESCARTAR';
+                    const compactContext = {
+                        data_quality: predictionContext.data_quality ?? null,
+                        score_home: snapshot.score_home,
+                        score_away: snapshot.score_away,
+                        minute: snapshot.minute,
+                        market_odds: market?.price ?? null,
+                        bookmaker: market?.bookmaker ?? null,
+                        ...(predictionContext.ai_applied ? { ai_applied: predictionContext.ai_applied } : {})
+                    };
                     const predictionRow = {
                         prediction_id: predictionId,
                         snapshot_id: snapshot.snapshot_id,
@@ -438,12 +479,14 @@ async function persist(dbConn, matchRow, snapshot, {
                         verdict: evaluation.verdict,
                         conviction: evaluation.conviction || null,
                         mode: evaluation.mode || null,
-                        reasons_json: JSON.stringify(evaluation.reasons || []),
+                        reasons_json: esDescartar ? '[]' : JSON.stringify(evaluation.reasons || []),
                         model_version: evaluation.model_version,
                         reason_codes: JSON.stringify(evaluation.reason_codes || []),
-                        context_json: JSON.stringify(market
-                            ? { ...predictionContext, market_odds: market.price, bookmaker: market.bookmaker }
-                            : predictionContext),
+                        context_json: JSON.stringify(esDescartar
+                            ? compactContext
+                            : (market
+                                ? { ...predictionContext, market_odds: market.price, bookmaker: market.bookmaker }
+                                : predictionContext)),
                         created_at: createdAt
                     };
                     await db.upsertPrediction(dbConn, predictionRow);
@@ -518,7 +561,7 @@ async function persist(dbConn, matchRow, snapshot, {
         return {
             alerts: createdAlerts,
             predictions: predictionsWritten,
-            markets: marketRows.length,
+            markets: marketRowsToWrite.length,
             prediction_errors: predictionErrors
         };
     });
@@ -538,6 +581,7 @@ async function fetchLiveMatchData(event, opts = {}) {
         usarFiveDollar: !warm,
         omitirExtrasLentos: true,
         omitirAlineaciones: true,
+        incluirTabla: !warm,
         ...(warm ? {} : {
             fiveDollarTimeoutMs: 5000,
             fiveDollarMaxIntentos: 1
@@ -800,6 +844,7 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     ...pick,
                     line: num(pick.line),
                     p_model: pick.probability,
+                    passes_context: pick.conviction !== 'DESCARTAR' ? 1 : 0,
                     verdict: pick.conviction === 'ALTA' ? 'ALERTA' : 'NO_ALERTA',
                     confidence: pick.conviction,
                     mode: verdict.mode,
@@ -1221,6 +1266,19 @@ async function runCycle(dbConn, opts = {}) {
         await db.recordRun(dbConn, run);
     } catch (err) {
         errors.push(`run_record: ${err.message}`);
+    }
+
+    // Poda liviana en modo cold: runs viejos sin actividad no aportan y
+    // ensucian Turso. Si falla, el ciclo continúa igual.
+    if (mode === 'cold') {
+        try {
+            const pruneCutoff = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+            await db.query(dbConn,
+                'DELETE FROM collector_runs WHERE started_at < ? AND errors = 0 AND alerts_total = 0',
+                [pruneCutoff]);
+        } catch (_) {
+            // Sin bloquear el ciclo.
+        }
     }
 
     return {

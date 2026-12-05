@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-require('../db/env').loadEnv();
+// En tests nunca se carga .env (mismo criterio que collector.js): LA_TURSO_*
+// local no debe desviar los SQLite temporales de la suite hacia Turso real.
+if (!process.env.NODE_TEST_CONTEXT) require('../db/env').loadEnv();
 
 /**
  * report.js — reporte rápido del radar PAPER sobre SQLite local o Turso LA_*.

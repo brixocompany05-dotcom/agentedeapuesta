@@ -12,7 +12,9 @@
  */
 
 const crypto = require('crypto');
-require('../db/env').loadEnv();
+// En tests nunca se carga .env: si existiera LA_TURSO_* local, la suite
+// escribiría en la base real en lugar de los SQLite temporales.
+if (!process.env.NODE_TEST_CONTEXT) require('../db/env').loadEnv();
 const db = require('../db/db');
 const { logEvent, recordTickRun, recordTickError } = require('../utils/resilience');
 
