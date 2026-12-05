@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const { Resvg } = require('@resvg/resvg-js');
 const ExcelJS = require('exceljs');
 const { selectionName } = require('./formatter');
+const { selectOfficialPrematchPick } = require('../engine/service');
 
 const FONT_CANDIDATES = [
     path.resolve(__dirname, 'assets', 'DejaVuSans.ttf'),
@@ -15,7 +16,8 @@ const FONT_PATH = FONT_CANDIDATES.find(candidate => fs.existsSync(candidate));
 const MAX_VISIBLE_ROWS = 25;
 const HISTORY_TIME_ZONE = 'America/Lima';
 const GROUPS = [
-    { key: 'resultado', title: 'Ganadores y Doble Oportunidad', markets: ['1X2', 'DOUBLE_CHANCE'] },
+    { key: 'ganador', title: 'Ganador del partido (1X2)', markets: ['1X2'] },
+    { key: 'doble_oportunidad', title: 'Doble Oportunidad', markets: ['DOUBLE_CHANCE'] },
     { key: 'goles', title: 'Goles (Más / Menos)', markets: ['OVER_UNDER'] },
     { key: 'sin_empate', title: 'Apuesta Sin Empate', markets: ['DNB'] },
     { key: 'ambos_anotan', title: 'Ambos Equipos Anotan', markets: ['BTTS'] }
@@ -26,6 +28,110 @@ const STATUS = {
     void: { label: 'DEVUELTA', background: '#E2E8F0', color: '#334155' },
     open: { label: 'PENDIENTE', background: '#FEF3C7', color: '#92400E' }
 };
+
+function historyPickScore(row) {
+    const odds = Number(row?.market_odds ?? row?.odds);
+    const prob = Number(row?.probability);
+    if (!Number.isFinite(odds) || !Number.isFinite(prob)) return -Infinity;
+    return (odds * prob - 1) * 100 * prob;
+}
+
+/**
+ * Oficiales del historial: máximo 1 por partido. Respeta `is_primary = 1`
+ * persistido (si hay varios, el de mayor edgePct * prob y luego prob); para
+ * filas históricas sin marcar aplica la misma regla EV+ de
+ * `selectOfficialPrematchPick` (cuota 1.35–2.80, EV >= 2%). Los partidos sin
+ * jugada con valor real quedan fuera. Ordena kickoff_at DESC, id DESC.
+ * @param {unknown} rows
+ * @returns {Record<string, unknown>[]}
+ */
+function selectPrimaryHistoryRows(rows = []) {
+    const groups = new Map();
+    for (const row of Array.isArray(rows) ? rows : []) {
+        if (!row || typeof row !== 'object') continue;
+        const key = row.match_id !== null && row.match_id !== undefined && String(row.match_id) !== ''
+            ? String(row.match_id)
+            : `${row.home_team}|${row.away_team}|${row.kickoff_at}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+    }
+    const selected = [];
+    for (const groupRows of groups.values()) {
+        const primaries = groupRows.filter(row => Number(row.is_primary) === 1);
+        if (primaries.length) {
+            let best = primaries[0];
+            for (const row of primaries.slice(1)) {
+                const score = historyPickScore(row);
+                const bestScore = historyPickScore(best);
+                const prob = Number(row.probability);
+                const bestProb = Number(best.probability);
+                if (score > bestScore
+                    || (score === bestScore && Number.isFinite(prob) && Number.isFinite(bestProb) && prob > bestProb)) {
+                    best = row;
+                }
+            }
+            selected.push(best);
+            continue;
+        }
+        const pick = selectOfficialPrematchPick(groupRows);
+        if (pick) selected.push(pick);
+    }
+    selected.sort((left, right) => {
+        const leftTime = Date.parse(left.kickoff_at);
+        const rightTime = Date.parse(right.kickoff_at);
+        const timeDiff = (Number.isFinite(rightTime) ? rightTime : -Infinity)
+            - (Number.isFinite(leftTime) ? leftTime : -Infinity);
+        if (timeDiff) return timeDiff;
+        const leftId = String(left.id ?? '');
+        const rightId = String(right.id ?? '');
+        if (leftId === rightId) return 0;
+        return leftId < rightId ? 1 : -1;
+    });
+    return selected;
+}
+
+/**
+ * Resumen por mercado SOLO desde filas oficiales recibidas
+ * (won/lost/void): [{ market, won_count, decided_count, void_count,
+ * estimated_avg }]. `estimated_avg` promedia probability en decididas.
+ * @param {unknown} rows
+ * @returns {Array<Record<string, unknown>>}
+ */
+function summarizeHistoryRowsByMarket(rows = []) {
+    const byMarket = new Map();
+    for (const row of Array.isArray(rows) ? rows : []) {
+        if (!row || typeof row !== 'object') continue;
+        const status = String(row.status || '').toLowerCase();
+        if (!['won', 'lost', 'void'].includes(status)) continue;
+        const market = String(row.market || '').toUpperCase();
+        if (!market) continue;
+        if (!byMarket.has(market)) {
+            byMarket.set(market, {
+                market,
+                won_count: 0,
+                decided_count: 0,
+                void_count: 0,
+                estimated_sum: 0,
+                estimated_count: 0
+            });
+        }
+        const entry = byMarket.get(market);
+        if (status === 'won') entry.won_count += 1;
+        if (status === 'void') entry.void_count += 1;
+        if (status === 'won' || status === 'lost') {
+            entry.decided_count += 1;
+            const prob = Number(row.probability);
+            if (Number.isFinite(prob)) {
+                entry.estimated_sum += prob;
+                entry.estimated_count += 1;
+            }
+        }
+    }
+    return [...byMarket.values()].map(({ estimated_sum, estimated_count, ...rest }) => ({
+        ...rest,
+        estimated_avg: estimated_count > 0 ? estimated_sum / estimated_count : null
+    }));
+}
 
 function localDate(kickoff, timeZone = HISTORY_TIME_ZONE) {
     const date = new Date(kickoff);
@@ -161,7 +267,7 @@ function buildHistorySvg(sections, title = 'Historial de jugadas') {
         `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
         '<rect width="100%" height="100%" fill="#F8FAFC"/>',
         svgText(margin, 30, title, { size: 22, weight: 700 }),
-        svgText(margin, 52, 'Pronósticos prepartido recomendados · resultados confirmados y pendientes', { size: 12, fill: '#475569' })
+        svgText(margin, 52, 'Predicciones oficiales EV+ (1 por partido · cuotas 1.35–2.80)', { size: 12, fill: '#475569' })
     ];
 
     if (summaryRows.length) {
@@ -182,7 +288,7 @@ function buildHistorySvg(sections, title = 'Historial de jugadas') {
         });
     }
 
-    const widths = [105, 160, 250, 75, 95, 135];
+    const widths = [126, 174, 228, 68, 89, 135];
     const headers = ['Fecha', 'Partido', 'Jugada', 'Cuota', 'Est. Bot', 'Estado'];
     visibleSections.forEach(section => {
         const cardY = currentY;
@@ -201,8 +307,8 @@ function buildHistorySvg(sections, title = 'Historial de jugadas') {
             pieces.push(`<rect x="${innerX}" y="${rowY}" width="${innerWidth}" height="48" fill="${rowIndex % 2 ? '#F1F5F9' : '#FFFFFF'}"/>`);
             const values = [
                 text(item.dateLabel, 20),
-                text(item.matchLabel, 20),
-                text(item.selectionLabel, 32),
+                text(item.matchLabel, 18),
+                text(item.selectionLabel, 26),
                 item.oddsLabel,
                 item.probabilityLabel,
                 item.statusLabel
@@ -218,7 +324,7 @@ function buildHistorySvg(sections, title = 'Historial de jugadas') {
                     );
                 } else {
                     pieces.push(svgText(columnX + 8, rowY + 30, value, {
-                        size: 16,
+                        size: columnIndex === 0 ? 13 : 16,
                         fill: columnIndex === 4 ? '#334155' : '#0F172A',
                         weight: columnIndex === 2 ? 600 : 400
                     }));
@@ -229,7 +335,7 @@ function buildHistorySvg(sections, title = 'Historial de jugadas') {
         currentY += tableHeight(section) + 18;
     });
     if (!visibleSections.length) {
-        pieces.push(svgText(margin + 24, currentY + 28, 'Todavía no hay jugadas prepartido para mostrar.', { size: 17, fill: '#475569' }));
+        pieces.push(svgText(margin + 24, currentY + 28, 'No hubo jugadas oficiales con cuota de valor (+2% EV) en esta fecha.', { size: 17, fill: '#475569' }));
     }
     if (hasHiddenRows) {
         pieces.push(svgText(margin, currentY + 6, 'Mostrando ' + MAX_VISIBLE_ROWS + ' de ' + totalRows + ' jugadas · Descargá el Excel para ver todas', {
@@ -259,8 +365,11 @@ function applyHeaderStyle(row) {
     row.height = 24;
 }
 
-async function renderHistoryXlsxBuffer({ rows = [], summaries = [], timeZone, selectedDate } = {}) {
-    const sections = prepareHistorySections(rows, summaries, { timeZone, selectedDate });
+async function renderHistoryXlsxBuffer({ rows = [], summaries = [], timeZone, selectedDate, allDates = false } = {}) {
+    const sections = prepareHistorySections(rows, summaries, {
+        timeZone,
+        selectedDate: allDates ? undefined : selectedDate
+    });
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'Agente Deportivo';
     workbook.created = new Date();
@@ -270,14 +379,16 @@ async function renderHistoryXlsxBuffer({ rows = [], summaries = [], timeZone, se
         { key: 'odds', width: 12 }, { key: 'probability', width: 14 }, { key: 'status', width: 15 }
     ];
     sheet.mergeCells('A1:F1');
-    sheet.getCell('A1').value = historyTitle(selectedDate, timeZone);
+    sheet.getCell('A1').value = allDates
+        ? 'Historial oficial completo (EV+ · 1 por partido)'
+        : historyTitle(selectedDate, timeZone);
     sheet.getCell('A1').font = { bold: true, size: 16, color: { argb: 'FF0F172A' } };
     sheet.getCell('A1').alignment = { vertical: 'middle' };
     sheet.getRow(1).height = 30;
 
     sheet.addRow([]);
     sheet.mergeCells('A3:F3');
-    sheet.getCell('A3').value = 'Resumen del día por mercado';
+    sheet.getCell('A3').value = allDates ? 'Resumen oficial por mercado' : 'Resumen del día por mercado';
     sheet.getCell('A3').font = { bold: true, size: 12 };
     const summaryHeader = sheet.addRow(['Mercado', 'Ganadas', 'Decididas', 'Acierto real', 'Estimación bot', 'Devueltas']);
     applyHeaderStyle(summaryHeader);
@@ -343,5 +454,8 @@ module.exports = {
     buildHistorySvg,
     prepareHistorySections,
     renderHistoryPngBuffer,
-    renderHistoryXlsxBuffer
+    renderHistoryXlsxBuffer,
+    selectOfficialPrematchPick,
+    selectPrimaryHistoryRows,
+    summarizeHistoryRowsByMarket
 };

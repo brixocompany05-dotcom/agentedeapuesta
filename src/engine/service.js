@@ -403,6 +403,48 @@ function isoDate(value) {
     return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
+/**
+ * Elige la jugada OFICIAL (máx. 1 por partido) entre los picks de un verdict:
+ * convicción ALTA/MEDIA, cuota verificada en [minOdds, maxOdds] y EV+ mínimo.
+ * Orden: ALTA antes que MEDIA, luego mayor balance edgePct * prob, luego
+ * mayor prob. Devuelve el pick (misma referencia) o null si no hay valor real.
+ * @param {unknown} picks
+ * @param {{ minOdds?: unknown, maxOdds?: unknown, minEdgePct?: unknown }} [opts]
+ * @returns {Record<string, unknown> | null}
+ */
+function selectOfficialPrematchPick(picks = [], opts = {}) {
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const minOdds = Number.isFinite(Number(options.minOdds)) ? Number(options.minOdds) : 1.35;
+    const maxOdds = Number.isFinite(Number(options.maxOdds)) ? Number(options.maxOdds) : 2.80;
+    const minEdgePct = Number.isFinite(Number(options.minEdgePct)) ? Number(options.minEdgePct) : 2.0;
+    let best = null;
+    for (const pick of Array.isArray(picks) ? picks : []) {
+        if (!pick || typeof pick !== 'object') continue;
+        const odds = Number(pick.market_odds ?? pick.odds);
+        const prob = Number(pick.probability);
+        if (!Number.isFinite(odds) || !Number.isFinite(prob) || prob <= 0 || prob >= 1) continue;
+        const conviction = String(pick.conviction || '');
+        if (conviction !== 'ALTA' && conviction !== 'MEDIA') continue;
+        if (odds < minOdds || odds > maxOdds) continue;
+        const edgePct = (odds * prob - 1) * 100;
+        if (edgePct < minEdgePct) continue;
+        const candidate = {
+            pick,
+            rank: conviction === 'ALTA' ? 0 : 1,
+            score: edgePct * prob,
+            prob
+        };
+        if (!best
+            || candidate.rank < best.rank
+            || (candidate.rank === best.rank && candidate.score > best.score)
+            || (candidate.rank === best.rank && candidate.score === best.score
+                && candidate.prob > best.prob)) {
+            best = candidate;
+        }
+    }
+    return best ? best.pick : null;
+}
+
 /** Guarda una sola copia de cada probabilidad prematch analizada por /top o /tickets. */
 async function persistPrematchPredictions(analyzed, dependencies = {}) {
     const database = dependencies.db || db;
@@ -423,7 +465,9 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
             || fixture.visitante?.nombre || '').trim();
         if (!homeTeam || !awayTeam) continue;
         if (verdict.data_quality === 'minimal') continue;
-        for (const pick of marketPicks(verdict)) {
+        const picks = marketPicks(verdict);
+        const primaryPick = selectOfficialPrematchPick(picks);
+        for (const pick of picks) {
             const probability = Number(pick?.probability);
             if (!pick?.market_key || !pick?.selection || !Number.isFinite(probability)
                 || probability <= 0 || probability >= 1) continue;
@@ -453,6 +497,7 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
                 status: 'open',
                 profit_1u: null,
                 settled_at: null,
+                is_primary: primaryPick && pick === primaryPick ? 1 : 0,
                 created_at: createdAt
             };
             row.id = database.prematchPredictionId(row);
@@ -1180,5 +1225,6 @@ module.exports = {
     buildModelPrematchOdds,
     attachMarketEdges,
     compareTopPicks,
-    persistPrematchPredictions
+    persistPrematchPredictions,
+    selectOfficialPrematchPick
 };

@@ -319,7 +319,10 @@ function buildHistoryKeyboard(selectedDate, today) {
                     ? { text: '·', callback_data: 'historial_noop' }
                     : { text: '▶️', callback_data: `historial_date:${shiftCalendarDay(selectedDate, 1)}` }
             ],
-            [{ text: '📥 Descargar Excel (.xlsx)', callback_data: `historial_xlsx:${selectedDate}` }]
+            [
+                { text: '📥 Excel del día', callback_data: `historial_xlsx:${selectedDate}` },
+                { text: '📊 Excel completo', callback_data: 'historial_xlsx_all' }
+            ]
         ]
     };
 }

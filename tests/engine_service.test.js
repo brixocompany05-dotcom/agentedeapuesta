@@ -229,3 +229,80 @@ test('persistPrematchPredictions guarda todos los mercados, calcula cuota justa 
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('persistPrematchPredictions marca is_primary solo en el pick oficial EV+ y guarda todas las filas', async () => {
+    const captured = [];
+    const fakeDb = {
+        prematchPredictionId: database.prematchPredictionId,
+        async ensureSchemaReady() {},
+        async openDb() { return { close: async () => {} }; },
+        async insertPrematchPredictionsBatch(_conn, batchRows) {
+            captured.push(...batchRows);
+            return { changes: batchRows.length };
+        }
+    };
+    const pickFor = (market_key, selection, probability, market_odds, conviction) => ({
+        market_key, selection, probability, line: null, market_odds, conviction
+    });
+    const verdictFor = (matchId, markets) => ({
+        mode: 'prematch',
+        match_id: matchId,
+        model_version: 'multimarket-v1',
+        data_quality: 'complete',
+        match: {
+            leagueSlug: 'eng.1',
+            home: 'Arsenal',
+            away: 'Chelsea',
+            kickoff: '2026-01-02T00:00:00.000Z'
+        },
+        markets
+    });
+    const analyzed = [
+        {
+            fixture: {},
+            verdict: verdictFor('off-1', {
+                '1X2': {
+                    HOME: pickFor('1X2', 'HOME', 0.544, 1.91, 'ALTA'),
+                    AWAY: pickFor('1X2', 'AWAY', 0.3, 3.2, 'ALTA')
+                },
+                BTTS: {
+                    YES: pickFor('BTTS', 'YES', 0.7, 2.0, 'MEDIA')
+                }
+            })
+        },
+        {
+            fixture: {},
+            verdict: verdictFor('off-2', {
+                '1X2': {
+                    HOME: pickFor('1X2', 'HOME', 0.558, 1.57, 'ALTA'),
+                    AWAY: pickFor('1X2', 'AWAY', 0.95, 1.18, 'MEDIA')
+                },
+                BTTS: {
+                    YES: pickFor('BTTS', 'YES', 0.5, 3.5, 'MEDIA')
+                }
+            })
+        }
+    ];
+
+    const result = await service.persistPrematchPredictions(analyzed, {
+        db: fakeDb,
+        now: () => Date.parse('2026-01-01T00:00:00.000Z')
+    });
+
+    // Todas las filas se guardan para calibración/ML.
+    assert.equal(result.inserted, 6);
+    assert.equal(captured.length, 6);
+    const off1 = captured.filter(row => row.match_id === 'off-1');
+    const off2 = captured.filter(row => row.match_id === 'off-2');
+    assert.equal(off1.length, 3);
+    assert.equal(off2.length, 3);
+    // off-1: la ALTA EV+ (1.91 × 0.544) es la única oficial, aunque la MEDIA
+    // de BTTS tiene mayor edgePct * prob.
+    const primariasOff1 = off1.filter(row => row.is_primary === 1);
+    assert.equal(primariasOff1.length, 1);
+    assert.equal(primariasOff1[0].market, '1X2');
+    assert.equal(primariasOff1[0].selection, 'HOME');
+    assert.ok(off1.filter(row => row.is_primary !== 1).every(row => row.is_primary === 0));
+    // off-2: sin valor real (EV negativo o cuota fuera de [1.35, 2.80]) → ninguna oficial.
+    assert.ok(off2.every(row => row.is_primary === 0));
+});

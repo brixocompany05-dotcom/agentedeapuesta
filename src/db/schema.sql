@@ -205,6 +205,7 @@ CREATE TABLE IF NOT EXISTS prematch_predictions (
   settled_at        TEXT,
   closing_odds      REAL,
   clv_pct           REAL,
+  is_primary        INTEGER NOT NULL DEFAULT 0,
   created_at        TEXT NOT NULL
 );
 

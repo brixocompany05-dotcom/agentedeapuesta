@@ -158,6 +158,7 @@ const SCHEMA_COLUMNS = {
         ['settled_at', 'TEXT'],
         ['closing_odds', 'REAL'],
         ['clv_pct', 'REAL'],
+        ['is_primary', 'INTEGER NOT NULL DEFAULT 0'],
     ],
     alerts: [
         ['fair_odds', 'REAL'],

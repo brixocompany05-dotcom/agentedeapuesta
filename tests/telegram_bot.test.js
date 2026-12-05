@@ -448,12 +448,21 @@ test('/historial compara aciertos y promedio estimado de prepartido por mercado'
             void_count: 0,
             estimated_avg: 0.75
         }],
+        recentPrematchRows: [{
+            id: 'ou-won', match_id: 'ou-1', kickoff_at: '2026-12-02T23:00:00Z', home_team: 'Celta', away_team: 'Getafe',
+            market: 'OVER_UNDER', selection: 'OVER', line: 2.5, odds: 1.9, probability: 0.75, conviction: 'ALTA', status: 'won'
+        }, {
+            id: 'ou-lost', match_id: 'ou-2', kickoff_at: '2026-12-02T22:00:00Z', home_team: 'Sevilla', away_team: 'Betis',
+            market: 'OVER_UNDER', selection: 'OVER', line: 2.5, odds: 1.9, probability: 0.75, conviction: 'ALTA', status: 'lost'
+        }],
         renderHistoryPngBuffer: async input => { reportInput = input; return Buffer.from('png'); }
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
     assert.equal(harness.sentPhotos.length, 1);
     assert.equal(harness.sentPhotos[0].options.reply_markup.inline_keyboard.at(-1)[0].callback_data,
         'historial_xlsx:2026-12-02');
+    assert.deepEqual(reportInput.rows.map(row => row.id), ['ou-won', 'ou-lost']);
+    assert.equal(reportInput.summaries[0].market, 'OVER_UNDER');
     assert.equal(reportInput.summaries[0].estimated_avg, 0.75);
     const prematchSummaryQuery = harness.dbCalls.find(([kind, sql]) => kind === 'query'
         && /AS estimated_avg/.test(sql))?.[1] || '';
@@ -492,16 +501,16 @@ test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y dev
     let reportInput;
     const recentPrematchRows = [
         {
-            id: 'void-row', kickoff_at: '2026-12-03T01:00:00Z', home_team: 'Almería', away_team: 'Eibar', market: 'DNB',
-            selection: 'HOME', line: null, odds: 2.05, probability: 0.51, status: 'void'
+            id: 'void-row', match_id: 'm-void', kickoff_at: '2026-12-03T01:00:00Z', home_team: 'Almería', away_team: 'Eibar', market: 'DNB',
+            selection: 'HOME', line: null, odds: 2.05, probability: 0.51, conviction: 'MEDIA', status: 'void'
         },
         {
-            id: 'lost-row', kickoff_at: '2026-12-03T00:00:00Z', home_team: 'Celta', away_team: 'Getafe', market: 'OVER_UNDER',
-            selection: 'OVER', line: 2.5, odds: null, probability: 0.63, status: 'lost'
+            id: 'lost-row', match_id: 'm-lost', kickoff_at: '2026-12-03T00:00:00Z', home_team: 'Celta', away_team: 'Getafe', market: 'OVER_UNDER',
+            selection: 'OVER', line: 2.5, odds: 1.9, probability: 0.63, conviction: 'ALTA', status: 'lost'
         },
         {
-            id: 'won-row', kickoff_at: '2026-12-02T23:00:00Z', home_team: 'Arsenal', away_team: 'Chelsea', market: '1X2',
-            selection: 'HOME', line: null, odds: 1.4, probability: 0.74, status: 'won'
+            id: 'won-row', match_id: 'm-won', kickoff_at: '2026-12-02T23:00:00Z', home_team: 'Arsenal', away_team: 'Chelsea', market: '1X2',
+            selection: 'HOME', line: null, odds: 1.4, probability: 0.74, conviction: 'ALTA', status: 'won'
         }
     ];
     const harness = createHarness({
@@ -523,6 +532,7 @@ test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y dev
     assert.match(recentQuery, /status IN \('won', 'lost', 'void', 'open'\)/);
     assert.match(recentQuery, /DATE\(datetime\(kickoff_at, '-5 hours'\)\) = \?/);
     assert.match(recentQuery, /ORDER BY kickoff_at DESC, id DESC/);
+    assert.match(recentQuery, /match_id, conviction, is_primary/);
 
     const queryDb = new DatabaseSync(':memory:');
     try {
@@ -530,14 +540,14 @@ test('/historial lista las últimas jugadas recomendadas ganadas, perdidas y dev
             CREATE TABLE prematch_predictions (
                 id TEXT, home_team TEXT, away_team TEXT, market TEXT, selection TEXT,
                 line REAL, odds REAL, probability REAL, status TEXT, conviction TEXT,
-                settled_at TEXT, kickoff_at TEXT
+                settled_at TEXT, kickoff_at TEXT, match_id TEXT, is_primary INTEGER
             );
             INSERT INTO prematch_predictions VALUES
-                ('void-row', 'Almería', 'Eibar', 'DNB', 'HOME', NULL, 2.05, 0.51, 'void', 'MEDIA', '2026-12-03T03:00:00.000Z', '2026-12-03T01:00:00.000Z'),
-                ('lost-row', 'Celta', 'Getafe', 'OVER_UNDER', 'OVER', 2.5, NULL, 0.63, 'lost', 'ALTA', '2026-12-03T02:00:00.000Z', '2026-12-03T00:00:00.000Z'),
-                ('won-row', 'Arsenal', 'Chelsea', '1X2', 'HOME', NULL, 1.4, 0.74, 'won', 'ALTA', '2026-12-03T01:00:00.000Z', '2026-12-02T23:00:00.000Z'),
-                ('low-row', 'Descartado', 'Local', '1X2', 'HOME', NULL, 1.9, 0.99, 'won', 'BAJA', '2026-12-03T04:00:00.000Z', '2026-12-03T02:00:00.000Z'),
-                ('avoid-row', 'Evitado', 'Visitante', '1X2', 'AWAY', NULL, 2.1, 0.05, 'lost', 'EVITAR', '2026-12-03T05:00:00.000Z', '2026-12-03T03:00:00.000Z');
+                ('void-row', 'Almería', 'Eibar', 'DNB', 'HOME', NULL, 2.05, 0.51, 'void', 'MEDIA', '2026-12-03T03:00:00.000Z', '2026-12-03T01:00:00.000Z', 'm-void', 1),
+                ('lost-row', 'Celta', 'Getafe', 'OVER_UNDER', 'OVER', 2.5, 1.9, 0.63, 'lost', 'ALTA', '2026-12-03T02:00:00.000Z', '2026-12-03T00:00:00.000Z', 'm-lost', 1),
+                ('won-row', 'Arsenal', 'Chelsea', '1X2', 'HOME', NULL, 1.4, 0.74, 'won', 'ALTA', '2026-12-03T01:00:00.000Z', '2026-12-02T23:00:00.000Z', 'm-won', 1),
+                ('low-row', 'Descartado', 'Local', '1X2', 'HOME', NULL, 1.9, 0.99, 'won', 'BAJA', '2026-12-03T04:00:00.000Z', '2026-12-03T02:00:00.000Z', 'm-low', 0),
+                ('avoid-row', 'Evitado', 'Visitante', '1X2', 'AWAY', NULL, 2.1, 0.05, 'lost', 'EVITAR', '2026-12-03T05:00:00.000Z', '2026-12-03T03:00:00.000Z', 'm-avoid', 0);
         `);
         const sqlRows = queryDb.prepare(recentQuery).all('2026-12-02');
         assert.deepEqual(sqlRows.map(row => row.id), ['void-row', 'lost-row', 'won-row']);
@@ -553,8 +563,8 @@ test('/historial ofrece una imagen y el callback entrega el Excel generado en me
         prematchHistoryDates: ['2026-12-02'],
         prematchHistoryRows: [{ market: 'BTTS', won_count: 1, decided_count: 2, void_count: 0, estimated_avg: 0.7 }],
         recentPrematchRows: [{
-            id: 'row', home_team: 'Inter', away_team: 'Milan', kickoff_at: '2026-12-03T01:00:00Z',
-            market: 'BTTS', selection: 'YES', odds: 1.8, probability: 0.7, status: 'won'
+            id: 'row', match_id: 'm-row', home_team: 'Inter', away_team: 'Milan', kickoff_at: '2026-12-03T01:00:00Z',
+            market: 'BTTS', selection: 'YES', odds: 1.8, probability: 0.7, conviction: 'ALTA', status: 'won'
         }],
         renderHistoryPngBuffer: async () => Buffer.from('valid-png'),
         renderHistoryXlsxBuffer: async input => { generated.push(input); return Buffer.from('valid-xlsx'); }
@@ -567,7 +577,10 @@ test('/historial ofrece una imagen y el callback entrega el Excel generado en me
         { text: '◀️', callback_data: 'historial_date:2026-12-01' },
         { text: '📅 02/12/2026', callback_data: 'historial_cal:2026-12:2026-12-02' },
         { text: '▶️', callback_data: 'historial_date:2026-12-03' }
-    ], [{ text: '📥 Descargar Excel (.xlsx)', callback_data: 'historial_xlsx:2026-12-02' }]]);
+    ], [
+        { text: '📥 Excel del día', callback_data: 'historial_xlsx:2026-12-02' },
+        { text: '📊 Excel completo', callback_data: 'historial_xlsx_all' }
+    ]]);
     assert.equal(photo.options.reply_markup.inline_keyboard.length, 2);
     assert.ok(photo.options.reply_markup.inline_keyboard.flat().every(button =>
         !/Ayer|Hoy|Todo/.test(button.text)));
@@ -576,12 +589,62 @@ test('/historial ofrece una imagen y el callback entrega el Excel generado en me
         id: 'history-xlsx', data: 'historial_xlsx:2026-12-02', message: { chat: { id: 99 } }
     } });
     assert.equal(harness.sentDocuments.length, 1);
-    assert.equal(harness.sentDocuments[0].options.filename, 'historial_jugadas.xlsx');
+    assert.equal(harness.sentDocuments[0].options.filename, 'historial_2026-12-02.xlsx');
+    assert.equal(harness.sentDocuments[0].options.caption,
+        'Historial oficial (02/12/2026) · 1 jugadas EV+ (1 por partido).');
     assert.equal(harness.sentDocuments[0].document.toString(), 'valid-xlsx');
     assert.equal(generated.length, 1);
     assert.equal(generated[0].rows[0].id, 'row');
     assert.equal(generated[0].selectedDate, '2026-12-02');
+    assert.equal(generated[0].summaries.length, 1);
+    assert.equal(generated[0].summaries[0].market, 'BTTS');
+    assert.equal(generated[0].summaries[0].estimated_avg, 0.7);
     assert.ok(harness.dbCalls.some(call => call[0] === 'callback' && call[1] === 'history-xlsx'));
+});
+
+test('historial_xlsx_all entrega el Excel completo con solo jugadas oficiales EV+', async () => {
+    const generated = [];
+    const harness = createHarness({
+        historyRows: [],
+        prematchHistoryDates: ['2026-12-02'],
+        recentPrematchRows: [{
+            id: 'dia1', match_id: 'm-dia1', home_team: 'Inter', away_team: 'Milan', kickoff_at: '2026-12-03T01:00:00Z',
+            market: 'BTTS', selection: 'YES', odds: 1.8, probability: 0.7, conviction: 'ALTA', status: 'won'
+        }, {
+            id: 'dia2-oficial', match_id: 'm-dia2', home_team: 'Arsenal', away_team: 'Chelsea', kickoff_at: '2026-12-04T01:00:00Z',
+            market: '1X2', selection: 'HOME', odds: 1.91, probability: 0.544, conviction: 'ALTA', status: 'won'
+        }, {
+            id: 'dia2-sin-valor', match_id: 'm-dia2', home_team: 'Arsenal', away_team: 'Chelsea', kickoff_at: '2026-12-04T01:00:00Z',
+            market: 'OVER_UNDER', selection: 'OVER', line: 2.5, odds: 1.57, probability: 0.558, conviction: 'ALTA', status: 'lost'
+        }],
+        renderHistoryPngBuffer: async () => Buffer.from('valid-png'),
+        renderHistoryXlsxBuffer: async input => { generated.push(input); return Buffer.from('valid-xlsx'); }
+    });
+    await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
+    const keyboard = harness.sentPhotos.at(-1).options.reply_markup.inline_keyboard;
+    assert.deepEqual(keyboard[1], [
+        { text: '📥 Excel del día', callback_data: 'historial_xlsx:2026-12-02' },
+        { text: '📊 Excel completo', callback_data: 'historial_xlsx_all' }
+    ]);
+
+    await harness.handler({ callback_query: {
+        id: 'history-xlsx-all', data: 'historial_xlsx_all', message: { chat: { id: 99 } }
+    } });
+    assert.ok(harness.dbCalls.some(call => call[0] === 'callback' && call[1] === 'history-xlsx-all'
+        && call[2]?.text === 'Preparando el Excel completo'));
+    assert.equal(harness.sentDocuments.length, 1);
+    assert.equal(harness.sentDocuments[0].options.filename, 'historial_completo.xlsx');
+    assert.equal(harness.sentDocuments[0].options.caption,
+        'Historial oficial completo · 2 jugadas EV+ (1 por partido).');
+    assert.equal(generated.length, 1);
+    assert.equal(generated[0].allDates, true);
+    assert.deepEqual(generated[0].rows.map(row => row.id), ['dia2-oficial', 'dia1']);
+    assert.deepEqual(generated[0].summaries.map(row => row.market), ['1X2', 'BTTS']);
+    const historyQueries = harness.dbCalls.filter(([kind]) => kind === 'query')
+        .filter(([, sql]) => /SELECT id, home_team/.test(sql)).map(([, sql]) => sql);
+    assert.ok(historyQueries.length >= 2);
+    assert.doesNotMatch(historyQueries.at(-1), /DATE\(datetime\(kickoff_at, '-5 hours'\)\) = \?/);
+    assert.match(historyQueries.at(-1), /match_id, conviction, is_primary/);
 });
 
 test('/historial_date actualiza la vista diaria y confirma el callback', async () => {
@@ -591,8 +654,8 @@ test('/historial_date actualiza la vista diaria y confirma el callback', async (
         prematchHistoryDates: ['2026-12-04', '2026-12-03'],
         prematchHistoryRows: [{ market: '1X2', won_count: 1, decided_count: 1, void_count: 0, estimated_avg: 0.7 }],
         recentPrematchRows: [{
-            id: 'yesterday', kickoff_at: '2026-12-04T02:00:00Z', home_team: 'Local', away_team: 'Visita',
-            market: '1X2', selection: 'HOME', odds: 1.8, probability: 0.7, status: 'won'
+            id: 'yesterday', match_id: 'm-yesterday', kickoff_at: '2026-12-04T02:00:00Z', home_team: 'Local', away_team: 'Visita',
+            market: '1X2', selection: 'HOME', odds: 1.8, probability: 0.7, conviction: 'ALTA', status: 'won'
         }],
         renderHistoryPngBuffer: async input => { rendered.push(input); return Buffer.from('png'); }
     });
@@ -618,8 +681,8 @@ test('/historial usa un único selector y permite abrir el calendario, navegar m
         prematchHistoryDates: ['2026-12-03'],
         prematchHistoryRows: [{ market: '1X2', won_count: 1, decided_count: 1, void_count: 0, estimated_avg: 0.7 }],
         recentPrematchRows: [{
-            id: 'match', kickoff_at: '2026-12-03T20:00:00Z', home_team: 'Local', away_team: 'Visita',
-            market: '1X2', selection: 'HOME', odds: 1.8, probability: 0.7, status: 'won'
+            id: 'match', match_id: 'm-match', kickoff_at: '2026-12-03T20:00:00Z', home_team: 'Local', away_team: 'Visita',
+            market: '1X2', selection: 'HOME', odds: 1.8, probability: 0.7, conviction: 'ALTA', status: 'won'
         }],
         renderHistoryPngBuffer: async input => { rendered.push(input); return Buffer.from('png'); }
     });
@@ -629,7 +692,10 @@ test('/historial usa un único selector y permite abrir el calendario, navegar m
         { text: '◀️', callback_data: 'historial_date:2026-12-02' },
         { text: '📅 03/12/2026', callback_data: 'historial_cal:2026-12:2026-12-03' },
         { text: '▶️', callback_data: 'historial_date:2026-12-04' }
-    ], [{ text: '📥 Descargar Excel (.xlsx)', callback_data: 'historial_xlsx:2026-12-03' }]]);
+    ], [
+        { text: '📥 Excel del día', callback_data: 'historial_xlsx:2026-12-03' },
+        { text: '📊 Excel completo', callback_data: 'historial_xlsx_all' }
+    ]]);
 
     await harness.handler({ callback_query: {
         id: 'open-calendar', data: 'historial_cal:2026-12:2026-12-03',
@@ -702,6 +768,10 @@ test('/historial vuelve a texto limpio cuando el render del PNG falla', async ()
     const harness = createHarness({
         historyRows: [],
         prematchHistoryRows: [{ market: 'DNB', won_count: 0, decided_count: 0, void_count: 1, estimated_avg: null }],
+        recentPrematchRows: [{
+            id: 'dnb-void', match_id: 'm-dnb', kickoff_at: '2026-12-03T01:00:00Z', home_team: 'Almería', away_team: 'Eibar',
+            market: 'DNB', selection: 'HOME', line: null, odds: 2.05, probability: 0.51, conviction: 'MEDIA', status: 'void'
+        }],
         renderHistoryPngBuffer: async () => { throw new Error('render failed'); }
     });
     await harness.handler({ message: { chat: { id: 99 }, text: '/historial' } });
@@ -729,6 +799,16 @@ test('/historial explica claramente los mercados con todas las jugadas devueltas
             decided_count: 0,
             void_count: 2,
             estimated_avg: null
+        }],
+        recentPrematchRows: [{
+            id: 'dnb-void', match_id: 'm-dnb', kickoff_at: '2026-12-03T01:00:00Z', home_team: 'Almería', away_team: 'Eibar',
+            market: 'DNB', selection: 'HOME', line: null, odds: 2.05, probability: 0.51, conviction: 'MEDIA', status: 'void'
+        }, {
+            id: 'btts-void-1', match_id: 'm-btts-1', kickoff_at: '2026-12-02T23:00:00Z', home_team: 'Inter', away_team: 'Milan',
+            market: 'BTTS', selection: 'YES', line: null, odds: 1.8, probability: 0.7, conviction: 'ALTA', status: 'void'
+        }, {
+            id: 'btts-void-2', match_id: 'm-btts-2', kickoff_at: '2026-12-02T22:00:00Z', home_team: 'Arsenal', away_team: 'Chelsea',
+            market: 'BTTS', selection: 'YES', line: null, odds: 1.85, probability: 0.65, conviction: 'ALTA', status: 'void'
         }],
         renderHistoryPngBuffer: async input => { reportInput = input; return Buffer.from('png'); }
     });

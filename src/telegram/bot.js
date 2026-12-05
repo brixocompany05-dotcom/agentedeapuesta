@@ -739,7 +739,7 @@ function createBotHandler(dependencies = {}) {
                 ORDER BY decided_count DESC, market
             `, dateParams),
             db.query(connection, `
-                SELECT id, home_team, away_team, kickoff_at, market, selection, line, odds, probability, status
+                SELECT id, home_team, away_team, kickoff_at, market, selection, line, odds, probability, status, match_id, conviction, is_primary
                 FROM prematch_predictions
                 WHERE conviction IN ('ALTA', 'MEDIA')
                   AND status IN ('won', 'lost', 'void', 'open')
@@ -811,8 +811,10 @@ function createBotHandler(dependencies = {}) {
                 queryPrematchHistory(connection, selectedDate)
             ]);
             const rows = result.rows || [];
-            const prematchRows = prematchHistory.summary;
             const recentPrematchRows = prematchHistory.recent;
+            const primaryRows = historyReport.selectPrimaryHistoryRows(recentPrematchRows);
+            const primarySummaries = historyReport.summarizeHistoryRowsByMarket(primaryRows);
+            const prematchRows = primarySummaries;
             const lines = ['<b>Historial de aciertos</b>'];
             if (!rows.length) {
                 lines.push('Aún no hay partidos con resultado confirmado para las jugadas en vivo.');
@@ -865,10 +867,10 @@ function createBotHandler(dependencies = {}) {
                     lines.push(`- ${name}: ${won} de ${decided} ganadas (${accuracy}) · Bot estimaba: ${estimated}${voidLabel}`);
                 }
             }
-            if (recentPrematchRows.length) {
+            if (primaryRows.length) {
                 lines.push('', '<b>Jugadas del período</b>');
                 const resultIcons = { won: '✅', lost: '❌', void: '⚪', open: '🟠 PENDIENTE' };
-                for (const row of recentPrematchRows) {
+                for (const row of primaryRows) {
                     const home = String(row.home_team || 'Local');
                     const away = String(row.away_team || 'Visita');
                     const selection = selectionName({
@@ -885,7 +887,7 @@ function createBotHandler(dependencies = {}) {
             const fallbackText = lines.join('\n');
             try {
                 const image = await renderHistoryPngBuffer({
-                    rows: recentPrematchRows, summaries: prematchRows, timeZone: HISTORY_TIME_ZONE,
+                    rows: primaryRows, summaries: primarySummaries, timeZone: HISTORY_TIME_ZONE,
                     selectedDate
                 });
                 const photoOptions = {
@@ -1123,14 +1125,41 @@ function createBotHandler(dependencies = {}) {
             try {
                 await settleOldPrematchBeforeHistory(connection, selectedDate);
                 const history = await queryPrematchHistory(connection, selectedDate);
+                const primaryRows = historyReport.selectPrimaryHistoryRows(history.recent);
+                const primarySummaries = historyReport.summarizeHistoryRowsByMarket(primaryRows);
                 const document = await renderHistoryXlsxBuffer({
-                    rows: history.recent, summaries: history.summary, timeZone: HISTORY_TIME_ZONE,
+                    rows: primaryRows, summaries: primarySummaries, timeZone: HISTORY_TIME_ZONE,
                     selectedDate
                 });
                 if (typeof telegram.sendDocument !== 'function') throw new Error('telegram_send_document_unavailable');
                 await telegram.sendDocument(chatId, document, {
-                    filename: 'historial_jugadas.xlsx',
-                    caption: 'Historial de jugadas prepartido'
+                    filename: `historial_${selectedDate}.xlsx`,
+                    caption: `Historial oficial (${historyDateLabel(selectedDate)}) · ${primaryRows.length} jugadas EV+ (1 por partido).`
+                });
+            } catch (error) {
+                logError(logger, 'history_xlsx_generation_failed', error);
+                await telegram.sendMessage(chatId, 'No pude preparar el Excel del historial. Intentá nuevamente en unos minutos.');
+            } finally {
+                await connection.close();
+            }
+            return;
+        }
+        if (data === 'historial_xlsx_all') {
+            await answerCallback('Preparando el Excel completo');
+            await database.ensureSchemaSafe(db, logger);
+            const connection = await db.openDb({ readOnly: true });
+            try {
+                const history = await queryPrematchHistory(connection, null);
+                const primaryRows = historyReport.selectPrimaryHistoryRows(history.recent);
+                const primarySummaries = historyReport.summarizeHistoryRowsByMarket(primaryRows);
+                const document = await renderHistoryXlsxBuffer({
+                    rows: primaryRows, summaries: primarySummaries, timeZone: HISTORY_TIME_ZONE,
+                    allDates: true
+                });
+                if (typeof telegram.sendDocument !== 'function') throw new Error('telegram_send_document_unavailable');
+                await telegram.sendDocument(chatId, document, {
+                    filename: 'historial_completo.xlsx',
+                    caption: `Historial oficial completo · ${primaryRows.length} jugadas EV+ (1 por partido).`
                 });
             } catch (error) {
                 logError(logger, 'history_xlsx_generation_failed', error);
