@@ -141,6 +141,8 @@ const SCHEMA_COLUMNS = {
         ['settled_at', 'TEXT'],
         ['settlement_basis', 'TEXT'],
         ['profit_1u', 'REAL'],
+        ['closing_odds', 'REAL'],
+        ['clv_pct', 'REAL'],
     ],
     prematch_predictions: [
         ['line', 'REAL'],
@@ -154,6 +156,8 @@ const SCHEMA_COLUMNS = {
         ["status", "TEXT NOT NULL DEFAULT 'open'"],
         ['profit_1u', 'REAL'],
         ['settled_at', 'TEXT'],
+        ['closing_odds', 'REAL'],
+        ['clv_pct', 'REAL'],
     ],
     alerts: [
         ['fair_odds', 'REAL'],
@@ -224,7 +228,7 @@ const PREDICTIONS_COLUMNS = [
     'min_odds', 'market_odds', 'bookmaker', 'edge_pct', 'passes_context', 'passes_price',
     'verdict', 'model_version', 'reason_codes', 'context_json', 'created_at',
     'conviction', 'mode', 'reasons_json', 'status', 'settled_at',
-    'settlement_basis', 'profit_1u'
+    'settlement_basis', 'profit_1u', 'closing_odds', 'clv_pct'
 ];
 
 function alertsCreateSql(table = 'alerts') {
@@ -297,6 +301,8 @@ function predictionsCreateSql(table = 'model_predictions') {
   settled_at      TEXT,
   settlement_basis TEXT,
   profit_1u       REAL,
+  closing_odds    REAL,
+  clv_pct         REAL,
   context_json    TEXT NOT NULL,
   created_at      TEXT NOT NULL
 )`;

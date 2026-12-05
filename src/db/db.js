@@ -16,6 +16,7 @@ const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { TursoConnection } = require('./turso_backend');
 const { SCHEMA_COLUMNS, createSchemaMigrations } = require('./schema_migrations');
+const { computeClvPct } = require('../live/settlement');
 
 const ROOT = __dirname;
 const DEFAULT_DB_PATH = path.join(ROOT, 'data', 'live_analyst.sqlite');
@@ -316,15 +317,49 @@ async function getPendingPrematchPredictions(conn, cutoffIso, limit = 30, option
     `, params);
 }
 
-async function settlePrematchPrediction(conn, id, status, profit1u, settledAt) {
+/**
+ * Cuota de CIERRE (closing) para un mercado prepartido: la fila más reciente
+ * de `snapshot_markets` en fase 'closing' del mismo partido/mercado/selección
+ * y línea (tolerancia 1e-6; línea null/undefined busca 0). Null si no hay.
+ */
+async function findClosingOddsForPrematch(conn, matchId, market, selection, line) {
+    const targetLine = Number.isFinite(Number(line)) ? Number(line) : 0;
+    const row = await _get(conn, `
+        SELECT price
+        FROM snapshot_markets
+        WHERE match_id = ? AND market_phase = 'closing' AND price > 1
+          AND UPPER(market_key) = UPPER(?) AND LOWER(selection) = LOWER(?)
+          AND ABS(line - ?) < 1e-6
+        ORDER BY source_ts_utc DESC
+        LIMIT 1
+    `, [String(matchId), String(market || ''), String(selection || ''), targetLine]);
+    const price = row ? Number(row.price) : NaN;
+    return Number.isFinite(price) && price > 1 ? price : null;
+}
+
+async function settlePrematchPrediction(conn, id, status, profit1u, settledAt, clv = null) {
     if (!['won', 'lost', 'void'].includes(status)) {
         throw new Error(`invalid prematch prediction status: ${status}`);
     }
+    const closingOdds = clv && Number.isFinite(Number(clv.closingOdds)) && Number(clv.closingOdds) > 1
+        ? Number(clv.closingOdds) : null;
+    const clvPct = clv && Number.isFinite(Number(clv.clvPct)) ? Number(clv.clvPct) : null;
+    const sets = ['status = ?', 'profit_1u = ?', 'settled_at = ?'];
+    const params = [status, profit1u, String(settledAt || nowIso())];
+    if (closingOdds !== null) {
+        sets.push('closing_odds = ?');
+        params.push(closingOdds);
+    }
+    if (clvPct !== null) {
+        sets.push('clv_pct = ?');
+        params.push(clvPct);
+    }
+    params.push(String(id));
     return query(conn, `
         UPDATE prematch_predictions
-        SET status = ?, profit_1u = ?, settled_at = ?
+        SET ${sets.join(', ')}
         WHERE id = ? AND status = 'open'
-    `, [status, profit1u, String(settledAt || nowIso()), String(id)]);
+    `, params);
 }
 
 /**
@@ -638,11 +673,69 @@ async function settleFTAlerts(conn, matchId, ft90Home, ft90Away) {
     return settleOpenRowsAtFT(conn, 'alerts', 'alert_id', matchId, ft90Home, ft90Away);
 }
 
+/**
+ * CLV en vivo para las ALERTA liquidadas de un partido: busca en
+ * `snapshot_markets` (fase inplay) la cuota más tardía dentro de la ventana
+ * de 1–15 minutos posterior a la alerta CON EL MISMO MARCADOR del momento de
+ * la alerta. Así se mide el movimiento real de mercado antes de que ocurra
+ * un gol, no el precio post-gol. Persiste closing_odds/clv_pct por fila.
+ * @returns {Promise<number>} filas actualizadas
+ */
+async function backfillLiveClvForMatch(conn, matchId) {
+    const rows = await _rows(conn, `
+        SELECT prediction_id, market_key, selection, line, minute, score_home, score_away, market_odds
+        FROM model_predictions
+        WHERE match_id = ? AND verdict = 'ALERTA' AND market_odds > 1 AND closing_odds IS NULL
+    `, [String(matchId)]);
+    let updated = 0;
+    for (const row of rows || []) {
+        const lineVal = Number.isFinite(Number(row.line)) ? Number(row.line) : 0;
+        const closingRow = await _get(conn, `
+            SELECT sm.price AS price
+            FROM snapshot_markets sm
+            INNER JOIN snapshots s ON s.snapshot_id = sm.snapshot_id
+            WHERE sm.match_id = ? AND sm.market_phase = 'inplay' AND sm.price > 1
+              AND UPPER(sm.market_key) = UPPER(?) AND LOWER(sm.selection) = LOWER(?)
+              AND ABS(sm.line - ?) < 1e-6
+              AND s.minute > ? AND s.minute <= ? + 15
+              AND s.score_home = ? AND s.score_away = ?
+            ORDER BY s.minute DESC, s.captured_at_utc DESC
+            LIMIT 1
+        `, [
+            String(matchId),
+            String(row.market_key || ''),
+            String(row.selection || ''),
+            lineVal,
+            Number(row.minute),
+            Number(row.minute),
+            Number(row.score_home),
+            Number(row.score_away)
+        ]);
+        const closingOdds = closingRow ? Number(closingRow.price) : NaN;
+        if (!Number.isFinite(closingOdds) || !(closingOdds > 1)) continue;
+        const clvPct = computeClvPct(row.market_odds, closingOdds);
+        if (clvPct === null) continue;
+        const result = await query(conn, `
+            UPDATE model_predictions
+            SET closing_odds = ?, clv_pct = ?
+            WHERE prediction_id = ?
+        `, [closingOdds, clvPct, String(row.prediction_id)]);
+        updated += Number(result?.changes) || 0;
+    }
+    return updated;
+}
+
 async function settleFTModelPredictions(conn, matchId, ft90Home, ft90Away) {
     if (ft90Home === null || ft90Away === null || ft90Home === undefined || ft90Away === undefined) {
         return voidOpenModelPredictions(conn, matchId, 'ft90_missing');
     }
-    return settleOpenRowsAtFT(conn, 'model_predictions', 'prediction_id', matchId, ft90Home, ft90Away);
+    const result = await settleOpenRowsAtFT(conn, 'model_predictions', 'prediction_id', matchId, ft90Home, ft90Away);
+    try {
+        await backfillLiveClvForMatch(conn, matchId);
+    } catch (_) {
+        // El CLV es medición accesoria: nunca debe romper la liquidación FT.
+    }
+    return result;
 }
 
 async function settleHTModelPredictions(conn, matchId, htHome, htAway) {
@@ -764,6 +857,8 @@ module.exports = {
     insertPrematchPredictionsBatch,
     getPendingPrematchPredictions,
     settlePrematchPrediction,
+    findClosingOddsForPrematch,
+    backfillLiveClvForMatch,
     upsertMarket,
     ensureModelRegistry,
     getModelRegistry,

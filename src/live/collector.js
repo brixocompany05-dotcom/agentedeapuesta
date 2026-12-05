@@ -919,6 +919,7 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                         xgot_home: snapshot.xgot_home,
                         xgot_away: snapshot.xgot_away,
                         xg_source: live.adjustments?.xg_source || 'none',
+                        estimated_end_minute: live.estimated_end_minute ?? null,
                         delta_shots_home_10: snapshot.delta_shots_home_10,
                         delta_shots_away_10: snapshot.delta_shots_away_10,
                         delta_sot_home_10: snapshot.delta_sot_home_10,

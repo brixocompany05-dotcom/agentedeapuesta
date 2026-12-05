@@ -173,6 +173,8 @@ CREATE TABLE IF NOT EXISTS model_predictions (
   settled_at      TEXT,
   settlement_basis TEXT,
   profit_1u       REAL,
+  closing_odds    REAL,
+  clv_pct         REAL,
   context_json    TEXT NOT NULL,
   created_at      TEXT NOT NULL
 );
@@ -201,6 +203,8 @@ CREATE TABLE IF NOT EXISTS prematch_predictions (
   status            TEXT NOT NULL DEFAULT 'open',
   profit_1u         REAL,
   settled_at        TEXT,
+  closing_odds      REAL,
+  clv_pct           REAL,
   created_at        TEXT NOT NULL
 );
 

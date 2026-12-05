@@ -25,34 +25,80 @@ const finiteOrNull = value => value !== null && value !== undefined && value !==
     : null;
 
 /**
+ * Masa total fija de la curva estándar 0..94 (sin descuento extendido):
+ * 15×0.82 + 15×0.94 + 15×1.00 + 15×1.04 + 15×1.12 + 19×1.24 = 97.36.
+ * Los minutos extra de descuento se miden contra esta base fija para no
+ * diluirlos: un partido que termina en 99' conserva más share restante.
+ */
+const STD_TOTAL_MASS = 97.36;
+
+/**
+ * Estima el minuto de finalización real del partido (con descuento dinámico):
+ * un partido con goles, cambios, rojas, lesiones y penales errados suele
+ * terminar en 98'–101', no en 94'. En el 1T todavía no existen esos eventos
+ * del 2T, así que se devuelve el estándar 94.0.
+ *
+ * @param {{ minute?: number, scoreHome?: number, scoreAway?: number,
+ *   redCardsHome?: number, redCardsAway?: number, contextoVivo?: any }} [input]
+ * @returns {number}
+ */
+function estimateMatchEndMinute(input = {}) {
+    const m = clamp(number(input?.minute), 0, 105);
+    if (m < 45) return 94.0;
+    const cv = input?.contextoVivo || {};
+    const goals = Math.max(0, number(input?.scoreHome)) + Math.max(0, number(input?.scoreAway));
+    const subs = Math.max(0, number(cv.cambiosL)) + Math.max(0, number(cv.cambiosV));
+    const reds = Math.max(0, number(input?.redCardsHome)) + Math.max(0, number(input?.redCardsAway));
+    const injuries = Math.max(0, number(cv.lesionesL)) + Math.max(0, number(cv.lesionesV));
+    const missedPens = Math.max(0, number(cv.penalErradoL)) + Math.max(0, number(cv.penalErradoV));
+    let est = 93.0
+        + Math.min(goals, 6) * 0.45
+        + Math.min(subs, 10) * 0.25
+        + Math.min(reds, 3) * 0.80
+        + Math.min(injuries, 3) * 0.60
+        + Math.min(missedPens, 2) * 0.60;
+    if (m < 92) {
+        est = clamp(est, 92.5, 101.0);
+    } else {
+        // El partido sigue activo en 90+': nunca colapsar por debajo del minuto actual + 1.
+        est = clamp(Math.max(est, m + 1.0), 93.0, 102.0);
+    }
+    return Number(est.toFixed(1));
+}
+
+/**
  * Curva empírica no-lineal de intensidad de gol por tramo de minuto en fútbol real:
  * ~43% en el 1T (0'-45') y ~57% en el 2T (45'-94') por fatiga, cambios y descuento.
  * Evita el sesgo de decaimiento lineal que subestima goles tardíos (min 70'-90'+).
  *
+ * Con `endMinute` > 94 el último tramo (tasa 1.24) se extiende, pero la masa
+ * restante se divide SIEMPRE por `STD_TOTAL_MASS` (base estándar de 94'): los
+ * minutos extra suman intensidad real en vez de diluirse. Con el default
+ * `endMinute = 94` el comportamiento es idéntico al histórico (retrocompatible).
+ *
  * @param {number} minute
- * @returns {number} Fracción [0, 1] de los goles esperados totales aún por ocurrir
+ * @param {number} [endMinute]
+ * @returns {number} Fracción de goles esperados aún por ocurrir (puede superar 1 si hay descuento largo)
  */
-function remainingGoalShare(minute) {
-    const m = clamp(number(minute), 0, 94);
+function remainingGoalShare(minute, endMinute = 94) {
+    const safeEnd = clamp(finiteOrNull(endMinute) ?? 94, 92, 102);
+    const m = clamp(number(minute), 0, safeEnd);
     const segments = [
         { start: 0, end: 15, rate: 0.82 },
         { start: 15, end: 30, rate: 0.94 },
         { start: 30, end: 45, rate: 1.00 },
         { start: 45, end: 60, rate: 1.04 },
         { start: 60, end: 75, rate: 1.12 },
-        { start: 75, end: 94, rate: 1.24 }
+        { start: 75, end: safeEnd, rate: 1.24 }
     ];
-    let totalMass = 0;
     let remainingMass = 0;
     for (const seg of segments) {
-        const len = seg.end - seg.start;
-        totalMass += len * seg.rate;
         if (m < seg.end) {
             const remLen = seg.end - Math.max(m, seg.start);
             remainingMass += remLen * seg.rate;
         }
     }
-    return totalMass > 0 ? clamp(remainingMass / totalMass, 0, 1) : 0;
+    return clamp(remainingMass / STD_TOTAL_MASS, 0, 1.15);
 }
 
 /**
@@ -187,10 +233,17 @@ function computeCenteredPressure(side, teamPriorLambda, minute, stats, deltas) {
  * - 11 vs 10: equipo con 10 cae ~32% (0.68x) y rival sube ~28% (1.28x).
  * - 10 vs 10 (mismo número de rojas): se abren espacios para ambos (~1.05x).
  *
+ * Con `opts.lambdaHome/lambdaAway > 0` el impacto se vuelve ASIMÉTRICO:
+ * expulsar al underdog potencia más al favorito (y viceversa), y si el equipo
+ * con 10 va ganando estaciona el bus (cae más su ataque y se frena al rival);
+ * si va perdiendo deja huecos (el rival se potencia más). Sin lambdas válidas
+ * el comportamiento es EXACTAMENTE el histórico 1.28/0.68 (retrocompatible).
+ *
  * @param {number} redHome
  * @param {number} redAway
+ * @param {{ lambdaHome?: number, lambdaAway?: number, scoreHome?: number, scoreAway?: number, minute?: number }} [opts]
  */
-function redCardMultipliers(redHome, redAway) {
+function redCardMultipliers(redHome, redAway, opts = {}) {
     if (redHome === 0 && redAway === 0) return { home: 1, away: 1 };
     if (redHome === redAway) {
         const openBoost = Math.pow(1.05, Math.min(redHome, 2));
@@ -198,8 +251,42 @@ function redCardMultipliers(redHome, redAway) {
     }
     const netAdvHome = redAway - redHome;
     const sharedOpenBoost = Math.min(redHome, redAway) > 0 ? 1.03 : 1;
-    const home = (netAdvHome > 0 ? Math.pow(1.28, netAdvHome) : Math.pow(0.68, -netAdvHome)) * sharedOpenBoost;
-    const away = (netAdvHome < 0 ? Math.pow(1.28, -netAdvHome) : Math.pow(0.68, netAdvHome)) * sharedOpenBoost;
+    const lambdaHome = finiteOrNull(opts?.lambdaHome);
+    const lambdaAway = finiteOrNull(opts?.lambdaAway);
+    if (lambdaHome === null || lambdaAway === null || !(lambdaHome > 0) || !(lambdaAway > 0)) {
+        const home = (netAdvHome > 0 ? Math.pow(1.28, netAdvHome) : Math.pow(0.68, -netAdvHome)) * sharedOpenBoost;
+        const away = (netAdvHome < 0 ? Math.pow(1.28, -netAdvHome) : Math.pow(0.68, netAdvHome)) * sharedOpenBoost;
+        return { home: clamp(home, 0.35, 1.75), away: clamp(away, 0.35, 1.75) };
+    }
+
+    const absNet = Math.abs(netAdvHome);
+    const advSide = netAdvHome > 0 ? 'home' : 'away';
+    const lambdaAdv = advSide === 'home' ? lambdaHome : lambdaAway;
+    const lambdaExp = advSide === 'home' ? lambdaAway : lambdaHome;
+    const strengthLog = clamp(Math.log(lambdaAdv / lambdaExp), -0.8, 0.8);
+    let advBase = clamp(1.28 + strengthLog * 0.10, 1.18, 1.38);
+    let expBase = clamp(0.68 - strengthLog * 0.06, 0.60, 0.74);
+
+    const scoreHome = finiteOrNull(opts?.scoreHome);
+    const scoreAway = finiteOrNull(opts?.scoreAway);
+    if (scoreHome !== null && scoreAway !== null) {
+        // expLead > 0: el equipo con 10 va ganando (tiende a encerrarse atrás).
+        const expLead = advSide === 'home' ? (scoreAway - scoreHome) : (scoreHome - scoreAway);
+        const minuteVal = finiteOrNull(opts?.minute) ?? 0;
+        if (expLead > 0) {
+            const parkFactor = minuteVal >= 55 ? 1.0 : 0.5;
+            expBase *= (1 - 0.12 * parkFactor);
+            advBase *= (1 - 0.06 * parkFactor);
+        } else if (expLead < 0) {
+            // El equipo con 10 va perdiendo y deja huecos: el rival escala más.
+            advBase *= 1.04;
+        }
+    }
+
+    const advMult = Math.pow(advBase, absNet) * sharedOpenBoost;
+    const expMult = Math.pow(expBase, absNet) * sharedOpenBoost;
+    const home = advSide === 'home' ? advMult : expMult;
+    const away = advSide === 'home' ? expMult : advMult;
     return { home: clamp(home, 0.35, 1.75), away: clamp(away, 0.35, 1.75) };
 }
 
@@ -276,19 +363,37 @@ function estimateLive(context = {}) {
         return { ...prior, lambda_home_remaining: null, lambda_away_remaining: null, dataQuality: 'minimal' };
     }
 
-    const minute = clamp(number(context.minute), 0, 99);
+    const minute = clamp(number(context.minute), 0, 105);
     const scoreHome = Math.max(0, number(context.scoreHome));
     const scoreAway = Math.max(0, number(context.scoreAway));
     const redHome = Math.max(0, number(context.redCardsHome));
     const redAway = Math.max(0, number(context.redCardsAway));
-    const remaining = clamp(93.5 - minute, 0, 93.5);
-    const remainingShare = remainingGoalShare(minute);
-    const elapsedShare = clamp(1 - remainingShare, 0, 1);
+    // Fin de partido dinámico: goles/cambios/rojas/lesiones/penales errados
+    // alargan el descuento real (98'–101' en partidos trabados). El share
+    // restante usa ese fin; el pasado (elapsed) y la ventana de 10' quedan
+    // sobre la base estándar de 94 para no distorsionar el acumulado.
+    const endMinute = estimateMatchEndMinute({
+        minute,
+        scoreHome,
+        scoreAway,
+        redCardsHome: redHome,
+        redCardsAway: redAway,
+        contextoVivo: context.contextoVivo
+    });
+    const remaining = clamp(endMinute - minute, 0, endMinute);
+    const remainingShare = remainingGoalShare(minute, endMinute);
+    const elapsedShare = clamp(1 - remainingGoalShare(minute, 94), 0, 1);
 
     let homeRate = prior.lambda_home * remainingShare;
     let awayRate = prior.lambda_away * remainingShare;
 
-    const reds = redCardMultipliers(redHome, redAway);
+    const reds = redCardMultipliers(redHome, redAway, {
+        lambdaHome: prior.lambda_home,
+        lambdaAway: prior.lambda_away,
+        scoreHome,
+        scoreAway,
+        minute
+    });
     homeRate *= reds.home;
     awayRate *= reds.away;
 
@@ -311,8 +416,10 @@ function estimateLive(context = {}) {
     const xgHome365 = finiteOrNull(stats.xgHome);
     const xgAway365 = finiteOrNull(stats.xgAway);
     // Fracción real de goles esperados en los últimos 10 minutos según la
-    // propia curva no-lineal (el 2T tardío pesa más que un ritmo plano 1/9).
-    const recent10Share = Math.max(0.05, remainingGoalShare(Math.max(0, minute - 10)) - remainingGoalShare(minute));
+    // propia curva no-lineal sobre la base estándar de 94 (el 2T tardío pesa
+    // más que un ritmo plano 1/9, sin contaminar con el descuento estimado).
+    const recent10Share = Math.max(0.05,
+        remainingGoalShare(Math.max(0, minute - 10), 94) - remainingGoalShare(minute, 94));
     if (xgHome365 !== null && xgAway365 !== null) {
         const xgotHome = finiteOrNull(stats.xgotHome);
         const xgotAway = finiteOrNull(stats.xgotAway);
@@ -414,6 +521,7 @@ function estimateLive(context = {}) {
         lambda_away_remaining: clamp(awayRate, 0, 5),
         remaining_minutes: remaining,
         remaining_goal_share: Number(remainingShare.toFixed(4)),
+        estimated_end_minute: endMinute,
         liveMarketFused,
         dataQuality: prior.dataQuality === 'minimal'
             ? 'minimal'
@@ -428,6 +536,7 @@ function estimateLive(context = {}) {
             xg_mult_home: xgMultHome !== null ? Number(xgMultHome.toFixed(4)) : null,
             xg_mult_away: xgMultAway !== null ? Number(xgMultAway.toFixed(4)) : null,
             xg_source,
+            estimated_end_minute: endMinute,
             game_state_home: Number(gameState.home.toFixed(4)),
             game_state_away: Number(gameState.away.toFixed(4)),
             tactical_home: Number(tacticalHome.toFixed(4)),
@@ -441,6 +550,7 @@ function estimateLive(context = {}) {
 module.exports = {
     estimateLive,
     remainingGoalShare,
+    estimateMatchEndMinute,
     gammaPoissonXgMultiplier,
     computeCenteredPressure,
     redCardMultipliers

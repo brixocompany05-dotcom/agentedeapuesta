@@ -28,6 +28,18 @@ function _result(status, marketOdds) {
     return { status, profit_1u: null };
 }
 
+/**
+ * CLV (Closing Line Value) en %: cuánto mejoró la cuota tomada frente al
+ * cierre. Positivo = se batió al cierre (ej. tomada 2.05, cierre 1.88 → +9.04).
+ * @returns {number | null} null si alguna cuota no es finita o ≤ 1.
+ */
+function computeClvPct(takenOdds, closingOdds) {
+    const taken = _finite(takenOdds);
+    const closing = _finite(closingOdds);
+    if (taken === null || closing === null || !(taken > 1) || !(closing > 1)) return null;
+    return Number((((taken / closing) - 1) * 100).toFixed(2));
+}
+
 function _won(odds) {
     return _result('won', odds);
 }
@@ -253,12 +265,50 @@ async function settlePendingPrematchPredictions(conn, options = {}) {
                             ft90Away: away,
                             marketOdds: prediction.odds
                         });
+                    // CLV prepartido: cuota de cierre real (snapshot_markets
+                    // closing; fallback a las markets closing del summary ESPN).
+                    // Solo lectura accesoria: cualquier falla deja el CLV en null.
+                    let clvArg = null;
+                    const takenOdds = _finite(prediction.odds);
+                    if (takenOdds !== null && takenOdds > 1 && !abandoned) {
+                        let closingOdds = null;
+                        if (typeof database.findClosingOddsForPrematch === 'function') {
+                            try {
+                                closingOdds = _finite(await database.findClosingOddsForPrematch(
+                                    conn, prediction.match_id, prediction.market, prediction.selection, prediction.line));
+                            } catch (_) {
+                                closingOdds = null;
+                            }
+                        }
+                        if (!(closingOdds !== null && closingOdds > 1)) {
+                            closingOdds = null;
+                            const markets = Array.isArray(info.cuotas?.markets) ? info.cuotas.markets : null;
+                            if (markets) {
+                                const targetLine = prediction.line === null || prediction.line === undefined
+                                    ? 0 : Number(prediction.line);
+                                const hit = markets.find(m => {
+                                    if (!m || String(m.phase || '') !== 'closing') return false;
+                                    const price = _finite(m.price);
+                                    if (price === null || !(price > 1)) return false;
+                                    return String(m.market_key || '').toUpperCase() === String(prediction.market || '').toUpperCase()
+                                        && String(m.selection || '').toLowerCase() === String(prediction.selection || '').toLowerCase()
+                                        && Math.abs((_finite(m.line) ?? 0) - targetLine) < 1e-6;
+                                });
+                                closingOdds = hit ? _finite(hit.price) : null;
+                            }
+                        }
+                        if (closingOdds !== null && closingOdds > 1) {
+                            const clvPct = computeClvPct(takenOdds, closingOdds);
+                            if (clvPct !== null) clvArg = { closingOdds, clvPct };
+                        }
+                    }
                     const update = await database.settlePrematchPrediction(
                         conn,
                         prediction.id,
                         result.status,
                         result.profit_1u,
-                        new Date(nowMs).toISOString()
+                        new Date(nowMs).toISOString(),
+                        clvArg
                     );
                     summary.settled += Number(update?.changes) || 0;
                 }
@@ -286,6 +336,7 @@ module.exports = {
     settleAbandoned,
     liveGoalDelta,
     liveGoalLineMetadata,
+    computeClvPct,
     settleByMarket,
     settlePendingPrematchPredictions
 };

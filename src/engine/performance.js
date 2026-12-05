@@ -19,6 +19,8 @@ const { escapeHtml, marketName } = require('../telegram/formatter');
  * @property {string | null} [context_json]
  * @property {number | null} [odds]
  * @property {number | null} [profit_1u]
+ * @property {number | null} [closing_odds]
+ * @property {number | null} [clv_pct]
  */
 
 /** @param {unknown} value @returns {number | null} */
@@ -58,6 +60,9 @@ function summarizeRows(rows) {
     let logLossCount = 0;
     let profitSum = 0;
     let pricedCount = 0;
+    let clvCount = 0;
+    let clvSum = 0;
+    let clvBeatCount = 0;
 
     for (const row of rows) {
         const status = String(row.status || '').toLowerCase();
@@ -65,6 +70,13 @@ function summarizeRows(rows) {
         else if (status === 'lost') lost++;
         else if (status === 'void' || status === 'push') voided++;
         else continue;
+
+        const clvPctValue = toNum(row.clv_pct);
+        if (clvPctValue !== null) {
+            clvCount++;
+            clvSum += clvPctValue;
+            if (clvPctValue > 0) clvBeatCount++;
+        }
 
         if (status === 'won' || status === 'lost') {
             const p = toNum(row.probability);
@@ -109,7 +121,10 @@ function summarizeRows(rows) {
         log_loss: round(logLoss, 4),
         priced_count: pricedCount,
         profit_units: pricedCount > 0 ? round(profitSum, 3) : null,
-        roi_pct: round(roiPct, 2)
+        roi_pct: round(roiPct, 2),
+        clv_count: clvCount,
+        avg_clv_pct: clvCount > 0 ? round(clvSum / clvCount, 2) : null,
+        beat_closing_rate: clvCount > 0 ? round(clvBeatCount / clvCount, 4) : null
     };
 }
 
@@ -180,6 +195,40 @@ function computeMetrics(rows) {
         by_market: byMarket,
         calibration_buckets: calibrationBuckets
     };
+}
+
+/**
+ * Ranked Probability Score (Constantinou & Fenton, 2012) para R resultados
+ * ordenados (ej. 1X2: [pHome, pDraw, pAway]):
+ *   RPS = (1/(R-1)) · Σ_{i=0..R-2} (Σ_{j=0..i} (p_j − e_j))²
+ * Menor es mejor (0 = predicción perfecta). Normaliza si la suma está cerca
+ * de 1 (0.95–1.05); fuera de ese rango o con entradas inválidas devuelve null.
+ * @param {unknown} probs
+ * @param {unknown} actualIndex
+ * @returns {number | null} RPS redondeado a 6 decimales
+ */
+function rankedProbabilityScore(probs, actualIndex) {
+    if (!Array.isArray(probs) || probs.length < 2) return null;
+    /** @type {number[]} */
+    const values = [];
+    for (const prob of probs) {
+        const value = toNum(prob);
+        if (value === null || value < 0) return null;
+        values.push(value);
+    }
+    const sum = values.reduce((a, b) => a + b, 0);
+    if (!(sum > 0) || sum < 0.95 || sum > 1.05) return null;
+    const rounds = values.length;
+    const idx = typeof actualIndex === 'number' ? actualIndex : NaN;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= rounds) return null;
+    const normalized = values.map(value => value / sum);
+    let cumulativeDiff = 0;
+    let squaredSum = 0;
+    for (let i = 0; i < rounds - 1; i++) {
+        cumulativeDiff += normalized[i] - (i === idx ? 1 : 0);
+        squaredSum += cumulativeDiff ** 2;
+    }
+    return Number((squaredSum / (rounds - 1)).toFixed(6));
 }
 
 /**
@@ -352,12 +401,12 @@ async function queryPerformanceReport(conn, { days = 30, dbImpl = db } = {}) {
 
     const [prematchRes, liveRes, openPrematchRes, openLiveRes] = await Promise.all([
         dbImpl.query(conn, `
-            SELECT market, status, probability, p_base, ai_applied, odds, profit_1u
+            SELECT market, status, probability, p_base, ai_applied, odds, profit_1u, closing_odds, clv_pct
             FROM prematch_predictions
             ${prematchWhere}
         `, params),
         dbImpl.query(conn, `
-            SELECT market_key AS market, status, p_model AS probability, context_json, market_odds AS odds, profit_1u
+            SELECT market_key AS market, status, p_model AS probability, context_json, market_odds AS odds, profit_1u, closing_odds, clv_pct
             FROM model_predictions
             ${liveWhere}
         `, params),
@@ -434,6 +483,13 @@ function formatPerformanceMessage(report) {
         lines.push('Balance real: sin pronósticos liquidados con cuota verificada todavía.');
     }
 
+    if (overall.clv_count > 0) {
+        const avgClv = Number(overall.avg_clv_pct);
+        lines.push(
+            `CLV medio (${overall.clv_count}): <b>${avgClv >= 0 ? '+' : ''}${avgClv.toFixed(2)}%</b> (batió cierre ${fmtPct(overall.beat_closing_rate)})`
+        );
+    }
+
     if (overall.decided < 30) {
         lines.push('Nota: muestra todavía pequeña (conviene acumular al menos 100-200 jugadas cerradas).');
     } else if (overall.calibration_gap !== null) {
@@ -503,6 +559,7 @@ module.exports = {
     summarizeRows,
     computeMetrics,
     computeAiComparison,
+    rankedProbabilityScore,
     fitTemperatureScaling,
     queryPerformanceReport,
     formatPerformanceMessage
