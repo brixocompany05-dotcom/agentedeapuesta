@@ -50,6 +50,8 @@ const {
     marketPriceKey,
     cleanBookmaker,
     edgePct,
+    minAlertEdgePct,
+    fractionalKelly,
     buildMarketRows
 } = require('./collector_rows');
 
@@ -485,7 +487,14 @@ async function persist(dbConn, matchRow, snapshot, {
                         context_json: JSON.stringify(esDescartar
                             ? compactContext
                             : (market
-                                ? { ...predictionContext, market_odds: market.price, bookmaker: market.bookmaker }
+                                ? {
+                                    ...predictionContext,
+                                    market_odds: market.price,
+                                    bookmaker: market.bookmaker,
+                                    // ¼ Kelly informativo (sin columna propia):
+                                    // registra el sizing sugerido por el edge real.
+                                    kelly_quarter: fractionalKelly(evaluation.p_model, market.price)
+                                }
                                 : predictionContext)),
                         created_at: createdAt
                     };
@@ -496,7 +505,7 @@ async function persist(dbConn, matchRow, snapshot, {
                         && (evaluation.conviction || evaluation.confidence) === 'ALTA'
                         && evaluation.model_version === 'multimarket-v1'
                         && Number(market?.price) >= 1.15
-                        && (predictionRow.edge_pct === null || predictionRow.edge_pct > -8)) {
+                        && (predictionRow.edge_pct === null || predictionRow.edge_pct >= minAlertEdgePct())) {
                         const limit = await alerts.checkRateLimit(dbConn, {
                             matchId: snapshot.match_id,
                             marketKey: evaluation.market_key,
@@ -1415,6 +1424,8 @@ module.exports = {
     processLiveMatch,
     buildMarketRows,
     edgePct,
+    minAlertEdgePct,
+    fractionalKelly,
     sweepPendingAlerts,
     matchRowFromInfo,
     snapshotRowFromInfo,

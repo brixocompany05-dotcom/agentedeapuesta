@@ -473,6 +473,35 @@ function edgePct(price, pModel) {
 }
 
 /**
+ * Edge mínimo (%) exigido para crear/entregar una alerta: solo EV positivo.
+ * Se lee de `LA_MIN_ALERT_EDGE_PCT`; cualquier valor no finito usa el default
+ * histórico de la política actual: 2.0%.
+ * @param {NodeJS.ProcessEnv | Record<string, unknown>} [env]
+ * @returns {number}
+ */
+function minAlertEdgePct(env = process.env) {
+    const parsed = num(env?.LA_MIN_ALERT_EDGE_PCT);
+    return parsed !== null ? parsed : 2.0;
+}
+
+/**
+ * Kelly fraccionario (¼ por defecto) con tope de stake. Informativo:
+ * se registra en context_json sin alterar columnas de DB.
+ * @param {unknown} probability
+ * @param {unknown} decimalOdds
+ * @param {{ fraction?: number, maxStake?: number }} [opts]
+ * @returns {number | null} fracción de bankroll (0 si EV ≤ 0), null si p∉(0,1) u odds ≤ 1
+ */
+function fractionalKelly(probability, decimalOdds, { fraction = 0.25, maxStake = 0.03 } = {}) {
+    const p = num(probability);
+    const o = num(decimalOdds);
+    if (p === null || o === null || !(p > 0 && p < 1) || !(o > 1)) return null;
+    const raw = ((p * o) - 1) / (o - 1);
+    if (raw <= 0) return 0;
+    return Number(Math.min(maxStake, raw * fraction).toFixed(4));
+}
+
+/**
  * Extrae SOLO las líneas exactas que pide el modelo desde 5Dollar puro:
  *  - M1: total actual + 0.5
  *  - M2: 0.5 estricto en goal_line_half
@@ -607,5 +636,7 @@ module.exports = {
     marketPriceKey,
     cleanBookmaker,
     edgePct,
+    minAlertEdgePct,
+    fractionalKelly,
     buildMarketRows
 };

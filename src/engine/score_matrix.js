@@ -72,8 +72,11 @@ function probability(matrix, predicate) {
 /**
  * Limita el parámetro rho de Dixon-Coles para garantizar que todos los factores
  * tau(x, y) permanezcan estrictamente positivos y con medias marginales válidas.
- * Además atenúa/desactiva rho cuando el marcador en vivo ya superó el régimen
- * de marcadores bajos (0-0, 1-0, 0-1, 1-1).
+ * En vivo rho SOLO se aplica con el marcador 0-0 (currentTotal === 0), donde
+ * las 4 celdas de Dixon-Coles (0-0, 0-1, 1-0, 1-1 finales) están activas.
+ * Con currentTotal >= 1 esas celdas ya son imposibles/parciales: tau solo
+ * bajaría el 1-0 y subiría el 1-1, inflando artificialmente el empate al
+ * renormalizar. Por eso desde el primer gol (1-0/0-1 en adelante) rho = 0.
  *
  * @param {number} requestedRho
  * @param {number} homeRate
@@ -81,9 +84,8 @@ function probability(matrix, predicate) {
  * @param {number} currentTotal
  */
 function effectiveDixonColesRho(requestedRho, homeRate, awayRate, currentTotal) {
-    if (currentTotal >= 2 || requestedRho === 0) return 0;
-    const scale = currentTotal === 1 ? 0.5 : 1;
-    let rho = Math.max(-0.2, Math.min(0.2, requestedRho)) * scale;
+    if (currentTotal >= 1 || requestedRho === 0) return 0;
+    let rho = Math.max(-0.2, Math.min(0.2, requestedRho));
     const maxRate = Math.max(homeRate, awayRate);
     if (rho < 0 && maxRate > 0) {
         const lowerBound = -0.75 / maxRate;

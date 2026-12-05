@@ -54,6 +54,8 @@ function summarizeRows(rows) {
     let probCount = 0;
     let brierSum = 0;
     let brierCount = 0;
+    let logLossSum = 0;
+    let logLossCount = 0;
     let profitSum = 0;
     let pricedCount = 0;
 
@@ -72,6 +74,9 @@ function summarizeRows(rows) {
                 probCount++;
                 brierSum += (p - y) ** 2;
                 brierCount++;
+                const pClamped = Math.min(1 - 1e-6, Math.max(1e-6, p));
+                logLossSum += y === 1 ? -Math.log(pClamped) : -Math.log(1 - pClamped);
+                logLossCount++;
             }
             const profit = toNum(row.profit_1u);
             if (profit !== null) {
@@ -88,6 +93,7 @@ function summarizeRows(rows) {
         ? winRate - avgEstimated
         : null;
     const brierScore = brierCount > 0 ? brierSum / brierCount : null;
+    const logLoss = logLossCount > 0 ? logLossSum / logLossCount : null;
     const roiPct = pricedCount > 0 ? (profitSum / pricedCount) * 100 : null;
 
     return {
@@ -100,6 +106,7 @@ function summarizeRows(rows) {
         avg_estimated_prob: round(avgEstimated, 4),
         calibration_gap: round(calibrationGap, 4),
         brier_score: round(brierScore, 4),
+        log_loss: round(logLoss, 4),
         priced_count: pricedCount,
         profit_units: pricedCount > 0 ? round(profitSum, 3) : null,
         roi_pct: round(roiPct, 2)
@@ -148,10 +155,105 @@ function computeMetrics(rows) {
         };
     }).filter(bucket => bucket.decided > 0);
 
+    // ECE: error de calibración esperado, ponderado por el peso de cada bucket.
+    const eceTotalDecided = calibrationBuckets.reduce((sum, bucket) => sum + bucket.decided, 0);
+    /** @type {number | null} */
+    let ece = null;
+    if (eceTotalDecided > 0) {
+        let weightedGap = 0;
+        let incomplete = false;
+        for (const bucket of calibrationBuckets) {
+            const actual = toNum(bucket.actual_win_rate);
+            const estimated = toNum(bucket.avg_estimated_prob);
+            if (actual === null || estimated === null) {
+                incomplete = true;
+                break;
+            }
+            weightedGap += (bucket.decided / eceTotalDecided) * Math.abs(actual - estimated);
+        }
+        ece = incomplete ? null : weightedGap;
+    }
+
     return {
         ...summary,
+        ece: round(ece, 4),
         by_market: byMarket,
         calibration_buckets: calibrationBuckets
+    };
+}
+
+/**
+ * Temperature Scaling SOLO-DIAGNÓSTICO (no se aplica al motor en vivo):
+ * busca por grilla fina T ∈ [0.50, 2.50] (paso 0.01) el T que minimiza el
+ * Log Loss de p_cal = 1 / (1 + exp(-logit(p) / T)), con p acotado a
+ * [1e-5, 1 - 1e-5]. Sirve para auditar calibración cuando se junten
+ * ≥400 predicciones limpias (ej. con xG real de 365Scores).
+ * @param {SettledPredictionRow[]} rows
+ * @param {{ minSamples?: number }} [options]
+ */
+function fitTemperatureScaling(rows, { minSamples = 30 } = {}) {
+    /** @type {{ logit: number, y: number }[]} */
+    const samples = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+        const status = String(row?.status || '').toLowerCase();
+        if (status !== 'won' && status !== 'lost') continue;
+        const pRaw = toNum(row.probability);
+        if (pRaw === null || pRaw < 0 || pRaw > 1) continue;
+        const p = Math.min(1 - 1e-5, Math.max(1e-5, pRaw));
+        samples.push({ logit: Math.log(p / (1 - p)), y: status === 'won' ? 1 : 0 });
+    }
+
+    const decided = samples.length;
+    const sufficient = decided > 0 && decided >= minSamples;
+    if (!decided) {
+        return {
+            sufficient: false,
+            decided: 0,
+            temperature: null,
+            log_loss_raw: null,
+            log_loss_calibrated: null,
+            brier_raw: null,
+            brier_calibrated: null,
+            improvement_log_loss: null
+        };
+    }
+
+    const metricsAt = temperature => {
+        let logLossSum = 0;
+        let brierSum = 0;
+        for (const sample of samples) {
+            const pCal = 1 / (1 + Math.exp(-sample.logit / temperature));
+            const pClamped = Math.min(1 - 1e-6, Math.max(1e-6, pCal));
+            logLossSum += sample.y === 1 ? -Math.log(pClamped) : -Math.log(1 - pClamped);
+            brierSum += (pCal - sample.y) ** 2;
+        }
+        return {
+            logLoss: logLossSum / decided,
+            brier: brierSum / decided
+        };
+    };
+
+    const raw = metricsAt(1);
+    let bestTemperature = 1;
+    let best = raw;
+    for (let cents = 50; cents <= 250; cents++) {
+        const temperature = cents / 100;
+        const candidate = metricsAt(temperature);
+        if (candidate.logLoss < best.logLoss) {
+            best = candidate;
+            bestTemperature = temperature;
+        }
+    }
+
+    return {
+        sufficient,
+        decided,
+        temperature: Number(bestTemperature.toFixed(2)),
+        log_loss_raw: round(raw.logLoss, 4),
+        log_loss_calibrated: round(best.logLoss, 4),
+        brier_raw: round(raw.brier, 4),
+        brier_calibrated: round(best.brier, 4),
+        improvement_log_loss: round(raw.logLoss - best.logLoss, 4)
     };
 }
 
@@ -321,7 +423,7 @@ function formatPerformanceMessage(report) {
 
     lines.push(
         `Acierto global: <b>${overall.won}/${overall.decided} (${fmtPct(overall.win_rate)})</b>`,
-        `Bot estimaba: ${fmtPct(overall.avg_estimated_prob)} · Error Brier: ${overall.brier_score !== null ? overall.brier_score.toFixed(3) : 'N/D'}`
+        `Bot estimaba: ${fmtPct(overall.avg_estimated_prob)} · Error Brier: ${overall.brier_score !== null ? overall.brier_score.toFixed(3) : 'N/D'} · Log Loss: ${overall.log_loss !== null && overall.log_loss !== undefined ? Number(overall.log_loss).toFixed(3) : 'N/D'}`
     );
 
     if (overall.priced_count > 0) {
@@ -401,6 +503,7 @@ module.exports = {
     summarizeRows,
     computeMetrics,
     computeAiComparison,
+    fitTemperatureScaling,
     queryPerformanceReport,
     formatPerformanceMessage
 };

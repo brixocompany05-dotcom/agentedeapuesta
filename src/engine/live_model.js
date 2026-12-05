@@ -65,9 +65,12 @@ function remainingGoalShare(minute) {
  * @param {number} elapsedShare
  * @param {number|null} xgCumulative
  * @param {number|null} xgRecent10
+ * @param {number} [recent10Share] fracción real de goles esperados en los
+ *   últimos 10 minutos (curva no-lineal `remainingGoalShare`); default 10/90
+ *   plano para compatibilidad con llamadas de 4 argumentos.
  * @returns {number|null}
  */
-function gammaPoissonXgMultiplier(teamPriorLambda, elapsedShare, xgCumulative, xgRecent10) {
+function gammaPoissonXgMultiplier(teamPriorLambda, elapsedShare, xgCumulative, xgRecent10, recent10Share = 10 / 90) {
     if (xgCumulative === null || !(teamPriorLambda > 0.05) || elapsedShare < 0.06) return null;
     // Prior pseudo-muestra k0 = 1.35 partidos: evita sobrerreaccionar a 10 minutos,
     // pero da ~34% de peso real al xG observado al minuto 70.
@@ -76,9 +79,12 @@ function gammaPoissonXgMultiplier(teamPriorLambda, elapsedShare, xgCumulative, x
     const posteriorLambda = (k0 * teamPriorLambda + safeXg) / (k0 + elapsedShare);
     let ratio = posteriorLambda / teamPriorLambda;
 
-    // Ajuste fino por momentum xG de los últimos 10 minutos (comparado contra 1/9 del prior)
+    // Ajuste fino por momentum xG de los últimos 10 minutos, comparado contra
+    // la fracción REAL de goles esperados en esa ventana (no-lineal por tramo;
+    // plano 1/9 subestimaba la actividad esperada al final y sobreconfiaba).
     if (xgRecent10 !== null && elapsedShare >= 0.12) {
-        const exp10 = teamPriorLambda / 9;
+        const safeRecentShare = clamp(finiteOrNull(recent10Share) ?? (10 / 90), 0.04, 0.25);
+        const exp10 = teamPriorLambda * safeRecentShare;
         const recentRatio = (Math.max(0, xgRecent10) + 0.25) / (exp10 + 0.25);
         const recentTilt = 1 + Math.tanh(Math.log(clamp(recentRatio, 0.35, 3.0))) * 0.10;
         ratio *= recentTilt;
@@ -304,6 +310,9 @@ function estimateLive(context = {}) {
     let xg_source = 'none';
     const xgHome365 = finiteOrNull(stats.xgHome);
     const xgAway365 = finiteOrNull(stats.xgAway);
+    // Fracción real de goles esperados en los últimos 10 minutos según la
+    // propia curva no-lineal (el 2T tardío pesa más que un ritmo plano 1/9).
+    const recent10Share = Math.max(0.05, remainingGoalShare(Math.max(0, minute - 10)) - remainingGoalShare(minute));
     if (xgHome365 !== null && xgAway365 !== null) {
         const xgotHome = finiteOrNull(stats.xgotHome);
         const xgotAway = finiteOrNull(stats.xgotAway);
@@ -312,9 +321,9 @@ function estimateLive(context = {}) {
         const xgEfectivoHome = xgotHome !== null ? 0.75 * xgHome365 + 0.25 * xgotHome : xgHome365;
         const xgEfectivoAway = xgotAway !== null ? 0.75 * xgAway365 + 0.25 * xgotAway : xgAway365;
         xgMultHome = gammaPoissonXgMultiplier(
-            prior.lambda_home, elapsedShare, xgEfectivoHome, finiteOrNull(deltas.delta_xg_home_10));
+            prior.lambda_home, elapsedShare, xgEfectivoHome, finiteOrNull(deltas.delta_xg_home_10), recent10Share);
         xgMultAway = gammaPoissonXgMultiplier(
-            prior.lambda_away, elapsedShare, xgEfectivoAway, finiteOrNull(deltas.delta_xg_away_10));
+            prior.lambda_away, elapsedShare, xgEfectivoAway, finiteOrNull(deltas.delta_xg_away_10), recent10Share);
         // Recién etiquetar la fuente si el multiplicador realmente se calculó:
         // en minutos 1–5 elapsedShare < 0.06 y gamma devuelve null en ambos.
         if (xgMultHome !== null || xgMultAway !== null) xg_source = 'scores365';
@@ -325,15 +334,21 @@ function estimateLive(context = {}) {
         const recV = finiteOrNull(cv.peligroRec10XGV);
         const parsedShots = number(cv.rematesParsedL) + number(cv.rematesParsedV);
         if (parsedShots > 0 || (minute >= 20 && xgL !== null && xgV !== null)) {
-            xgMultHome = gammaPoissonXgMultiplier(prior.lambda_home, elapsedShare, xgL, recL);
-            xgMultAway = gammaPoissonXgMultiplier(prior.lambda_away, elapsedShare, xgV, recV);
+            xgMultHome = gammaPoissonXgMultiplier(prior.lambda_home, elapsedShare, xgL, recL, recent10Share);
+            xgMultAway = gammaPoissonXgMultiplier(prior.lambda_away, elapsedShare, xgV, recV, recent10Share);
             if (xgMultHome !== null || xgMultAway !== null) xg_source = 'espn_text';
         }
     }
 
-    // Fusión sin doble conteo: si existe xG de commentary, pesa 55% xG + 45% boxscore
-    const pressureHome = xgMultHome !== null ? (0.55 * xgMultHome + 0.45 * boxPressureHome) : boxPressureHome;
-    const pressureAway = xgMultAway !== null ? (0.55 * xgMultAway + 0.45 * boxPressureAway) : boxPressureAway;
+    // Fusión sin doble conteo: con xG de texto de ESPN se mantiene 55/45 fijo.
+    // Con xG real de 365Scores el peso crece con el minuto (0.55 → 0.75) para
+    // no duplicar la señal de tiros que ya trae el boxPressure. Sin mult por
+    // xGOT−goles: el xGOT ya entró limpio en 0.75·xG + 0.25·xGOT.
+    const xgWeight = xg_source === 'scores365'
+        ? clamp(0.55 + 0.20 * elapsedShare, 0.55, 0.75)
+        : 0.55;
+    const pressureHome = xgMultHome !== null ? (xgWeight * xgMultHome + (1 - xgWeight) * boxPressureHome) : boxPressureHome;
+    const pressureAway = xgMultAway !== null ? (xgWeight * xgMultAway + (1 - xgWeight) * boxPressureAway) : boxPressureAway;
     homeRate *= pressureHome;
     awayRate *= pressureAway;
 

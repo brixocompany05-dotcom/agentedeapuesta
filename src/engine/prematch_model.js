@@ -72,6 +72,42 @@ function powerDevig(decimalOdds) {
 }
 
 /**
+ * Shin devigging (Hyun Shin, 1993): elimina el margen asumiendo apuestas con
+ * riesgo desigual (insiders vs público), lo que corrige el sesgo
+ * favorito-underdog mejor que la división proporcional, sobre todo en 1X2
+ * con empates/underdogs largos. Con q_i = 1/o_i y S = sum(q_i):
+ *   p_i(z) = (sqrt(z^2 + 4(1-z) q_i^2 / S) - z) / (2(1-z))
+ * f(z) = sum(p_i(z)) es estrictamente decreciente en z ∈ (0,1), con
+ * f(0) = sqrt(S) > 1 y f(1-) = sum(q_i^2)/S < 1: se resuelve f(z) = 1 por
+ * bisección (32 iteraciones) y se normaliza al final.
+ *
+ * @param {number[]} decimalOdds
+ * @returns {number[]|null}
+ */
+function shinDevig(decimalOdds) {
+    if (!Array.isArray(decimalOdds) || decimalOdds.length < 2) return null;
+    if (!decimalOdds.every(o => Number.isFinite(o) && o > 1)) return null;
+    const q = decimalOdds.map(o => 1 / o);
+    const S = q.reduce((a, b) => a + b, 0);
+    if (!(S > 0)) return null;
+    if (Math.abs(S - 1) < 1e-6) return q.map(p => p / S);
+
+    const probAt = z => q.map(qi => (Math.sqrt(z * z + 4 * (1 - z) * (qi * qi) / S) - z) / (2 * (1 - z)));
+    let lo = 0;
+    let hi = 0.9999;
+    for (let i = 0; i < 32; i++) {
+        const mid = 0.5 * (lo + hi);
+        const sum = probAt(mid).reduce((a, b) => a + b, 0);
+        if (sum > 1) lo = mid;
+        else hi = mid;
+    }
+    const probs = probAt(0.5 * (lo + hi));
+    const sum = probs.reduce((a, b) => a + b, 0);
+    if (!(sum > 0)) return null;
+    return probs.map(p => p / sum);
+}
+
+/**
  * @param {any} odds
  */
 function impliedOdds(odds) {
@@ -80,7 +116,7 @@ function impliedOdds(odds) {
     const d = finite(odds.D);
     const a = finite(odds.A);
     if (h === null || d === null || a === null || !(h > 1 && d > 1 && a > 1)) return null;
-    const probs = powerDevig([h, d, a]);
+    const probs = shinDevig([h, d, a]);
     if (!probs) return null;
     return { home: probs[0], draw: probs[1], away: probs[2] };
 }
@@ -623,4 +659,4 @@ function estimatePrematch(context = {}) {
     };
 }
 
-module.exports = { estimatePrematch, fitOpeningOdds, fitLiveOdds, fitMarketOdds, impliedOdds, powerDevig };
+module.exports = { estimatePrematch, fitOpeningOdds, fitLiveOdds, fitMarketOdds, impliedOdds, powerDevig, shinDevig };

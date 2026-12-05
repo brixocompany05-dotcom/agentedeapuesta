@@ -7,12 +7,12 @@ const { estimatePrematch, fitOpeningOdds, powerDevig } = require('../src/engine/
 const { estimateLive, remainingGoalShare, computeCenteredPressure, redCardMultipliers } = require('../src/engine/live_model');
 const service = require('../src/engine/service');
 
-test('Dixon-Coles disables low-score correlation once live score >= 2 and bounds rho for high lambdas', () => {
+test('Dixon-Coles applies rho only at 0-0 (disables from the first goal on) and bounds rho for high lambdas', () => {
     const prematch = scoreMatrix(1.4, 1.1);
     assert.equal(prematch.rho_effective, -0.1);
 
     const liveOneGoal = scoreMatrix(0.8, 0.7, { scoreHome: 1, scoreAway: 0 });
-    assert.equal(liveOneGoal.rho_effective, -0.05);
+    assert.equal(liveOneGoal.rho_effective, 0);
 
     const liveHighScore = scoreMatrix(0.7, 0.6, { scoreHome: 2, scoreAway: 1 });
     assert.equal(liveHighScore.rho_effective, 0);
@@ -490,7 +490,7 @@ test('exact joint score-matrix coherence blocks contradictory scripts while allo
     assert.equal(hasOver25, true);
 });
 
-test('deliverAlert blocks live alerts with trivial odds (< 1.15) or severely negative edge (<= -8%)', async () => {
+test('deliverAlert blocks live alerts without positive EV (odds < 1.15 or edge < 2%) and delivers edge >= 2%', async () => {
     const fs = require('fs');
     const os = require('os');
     const path = require('path');
@@ -518,22 +518,31 @@ test('deliverAlert blocks live alerts with trivial odds (< 1.15) or severely neg
         });
 
         const trivial = makeRow('triv', 1.12, 0.90); // trivial odds < 1.15
-        const negEdge = makeRow('neg', 1.20, 0.72); // edge = 1.20*0.72 - 1 = -13.6% <= -8%
+        const lowEdge = makeRow('low', 2.00, 0.5075); // edge = 2.00*0.5075 - 1 = 1.5% < 2%
+        const negEdge = makeRow('neg', 1.20, 0.72); // edge = 1.20*0.72 - 1 = -13.6%
+        const goodEdge = makeRow('good', 2.00, 0.55); // edge = 2.00*0.55 - 1 = 10% >= 2%
         await db.insertAlertIfAbsent(conn, trivial);
+        await db.insertAlertIfAbsent(conn, lowEdge);
         await db.insertAlertIfAbsent(conn, negEdge);
+        await db.insertAlertIfAbsent(conn, goodEdge);
 
         let sentCalls = 0;
         const opts = {
             dryRun: false,
             token: 't',
             chatId: 'c',
+            sleepImpl: async () => {},
             fetchImpl: async () => { sentCalls++; return { ok: true, json: async () => ({ ok: true }) }; }
         };
         const r1 = await alerts.deliverAlert(conn, trivial, opts);
-        const r2 = await alerts.deliverAlert(conn, negEdge, opts);
+        const r2 = await alerts.deliverAlert(conn, lowEdge, opts);
+        const r3 = await alerts.deliverAlert(conn, negEdge, opts);
+        const r4 = await alerts.deliverAlert(conn, goodEdge, opts);
         assert.equal(r1.status, 'low_value_or_trivial_odds');
         assert.equal(r2.status, 'low_value_or_trivial_odds');
-        assert.equal(sentCalls, 0);
+        assert.equal(r3.status, 'low_value_or_trivial_odds');
+        assert.equal(r4.status, 'sent');
+        assert.equal(sentCalls, 1);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

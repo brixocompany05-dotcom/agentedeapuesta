@@ -429,7 +429,9 @@ test('lookups M1/M2 mantienen bookmaker limpio en predicciones y alertas', async
             },
             {
                 market_key: 'HT_UNDER_0_5', selection: 'under', line: 0.5,
-                p_model: 0.75, passes_context: true, verdict: 'ALERTA', confidence: 'ALTA',
+                // p_model 0.80 → edge 1.35×0.80−1 = 8% (≥2%): con la política EV+
+                // un edge de 1.25% ya no crearía alerta.
+                p_model: 0.80, passes_context: true, verdict: 'ALERTA', confidence: 'ALTA',
                 conviction: 'ALTA', mode: 'live', reasons: [], reason_codes: [],
                 model_version: 'multimarket-v1', context: {}
             }
