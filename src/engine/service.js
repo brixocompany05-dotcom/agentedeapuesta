@@ -14,9 +14,134 @@ const {
     evaluatePrematchMatchAI
 } = require('./ai_context');
 const { extraerContextoEliminatoriaESPN } = require('../providers/espn_live_parsers');
+const { canonicalCompetitionKey } = require('./ratings');
+const { derivePairFromRows, profileRowsToImpactProfiles } = require('./ratings_store');
+const { assessLineupImpact } = require('./lineup_impact');
+const { loadMlCalibration, applyMlCalibrationToVerdict } = require('./ml_calibration');
 
 const SNAPSHOT_LOOKBACK_MS = 15 * 60 * 1000;
 const FRESH_SNAPSHOT_MS = 3 * 60 * 1000;
+const ratingsCache = new Map();
+const profilesCache = new Map();
+
+function isEnvOff(name) {
+    return String(process.env[name] || '').trim() === '0';
+}
+
+function competitionKeyForServiceMatch(match = {}, context = {}) {
+    return canonicalCompetitionKey({
+        leagueSlug: match.leagueSlug || context.match?.leagueSlug || null,
+        leagueName: match.leagueName || context.match?.leagueName || null,
+        homeTeam: match.home?.name || match.homeName || null,
+        awayTeam: match.away?.name || match.awayName || null
+    });
+}
+
+async function loadRatingsPrior(match, context, dependencies = {}) {
+    try {
+        if (typeof dependencies.ratingsProvider === 'function') {
+            return await dependencies.ratingsProvider(match, context) || null;
+        }
+        if (dependencies.ratingsPrior) return dependencies.ratingsPrior;
+        if (isEnvOff('LA_RATINGS_ENABLED')) return null;
+        if (process.env.NODE_TEST_CONTEXT && !dependencies.db) return null;
+        const database = dependencies.db || db;
+        if (typeof database.getTeamRatings !== 'function') return null;
+        if (!hasLiveDatabase(database, dependencies.db)) return null;
+        const competitionKey = competitionKeyForServiceMatch(match, context);
+        const asOf = match.kickoff || new Date().toISOString();
+        const cacheKey = `${competitionKey}|${String(asOf).slice(0, 10)}`;
+        const cached = ratingsCache.get(cacheKey);
+        if (cached && Date.now() - cached.ts < 60 * 60 * 1000) return cached.value;
+        if (typeof database.ensureSchemaReady === 'function') {
+            try { await database.ensureSchemaReady(); } catch (_) {}
+        }
+        const conn = await database.openDb({ readOnly: true });
+        let pair = null;
+        try {
+            const rows = await database.getTeamRatings(conn, competitionKey, { asOf });
+            if (Array.isArray(rows) && rows.length) {
+                pair = derivePairFromRows(
+                    rows,
+                    match.home || { name: match.homeName || null },
+                    match.away || { name: match.awayName || null },
+                    competitionKey
+                );
+                if (pair) pair.competitionKey = competitionKey;
+            }
+        } finally {
+            await conn.close();
+        }
+        if (ratingsCache.size > 200) ratingsCache.clear();
+        ratingsCache.set(cacheKey, { ts: Date.now(), value: pair });
+        return pair;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function loadLineupProfiles(competitionKey, dependencies = {}) {
+    if (typeof dependencies.lineupProfilesProvider === 'function') {
+        return await dependencies.lineupProfilesProvider(competitionKey) || [];
+    }
+    if (dependencies.playerProfiles) return dependencies.playerProfiles;
+    if (isEnvOff('LA_LINEUPS_ENABLED')) return [];
+    if (process.env.NODE_TEST_CONTEXT && !dependencies.db) return [];
+    const database = dependencies.db || db;
+    if (typeof database.getPlayerProfiles !== 'function') return [];
+    if (!hasLiveDatabase(database, dependencies.db)) return [];
+    const cached = profilesCache.get(competitionKey);
+    if (cached && Date.now() - cached.ts < 60 * 60 * 1000) return cached.value;
+    const conn = await database.openDb({ readOnly: true });
+    let profiles;
+    try {
+        const rows = await database.getPlayerProfiles(conn, competitionKey);
+        profiles = profileRowsToImpactProfiles(rows);
+    } finally {
+        await conn.close();
+    }
+    if (profilesCache.size > 200) profilesCache.clear();
+    profilesCache.set(competitionKey, { ts: Date.now(), value: profiles });
+    return profiles;
+}
+
+async function loadLineupImpact(match, context, dependencies = {}, competitionKey) {
+    try {
+        const rawLineups = dependencies.lineups || context.lineups || null;
+        if (!rawLineups) return null;
+        const kickoffMs = Date.parse(match.kickoff || '');
+        if (Number.isFinite(kickoffMs)) {
+            const untilMs = kickoffMs - Date.now();
+            // Ventana prepartido amplia (45-60 min ideal): fuera de 3 h un
+            // once probable todavía no debe mover el λ.
+            if (untilMs > 3 * 60 * 60 * 1000) return null;
+        }
+        const profiles = await loadLineupProfiles(competitionKey, dependencies);
+        return assessLineupImpact(rawLineups, profiles, {
+            homeTeam: match.home || { name: match.homeName || null },
+            awayTeam: match.away || { name: match.awayName || null }
+        });
+    } catch (_) {
+        return null;
+    }
+}
+
+async function applyMlToVerdict(verdict, dependencies = {}) {
+    try {
+        const loaded = typeof dependencies.mlCalibrationProvider === 'function'
+            ? await dependencies.mlCalibrationProvider()
+            : await loadMlCalibration({
+                database: dependencies.db,
+                model: dependencies.mlModel || null,
+                mode: dependencies.mlMode || null,
+                env: dependencies.mlEnv || process.env
+            });
+        if (loaded?.model) applyMlCalibrationToVerdict(verdict, loaded.model, loaded.mode);
+        return verdict;
+    } catch (_) {
+        return verdict;
+    }
+}
 
 function snapshotToLiveStats(snapshot = {}) {
     const pairs = {
@@ -488,6 +613,12 @@ async function persistPrematchPredictions(analyzed, dependencies = {}) {
                 line_key: line === null ? -1 : line,
                 probability,
                 p_base: Number.isFinite(baseProb) && baseProb >= 0 && baseProb <= 1 ? baseProb : null,
+                p_calibrated: Number.isFinite(Number(pick.p_calibrated ?? pick.p_ml_shadow))
+                    && Number(pick.p_calibrated ?? pick.p_ml_shadow) >= 0
+                    && Number(pick.p_calibrated ?? pick.p_ml_shadow) <= 1
+                    ? Number(pick.p_calibrated ?? pick.p_ml_shadow)
+                    : null,
+                ml_model_version: verdict.ml_adjustment?.model_version || null,
                 ai_applied: verdict.ai_adjustment?.applied ? 1 : 0,
                 odds: Number.isFinite(odds) && odds > 1 ? odds : null,
                 fair_odds_market: fairOddsMarketForPick(verdict, pick),
@@ -738,6 +869,15 @@ async function persistVerdict(verdict, dependencies) {
                         ai_away_mult: verdict.ai_adjustment.away_lambda_mult,
                         ai_confidence: verdict.ai_adjustment.confidence,
                         ai_evidence: verdict.ai_adjustment.evidence || null
+                    } : {}),
+                    ...(verdict.ml_adjustment ? {
+                        ml_model: verdict.ml_adjustment.model_version || null,
+                        ml_mode: verdict.ml_adjustment.mode || null,
+                        ml_applied: Boolean(verdict.ml_adjustment.applied),
+                        p_calibrated: Number.isFinite(Number(pick.p_calibrated ?? pick.p_ml_shadow))
+                            ? Number(pick.p_calibrated ?? pick.p_ml_shadow) : null,
+                        lambda_home: verdict.expected_goals?.remaining_home ?? verdict.expected_goals?.home ?? null,
+                        lambda_away: verdict.expected_goals?.remaining_away ?? verdict.expected_goals?.away ?? null
                     } : {})
                 }),
                 created_at: new Date().toISOString()
@@ -846,6 +986,9 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     }
     const isLive = Boolean(fiveDollarFixture) || match.state === 'in';
     const prematchModelOdds = buildModelPrematchOdds(context.openingOdds, fiveDollarPrematchOdds);
+    const competitionKey = competitionKeyForServiceMatch(match, context);
+    const ratingsPrior = isLive ? null : await loadRatingsPrior(match, context, dependencies);
+    const lineupImpact = isLive ? null : await loadLineupImpact(match, context, dependencies, competitionKey);
     const prior = estimatePrematch({
         leagueSlug: match.leagueSlug || input.leagueSlug || null,
         competitionName: match.leagueName || input.leagueName || null,
@@ -854,7 +997,9 @@ async function analyzeMatch(input = {}, dependencies = {}) {
         h2h: context.h2h,
         openingOdds: prematchModelOdds,
         kickoff: match.kickoff,
-        dataQuality: context.dataQuality
+        dataQuality: context.dataQuality,
+        ratingsPrior,
+        lineupImpact
     });
 
     let scoreHome = match.scoreHome || 0;
@@ -865,7 +1010,14 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     let liveEvidence = null;
     let missingData = [];
     let availableMarketOdds = isLive ? null : mergePrematchMarketOdds(context.openingOdds, fiveDollarPrematchOdds);
-    let sourceFlags = { ...context.sourceFlags, prior: prior.source };
+    let sourceFlags = {
+        ...context.sourceFlags,
+        prior: prior.source,
+        ratings: Boolean(prior.ratingsApplied),
+        ratingsLevel: prior.ratingsLevel || null,
+        lineupConfirmed: Boolean(lineupImpact?.confirmed),
+        lineupImpact: Boolean(prior.lineupAdjustment)
+    };
     let liveInfoRef = null;
     if (isLive) {
         let snapshotData;
@@ -1100,6 +1252,9 @@ async function analyzeMatch(input = {}, dependencies = {}) {
             standings: context.standings,
             forms: context.forms,
             h2h: context.h2h,
+            historicalRatings: ratingsPrior,
+            lineupImpact,
+            lineups: context.lineups || null,
             live: liveEvidence
         }
     };
@@ -1137,6 +1292,11 @@ async function analyzeMatch(input = {}, dependencies = {}) {
     } else if (aiSignal) {
         verdict.ai_adjustment = aiSignal;
     }
+    if (ratingsPrior) verdict.historical_ratings = ratingsPrior;
+    if (lineupImpact) verdict.lineup_impact = lineupImpact;
+    if (prior.ratingsApplied) verdict.ratings_prior = prior.ratingsPrior;
+    if (prior.lineupAdjustment) verdict.lineup_adjustment = prior.lineupAdjustment;
+    await applyMlToVerdict(verdict, dependencies);
     if (!isLive && fiveDollarPrematchFixture && fiveDollarApiAvailable
         && typeof fiveDollar.obtenerCuotasMatch === 'function') {
         const currentOdds = mergePrematchMarketOdds(context.openingOdds, fiveDollarPrematchOdds);

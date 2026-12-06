@@ -931,6 +931,91 @@ function extractH2H(summary, homeTeamId, awayTeamId) {
     };
 }
 
+function _jugadorRosterESPN(player) {
+    const name = player?.athlete?.displayName || player?.athlete?.fullName || player?.displayName || '';
+    if (!name) return null;
+    return {
+        name: String(name),
+        id: player?.athlete?.id || player?.id || null,
+        position: String(player?.position?.abbreviation || player?.position?.name || ''),
+        starter: Boolean(player?.starter)
+    };
+}
+
+function _extraerLesionesESPN(summary, homeId, awayId, homeName, awayName) {
+    const injuries = [];
+    const sideForTeam = team => {
+        const teamId = team?.id || team?.teamId || null;
+        const teamName = team?.displayName || team?.name || '';
+        if (homeId && teamId && String(teamId) === String(homeId)) return 'home';
+        if (awayId && teamId && String(teamId) === String(awayId)) return 'away';
+        if (homeName && teamName && coincideNombre(homeName, teamName)) return 'home';
+        if (awayName && teamName && coincideNombre(awayName, teamName)) return 'away';
+        return null;
+    };
+    const visit = (node, sideHint, depth) => {
+        if (!node || typeof node !== 'object' || depth > 6) return;
+        if (Array.isArray(node)) {
+            for (const item of node) visit(item, sideHint, depth + 1);
+            return;
+        }
+        let side = sideHint;
+        if (node.homeAway === 'home' || node.homeAway === 'away') side = node.homeAway;
+        const byTeam = sideForTeam(node.team);
+        if (byTeam) side = byTeam;
+        const name = node.athlete?.displayName || node.athlete?.fullName || node.player?.displayName || node.displayName || null;
+        const statusText = [
+            node.status?.name, node.status, node.type?.description, node.type?.name,
+            node.injuryStatus, node.reason, node.description, node.availability
+        ].filter(value => typeof value === 'string').join(' ');
+        const looksInjury = /injur|lesion|out\b|questionable|doubtful|suspended|baja|unavailable/i.test(statusText);
+        if (name && looksInjury && side) {
+            injuries.push({
+                side,
+                name: String(name),
+                position: String(node.position?.abbreviation || node.position?.name || node.athlete?.position?.abbreviation || ''),
+                status: statusText.trim(),
+                reason: String(node.type?.description || node.reason || '')
+            });
+            return;
+        }
+        for (const value of Object.values(node)) visit(value, side, depth + 1);
+    };
+    visit(summary?.injuries, null, 0);
+    return injuries;
+}
+
+/**
+ * Alineaciones/lesiones desde el summary prematch de ESPN (sin red extra).
+ * Confirmado por lado cuando hay >=9 titulares declarados; si no, probable.
+ */
+function extraerAlineacionesPrematchESPN(summary, homeId = null, awayId = null, homeName = '', awayName = '') {
+    const rosters = Array.isArray(summary?.rosters) ? summary.rosters : [];
+    const pickRoster = wantedSide => rosters.find(r => {
+        if (r.homeAway) return r.homeAway === wantedSide;
+        const teamId = r.team?.id || r.teamId || null;
+        const expected = wantedSide === 'home' ? homeId : awayId;
+        return expected && teamId && String(teamId) === String(expected);
+    }) || null;
+    const sideInfo = roster => {
+        const players = Array.isArray(roster?.roster) ? roster.roster.map(_jugadorRosterESPN).filter(Boolean) : [];
+        const starters = players.filter(p => p.starter);
+        return {
+            confirmed: starters.length >= 9,
+            formation: String(roster?.formation || ''),
+            starters,
+            bench: players.filter(p => !p.starter)
+        };
+    };
+    const home = sideInfo(pickRoster('home'));
+    const away = sideInfo(pickRoster('away'));
+    const injuries = _extraerLesionesESPN(summary, homeId, awayId, homeName, awayName);
+    const status = home.confirmed || away.confirmed
+        ? 'confirmed'
+        : home.starters.length || away.starters.length ? 'probable' : injuries.length ? 'injuries_only' : 'unavailable';
+    return { status, home, away, injuries };
+}
+
 async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamId } = {}, options = {}) {
     if (!matchId) throw new Error('matchId is required');
     const fetchImpl = options.fetchImpl || globalThis.fetch;
@@ -988,6 +1073,13 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
         }
     } catch (_) {}
     const h2h = extractH2H(summary, resolvedHomeId, resolvedAwayId);
+    const lineups = extraerAlineacionesPrematchESPN(
+        summary,
+        resolvedHomeId,
+        resolvedAwayId,
+        home?.team?.displayName || '',
+        away?.team?.displayName || ''
+    );
     const flags = {
         summary: Boolean(summary),
         standings: entries.length > 0,
@@ -1083,6 +1175,7 @@ async function fetchPrematchContext({ matchId, leagueSlug, homeTeamId, awayTeamI
             } : null
         },
         h2h,
+        lineups,
         openingOdds,
         dataQuality: complete ? 'complete' : (hasData ? 'partial' : 'minimal'),
         sourceFlags: { ...flags, cupWithoutStandings: !bothStandings && isKnockoutCup }
@@ -1744,6 +1837,7 @@ module.exports = {
     obtenerResumenEnVivoESPN,
     obtenerTablaLigaESPN,
     fetchPrematchContext,
+    extraerAlineacionesPrematchESPN,
     describirMotivacionTabla,
     combinarCuotasConFiveDollar,
     etiquetaLigaVisible,

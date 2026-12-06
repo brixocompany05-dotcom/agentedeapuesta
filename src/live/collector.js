@@ -31,6 +31,7 @@ const { estimatePrematch } = require('../engine/prematch_model');
 const { estimateLive } = require('../engine/live_model');
 const { buildVerdict } = require('../engine/verdict');
 const { applyAiLambdaAdjustment, evaluateLiveMatchAI } = require('../engine/ai_context');
+const { loadMlCalibration, applyMlCalibrationToVerdict } = require('../engine/ml_calibration');
 const { liveGoalLineMetadata, settlePendingPrematchPredictions } = require('./settlement');
 const {
     nowIso,
@@ -878,6 +879,16 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     baseProbMap.set(`${bp.market_key}|${bp.selection}|${num(bp.line)}`, bp.probability);
                 }
             }
+            try {
+                const mlLoaded = opts.mlModel
+                    ? { model: opts.mlModel, mode: opts.mlMode || 'shadow' }
+                    : typeof opts.mlCalibrationProvider === 'function'
+                        ? await opts.mlCalibrationProvider()
+                        : !process.env.NODE_TEST_CONTEXT
+                            ? await loadMlCalibration({ database: db })
+                            : null;
+                if (mlLoaded?.model) applyMlCalibrationToVerdict(verdict, mlLoaded.model, mlLoaded.mode);
+            } catch (_) {}
             evaluations = Object.values(verdict.markets).flatMap(group => group === verdict.markets.OVER_UNDER
                 ? Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER])
                 : Object.values(group)).map(pick => {
@@ -940,6 +951,15 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                             ai_away_mult: aiSignal?.away_lambda_mult ?? null,
                             ai_confidence: aiSignal?.confidence ?? null,
                             ai_evidence: aiSignal?.evidence || null
+                        } : {}),
+                        ...(verdict.ml_adjustment ? {
+                            ml_model: verdict.ml_adjustment.model_version || null,
+                            ml_mode: verdict.ml_adjustment.mode || null,
+                            ml_applied: Boolean(verdict.ml_adjustment.applied),
+                            p_calibrated: Number.isFinite(Number(pick.p_calibrated ?? pick.p_ml_shadow))
+                                ? Number(pick.p_calibrated ?? pick.p_ml_shadow) : null,
+                            lambda_home: verdict.expected_goals?.remaining_home ?? null,
+                            lambda_away: verdict.expected_goals?.remaining_away ?? null
                         } : {})
                     },
                     model_version: verdict.model_version

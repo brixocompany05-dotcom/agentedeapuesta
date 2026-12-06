@@ -227,10 +227,18 @@ function prematchEvidenceReasons(analysisContext, match, lambdaHome, lambdaAway)
     const homeName = match?.home?.name || 'Local';
     const awayName = match?.away?.name || 'Visitante';
     const totalLambda = lambdaHome + lambdaAway;
+    const ratings = analysisContext.historicalRatings || analysisContext.ratingsPrior || null;
+    const ratingsText = ratings?.summary
+        ? ` ${ratings.summary}`
+        : ratings && finite(ratings.level) !== null
+            ? ` Ratings por rival: nivel ${ratings.level}.`
+            : '';
+    const lineup = analysisContext.lineupImpact || analysisContext.lineup || null;
+    const lineupText = lineup?.summary ? ` ${lineup.summary}.` : '';
     return [
         `Tabla: ${teamTableReason('Local', standings.home, homeName)} ${teamTableReason('Visita', standings.away, awayName)}`,
         formReason(analysisContext.forms, match),
-        `${h2hReason(analysisContext.h2h)} Goles esperados: λ ${round(lambdaHome)}-${round(lambdaAway)} (total ${round(totalLambda)}).`
+        `${h2hReason(analysisContext.h2h)}${ratingsText}${lineupText} Goles esperados: λ ${round(lambdaHome)}-${round(lambdaAway)} (total ${round(totalLambda)}).`
     ];
 }
 

@@ -567,6 +567,27 @@ function estimatePrematch(context = {}) {
         source = 'recent_form';
     }
 
+    // Fase 1: prior histórico ajustado por rival. Se mezcla con tabla/forma
+    // según el nivel de cobertura (1 = xG completo pesa más; 3 = prior débil).
+    const ratingsPriorRaw = context.ratingsPrior || context.historicalRatings || null;
+    const ratingsLambdaHome = finite(ratingsPriorRaw?.lambdaHome ?? ratingsPriorRaw?.lambda_home);
+    const ratingsLambdaAway = finite(ratingsPriorRaw?.lambdaAway ?? ratingsPriorRaw?.lambda_away);
+    const ratingsLevel = clamp(Math.trunc(finite(ratingsPriorRaw?.level) ?? 3), 1, 3);
+    let ratingsApplied = false;
+    if (ratingsLambdaHome !== null && ratingsLambdaAway !== null && ratingsLambdaHome > 0 && ratingsLambdaAway > 0) {
+        const ratingsWeight = ratingsLevel === 1 ? 0.60 : ratingsLevel === 2 ? 0.45 : 0.20;
+        if (lambdaHome !== null && lambdaAway !== null) {
+            lambdaHome = clamp((1 - ratingsWeight) * lambdaHome + ratingsWeight * ratingsLambdaHome, 0.15, 4.5);
+            lambdaAway = clamp((1 - ratingsWeight) * lambdaAway + ratingsWeight * ratingsLambdaAway, 0.15, 4.5);
+            source = `${source}_ratings`;
+        } else {
+            lambdaHome = clamp(ratingsLambdaHome, 0.15, 4.5);
+            lambdaAway = clamp(ratingsLambdaAway, 0.15, 4.5);
+            source = `historical_ratings_level${ratingsLevel}`;
+        }
+        ratingsApplied = true;
+    }
+
     // Ajuste suave por H2H (escalado según muestra, máx 7%)
     const h2h = context.h2h;
     const h2hTotal = finite(h2h?.total) || 0;
@@ -631,11 +652,30 @@ function estimatePrematch(context = {}) {
         }
     }
 
+    // Fase 2: impacto acotado de alineaciones/bajas, aplicado tras el blend de
+    // mercado para que el ajuste final respete el techo ±12% calculado fuera.
+    const lineupImpactRaw = context.lineupImpact || null;
+    const lineupMultHome = finite(lineupImpactRaw?.multiplierHome ?? lineupImpactRaw?.multiplier_home);
+    const lineupMultAway = finite(lineupImpactRaw?.multiplierAway ?? lineupImpactRaw?.multiplier_away);
+    /** @type {{ multiplierHome: number, multiplierAway: number }|null} */
+    let lineupAdjustment = null;
+    if (lambdaHome !== null && lambdaAway !== null && lineupMultHome !== null && lineupMultAway !== null) {
+        const safeHome = clamp(lineupMultHome, 0.88, 1.12);
+        const safeAway = clamp(lineupMultAway, 0.88, 1.12);
+        lambdaHome = clamp(lambdaHome * safeHome, 0.15, 4.5);
+        lambdaAway = clamp(lambdaAway * safeAway, 0.15, 4.5);
+        lineupAdjustment = {
+            multiplierHome: Number(safeHome.toFixed(4)),
+            multiplierAway: Number(safeAway.toFixed(4))
+        };
+    }
+
     if (lambdaHome !== null && lambdaAway !== null) {
         ({ home: lambdaHome, away: lambdaAway } = capExpectedTotal(lambdaHome, lambdaAway));
     }
 
-    const quality = (source.startsWith('standings') || source.startsWith('recent_form'))
+    const quality = (source.startsWith('standings') || source.startsWith('recent_form')
+        || (source.startsWith('historical_ratings') && ratingsLevel <= 2))
         && context.dataQuality === 'complete'
         ? 'complete'
         : (lambdaHome !== null ? 'partial' : 'minimal');
@@ -649,12 +689,19 @@ function estimatePrematch(context = {}) {
         dataQuality: quality,
         source,
         restAdjustment,
+        ratingsPrior: ratingsPriorRaw,
+        ratingsApplied,
+        ratingsLevel: ratingsApplied ? ratingsLevel : null,
+        lineupAdjustment,
         sourceFlags: {
             standings: haveTable,
             forms: Boolean(hRecentHome && aRecentAway),
             sos: sosApplied,
             h2h: h2hTotal >= 3,
-            openingOdds: Boolean(marketFit)
+            openingOdds: Boolean(marketFit),
+            ratings: ratingsApplied,
+            ratingsLevel: ratingsApplied ? ratingsLevel : null,
+            lineupImpact: Boolean(lineupAdjustment)
         }
     };
 }

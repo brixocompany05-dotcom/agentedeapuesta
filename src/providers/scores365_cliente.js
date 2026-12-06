@@ -19,9 +19,11 @@
 
 const { pruneMap } = require('../utils/ttl_cache');
 const { getProviderBreaker } = require('../utils/resilience');
-const { coincideNombre, esCategoriaJuvenilOReserva } = require('./espn_matching');
+const { coincideNombre, esCategoriaJuvenilOReserva, norm } = require('./espn_matching');
+const { normalizeHistoricalMatch } = require('../engine/ratings');
 
 const LIVE_GAMES_URL = 'https://webws.365scores.com/web/games/allscores/?appTypeId=5&langId=1&timezoneName=UTC&sports=1&onlyLiveGames=true';
+const ALL_GAMES_URL = 'https://webws.365scores.com/web/games/allscores/?appTypeId=5&langId=1&timezoneName=UTC&sports=1';
 const STATS_BASE_URL = 'https://webws.365scores.com/web/game/stats/?appTypeId=5&langId=1&timezoneName=UTC&games=';
 
 const TIMEOUT_MS = 3500;
@@ -460,6 +462,160 @@ async function obtenerStats365({ espnMatchId = null, homeName = '', awayName = '
     }
 }
 
+function isFinished365Game(game) {
+    const statusText = [
+        game?.status?.type, game?.status?.name, game?.status, game?.gameStatus?.type,
+        game?.gameStatus, game?.statusText, game?.state
+    ].filter(value => typeof value === 'string').join(' ');
+    if (/\b(ft|final|finished|ended|completed|cerrado|finalizado)\b/i.test(statusText)) return true;
+    if (game?.statusCode === 1 || game?.status === 1 || game?.finished === true || game?.isFinished === true) return true;
+    if (statusText) return false;
+    const start = Date.parse(game?.startTime || game?.startDate || game?.gameDate || '');
+    const hasScore = [game?.homeCompetitor?.score, game?.awayCompetitor?.score, game?.homeScore, game?.awayScore]
+        .some(value => value !== null && value !== undefined && String(value).trim() !== '');
+    return hasScore && Number.isFinite(start) && start < Date.now() - 90 * 60 * 1000;
+}
+
+function embeddedStats365(game, homeCompId, awayCompId) {
+    const candidates = [
+        game?.statistics ? { statistics: game.statistics } : null,
+        game?.gameStats ? { gameStats: game.gameStats } : null,
+        game?.stats ? { statistics: game.stats } : null
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+        const parsed = parseGameStats365(candidate, homeCompId, awayCompId);
+        if (parsed) return parsed;
+    }
+    return null;
+}
+
+/**
+ * Normaliza partidos finalizados de 365Scores (lista allscores) a la forma
+ * histórica interna. `statsByGameId` permite inyectar payloads de
+ * `/web/game/stats/` ya obtenidos por juego para adjuntar xG/xGOT.
+ */
+function parseFinishedGames365(payload, opts = {}) {
+    const games = Array.isArray(payload?.games) ? payload.games
+        : Array.isArray(payload?.data?.games) ? payload.data.games
+            : Array.isArray(payload) ? payload : [];
+    const out = [];
+    for (const game of games) {
+        if (!game || typeof game !== 'object') continue;
+        if (opts.requireFinished !== false && !isFinished365Game(game)) continue;
+        const ids = gameCompetitorIds(game);
+        const { homeName, awayName } = gameCompetitorNames(game);
+        if (!homeName || !awayName) continue;
+        let stats = embeddedStats365(game, ids.homeCompId, ids.awayCompId);
+        const statsPayload = opts.statsByGameId?.[String(ids.gameId)] || opts.statsByGameId?.[ids.gameId];
+        if (!stats && statsPayload) stats = parseGameStats365(statsPayload, ids.homeCompId, ids.awayCompId);
+        const competitionName = game.competitionDisplayName || game.competition?.name || opts.leagueName || null;
+        const country = game.competition?.countryName || game.country || opts.country || null;
+        const match = normalizeHistoricalMatch({
+            source: 'scores365',
+            sourceMatchId: ids.gameId ? String(ids.gameId) : null,
+            competitionKey: opts.competitionKey || null,
+            country,
+            leagueName: competitionName,
+            season: opts.season || game.season || null,
+            kickoffUtc: game.startTime || game.startDate || game.gameDate || game.date || null,
+            homeTeam: { id: ids.homeCompId, name: homeName },
+            awayTeam: { id: ids.awayCompId, name: awayName },
+            homeGoals: game.homeCompetitor?.score ?? game.homeCompetitor?.goals ?? game.homeScore,
+            awayGoals: game.awayCompetitor?.score ?? game.awayCompetitor?.goals ?? game.awayScore,
+            xgHome: stats?.home?.xg ?? null,
+            xgAway: stats?.away?.xg ?? null,
+            xgotHome: stats?.home?.xgot ?? null,
+            xgotAway: stats?.away?.xgot ?? null,
+            shotsHome: stats?.home?.totalShots ?? null,
+            shotsAway: stats?.away?.totalShots ?? null,
+            sotHome: stats?.home?.shotsOnTarget ?? null,
+            sotAway: stats?.away?.shotsOnTarget ?? null,
+            bigChancesHome: stats?.home?.bigChances ?? null,
+            bigChancesAway: stats?.away?.bigChances ?? null
+        });
+        if (match) out.push(match);
+    }
+    return out;
+}
+
+/**
+ * Descarga la lista allscores (sin onlyLiveGames) y devuelve solo finalizados
+ * normalizados. No bloqueante: cualquier fallo devuelve [].
+ */
+async function fetchFinishedGames365({ fromDate = null, toDate = null, fetchImpl = null, signal = null, env = process.env, statsByGameId = null, competitionKey = null, country = null, leagueName = null, season = null } = {}) {
+    try {
+        const params = new URLSearchParams();
+        if (fromDate) params.set('fromDate', String(fromDate));
+        if (toDate) params.set('toDate', String(toDate));
+        const query = params.toString();
+        const url = query ? `${ALL_GAMES_URL}&${query}` : ALL_GAMES_URL;
+        const result = await fetchJson365(url, { fetchImpl, signal, env });
+        if (!result.ok) return [];
+        return parseFinishedGames365(result.data, {
+            statsByGameId: statsByGameId || {}, competitionKey, country, leagueName, season
+        });
+    } catch (_) {
+        return [];
+    }
+}
+
+function profileEntryName(entry) {
+    return String(entry?.name || entry?.playerName || entry?.athlete?.displayName || entry?.displayName || '').trim();
+}
+
+/**
+ * Extrae perfiles individuales (xG+xA / rating) desde payloads de 365Scores
+ * con listas de jugadores. Defensivo: solo conserva entradas con nombre y al
+ * menos una métrica; calcula contributionShare por equipo si hay totales.
+ */
+function parsePlayerProfiles365(payload, opts = {}) {
+    if (!payload || typeof payload !== 'object') return [];
+    const lists = [
+        payload.players, payload.topPlayers, payload.playerStatistics, payload.statistics,
+        payload.rankings, payload.data?.players, payload.data?.topPlayers
+    ].filter(Array.isArray);
+    const entries = lists.flat();
+    const rows = [];
+    for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') continue;
+        const name = profileEntryName(entry);
+        if (!name) continue;
+        const teamName = String(entry.team?.name || entry.teamName || entry.competitor?.name || opts.teamName || '').trim();
+        const teamId = entry.team?.id || entry.teamId || entry.competitorId || opts.teamId || null;
+        const xg = parseStatNumber(entry.xg ?? entry.expectedGoals ?? entry.xG);
+        const xa = parseStatNumber(entry.xa ?? entry.expectedAssists ?? entry.xA);
+        const rating = parseStatNumber(entry.rating ?? entry.playerRating ?? entry.score);
+        if (xg === null && xa === null && rating === null) continue;
+        rows.push({
+            competitionKey: opts.competitionKey || null,
+            teamKey: teamId ? `id:${teamId}` : `name:${norm(teamName)}`,
+            teamId: teamId ? String(teamId) : null,
+            teamName: teamName || null,
+            playerKey: entry.id || entry.playerId ? String(entry.id || entry.playerId) : norm(name),
+            playerName: name,
+            position: String(entry.position?.name || entry.position || entry.posicion || ''),
+            xg,
+            xa,
+            rating,
+            contributionShare: null,
+            importance: parseStatNumber(entry.importance),
+            expectedStarter: Boolean(entry.expectedStarter ?? entry.starter),
+            season: opts.season || null
+        });
+    }
+    const totals = new Map();
+    for (const row of rows) {
+        const contrib = (row.xg || 0) + (row.xa || 0);
+        totals.set(row.teamKey, (totals.get(row.teamKey) || 0) + contrib);
+    }
+    for (const row of rows) {
+        const total = totals.get(row.teamKey) || 0;
+        const contrib = (row.xg || 0) + (row.xa || 0);
+        if (total > 0 && contrib > 0) row.contributionShare = Number((contrib / total).toFixed(4));
+    }
+    return rows;
+}
+
 function clearCaches() {
     cacheLiveGames.clear();
     cacheStatsByGame.clear();
@@ -469,6 +625,7 @@ function clearCaches() {
 
 module.exports = {
     LIVE_GAMES_URL,
+    ALL_GAMES_URL,
     STATS_BASE_URL,
     TIMEOUT_MS,
     LIVE_LIST_TTL_MS,
@@ -485,6 +642,10 @@ module.exports = {
     extractStatisticsArray,
     obtenerStats365,
     obtenerEnriquecimiento365: obtenerStats365,
+    isFinished365Game,
+    parseFinishedGames365,
+    fetchFinishedGames365,
+    parsePlayerProfiles365,
     clearCaches,
     limpiarCaches: clearCaches
 };

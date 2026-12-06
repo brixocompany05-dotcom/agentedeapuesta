@@ -206,6 +206,8 @@ CREATE TABLE IF NOT EXISTS prematch_predictions (
   closing_odds      REAL,
   clv_pct           REAL,
   is_primary        INTEGER NOT NULL DEFAULT 0,
+  p_calibrated      REAL,
+  ml_model_version  TEXT,
   created_at        TEXT NOT NULL
 );
 
@@ -291,7 +293,90 @@ CREATE TABLE IF NOT EXISTS model_registry (
   brier            REAL,
   bss              REAL,
   calibration_json TEXT,
-  active           INTEGER NOT NULL DEFAULT 0
+  active           INTEGER NOT NULL DEFAULT 0,
+  metrics_json     TEXT,
+  mode             TEXT NOT NULL DEFAULT 'shadow',
+  train_window_json TEXT
+);
+
+-- Fase 1: partidos históricos enriquecidos (365Scores/ESPN/Football-Data).
+CREATE TABLE IF NOT EXISTS historical_matches (
+  source            TEXT NOT NULL,
+  source_match_id   TEXT NOT NULL,
+  competition_key   TEXT NOT NULL,
+  country           TEXT,
+  league_slug       TEXT,
+  league_name       TEXT,
+  season            TEXT,
+  kickoff_utc       TEXT NOT NULL,
+  home_team_id      TEXT,
+  away_team_id      TEXT,
+  home_team         TEXT NOT NULL,
+  away_team         TEXT NOT NULL,
+  home_goals        INTEGER NOT NULL,
+  away_goals        INTEGER NOT NULL,
+  xg_home           REAL,
+  xg_away           REAL,
+  xgot_home         REAL,
+  xgot_away         REAL,
+  shots_home        REAL,
+  shots_away        REAL,
+  sot_home          REAL,
+  sot_away          REAL,
+  big_chances_home  REAL,
+  big_chances_away  REAL,
+  opening_home      REAL,
+  opening_draw      REAL,
+  opening_away      REAL,
+  closing_home      REAL,
+  closing_draw      REAL,
+  closing_away      REAL,
+  raw_json          TEXT,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  PRIMARY KEY (source, source_match_id)
+);
+
+-- Fase 1: ratings ajustados por rival por equipo y fecha de cálculo.
+CREATE TABLE IF NOT EXISTS team_ratings (
+  competition_key    TEXT NOT NULL,
+  team_key           TEXT NOT NULL,
+  team_id            TEXT,
+  team_name          TEXT NOT NULL,
+  as_of              TEXT NOT NULL,
+  attack_home        REAL,
+  defense_home       REAL,
+  attack_away        REAL,
+  defense_away       REAL,
+  attack_overall     REAL,
+  defense_overall    REAL,
+  elo                REAL,
+  games              INTEGER,
+  effective_games    REAL,
+  xg_coverage        REAL,
+  level              INTEGER,
+  league_home_rate   REAL,
+  league_away_rate   REAL,
+  updated_at         TEXT NOT NULL,
+  PRIMARY KEY (competition_key, team_key, as_of)
+);
+
+-- Fase 2: perfiles individuales para impacto de bajas (xG+xA / rating).
+CREATE TABLE IF NOT EXISTS player_profiles (
+  competition_key     TEXT NOT NULL,
+  team_key            TEXT NOT NULL,
+  player_key          TEXT NOT NULL,
+  player_name         TEXT NOT NULL,
+  position            TEXT,
+  xg                  REAL,
+  xa                  REAL,
+  rating              REAL,
+  contribution_share  REAL,
+  importance          REAL,
+  expected_starter    INTEGER NOT NULL DEFAULT 0,
+  season              TEXT,
+  updated_at          TEXT NOT NULL,
+  PRIMARY KEY (competition_key, player_key)
 );
 
 CREATE INDEX IF NOT EXISTS idx_snap_match_time
@@ -312,6 +397,12 @@ CREATE INDEX IF NOT EXISTS idx_alert_match
   ON alerts(match_id, market_key, created_at);
 CREATE INDEX IF NOT EXISTS idx_matches_kickoff
   ON matches(kickoff_utc, status);
+CREATE INDEX IF NOT EXISTS idx_historical_matches_comp_time
+  ON historical_matches(competition_key, kickoff_utc);
+CREATE INDEX IF NOT EXISTS idx_team_ratings_comp_asof
+  ON team_ratings(competition_key, as_of);
+CREATE INDEX IF NOT EXISTS idx_player_profiles_comp_team
+  ON player_profiles(competition_key, team_key);
 
 CREATE TABLE IF NOT EXISTS la_locks (
   lock_key    TEXT PRIMARY KEY,

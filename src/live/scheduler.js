@@ -16,6 +16,7 @@ const db = require('../db/db');
 const ESPN = require('../providers/espn_cliente');
 const predictionService = require('../engine/service');
 const collector = require('./collector');
+const { refreshAllRatings } = require('../engine/ratings_store');
 const { settlePendingPrematchPredictions } = require('./settlement');
 const { LOCK_KEY: TICK_LOCK_KEY, LOCK_TTL_MS: TICK_LOCK_TTL_MS } = require('./tick_router');
 const {
@@ -26,6 +27,8 @@ const {
     recordPrematchSyncError
 } = require('../utils/resilience');
 
+const RATINGS_LOCK_KEY = 'live_analyst_ratings_refresh';
+const RATINGS_LOCK_TTL_MS = 15 * 60 * 1000;
 const PREMATCH_LOCK_KEY = 'live_analyst_prematch_sync';
 const PREMATCH_LOCK_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_PREMATCH_INTERVAL_MIN = 180;
@@ -199,6 +202,48 @@ async function runPrematchSync(opts = {}) {
 }
 
 /**
+ * Refresco nocturno (opt-in): recalcula ratings desde historical_matches ya
+ * persistidos. No descarga red ni inventa datos; solo recomputa y persiste.
+ * @param {any} [opts]
+ */
+async function runRatingsRefresh(opts = {}) {
+    const started = Date.now();
+    const database = opts.db || db;
+    const logger = opts.logger || console;
+    const ownerId = crypto.randomUUID();
+    /** @type {any} */
+    let conn = null;
+    let acquired = false;
+    try {
+        conn = await database.openDb();
+        acquired = await database.acquireLock(conn, RATINGS_LOCK_KEY, ownerId, RATINGS_LOCK_TTL_MS);
+        if (!acquired) return { ok: true, skipped: true, reason: 'lock_active', duration_ms: Date.now() - started };
+        const results = typeof opts.refreshAll === 'function'
+            ? await opts.refreshAll(conn)
+            : await refreshAllRatings(database, conn, { asOf: opts.asOf || new Date().toISOString() });
+        const summary = {
+            ok: true,
+            skipped: false,
+            competitions: results.length,
+            teams: results.reduce((sum, r) => sum + (Number(r.teams) || 0), 0),
+            matches: results.reduce((sum, r) => sum + (Number(r.matches) || 0), 0),
+            duration_ms: Date.now() - started
+        };
+        logEvent(logger, 'info', 'ratings_refresh_complete', summary);
+        return summary;
+    } catch (error) {
+        logEvent(logger, 'error', 'ratings_refresh_failed', {
+            error: error instanceof Error ? error.message : String(error),
+            duration_ms: Date.now() - started
+        });
+        throw error;
+    } finally {
+        if (conn && acquired) { try { await database.releaseLock(conn, RATINGS_LOCK_KEY, ownerId); } catch (_) {} }
+        if (conn) { try { await conn.close(); } catch (_) {} }
+    }
+}
+
+/**
  * Crea un planificador interno sin solapamiento para ticks en vivo y
  * sincronización periódica de previas.
  * @param {any} [opts]
@@ -208,8 +253,16 @@ function createInternalScheduler(opts = {}) {
     const runCollectorOnce = opts.runOnce || collector.runOnce;
     const nextInterval = opts.nextIntervalMs || collector.nextIntervalMs;
     const runPrematch = opts.runPrematchSync || (() => runPrematchSync({ db: database, logger }));
+    const runRatings = opts.runRatingsRefresh || (() => runRatingsRefresh({ db: database, logger }));
     const logger = opts.logger || console;
     const env = opts.env || process.env;
+    const ratingsRefreshEnabled = opts.ratingsRefreshEnabled === true
+        || String(env.LA_RATINGS_REFRESH_ENABLED || '') === '1';
+    const ratingsRefreshIntervalMs = Math.max(
+        60_000,
+        Number(opts.ratingsRefreshIntervalMs
+            ?? (Number(env.LA_RATINGS_REFRESH_INTERVAL_MIN) || 1440) * 60_000)
+    );
     const initialDelayMs = Math.max(0, Number(opts.initialDelayMs ?? 15_000));
     const errorBackoffMs = Math.max(100, Number(opts.errorBackoffMs ?? 120_000));
     const prematchIntervalMs = Math.max(
@@ -225,6 +278,7 @@ function createInternalScheduler(opts = {}) {
     /** @type {Promise<unknown> | null} */
     let activeCycle = null;
     let lastPrematchRunAt = 0;
+    let lastRatingsRunAt = 0;
 
     async function executeLiveCycle() {
         if (String(env.LA_ENABLED || '1') === '0') {
@@ -274,6 +328,16 @@ function createInternalScheduler(opts = {}) {
                 await runPrematch();
             } catch (error) {
                 logEvent(logger, 'error', 'scheduler_prematch_sync_failed', {
+                    error: error instanceof Error ? error.message : String(error)
+                });
+            }
+        }
+        if (ratingsRefreshEnabled && (Date.now() - lastRatingsRunAt) >= ratingsRefreshIntervalMs) {
+            lastRatingsRunAt = Date.now();
+            try {
+                await runRatings();
+            } catch (error) {
+                logEvent(logger, 'error', 'scheduler_ratings_refresh_failed', {
                     error: error instanceof Error ? error.message : String(error)
                 });
             }
@@ -335,7 +399,10 @@ function createInternalScheduler(opts = {}) {
             running,
             in_flight: Boolean(activeCycle),
             prematch_interval_min: Math.round(prematchIntervalMs / 60_000),
-            last_prematch_run_at: lastPrematchRunAt ? new Date(lastPrematchRunAt).toISOString() : null
+            last_prematch_run_at: lastPrematchRunAt ? new Date(lastPrematchRunAt).toISOString() : null,
+            ratings_refresh_enabled: ratingsRefreshEnabled,
+            ratings_refresh_interval_min: Math.round(ratingsRefreshIntervalMs / 60_000),
+            last_ratings_refresh_at: lastRatingsRunAt ? new Date(lastRatingsRunAt).toISOString() : null
         };
     }
 
@@ -348,7 +415,9 @@ function createInternalScheduler(opts = {}) {
 }
 
 module.exports = {
+    RATINGS_LOCK_KEY,
     PREMATCH_LOCK_KEY,
+    runRatingsRefresh,
     PREMATCH_LOCK_TTL_MS,
     isUpcomingPrematch,
     runPrematchSync,

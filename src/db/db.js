@@ -383,6 +383,165 @@ async function getModelRegistry(conn, version) {
     return _get(conn, 'SELECT * FROM model_registry WHERE model_version = ?', [String(version)]);
 }
 
+function upsertStatement(table, row, conflictCols) {
+    const cols = Object.keys(row).filter(k => row[k] !== undefined);
+    if (!cols.length) throw new Error(`upsert ${table}: fila vacía`);
+    const placeholders = cols.map(() => '?').join(', ');
+    const updates = cols
+        .filter(c => !conflictCols.includes(c))
+        .map(c => `${c} = excluded.${c}`)
+        .join(', ');
+    return {
+        sql: `INSERT INTO ${table} (${cols.join(', ')}) VALUES (${placeholders})
+              ON CONFLICT(${conflictCols.join(', ')}) DO UPDATE SET ${updates}`,
+        args: cols.map(c => _clean(row[c]))
+    };
+}
+
+async function upsertMany(conn, table, rows, conflictCols) {
+    const list = (Array.isArray(rows) ? rows : []).filter(row => row && typeof row === 'object');
+    if (!list.length) return { changes: 0 };
+    const statements = list.map(row => upsertStatement(table, row, conflictCols));
+    if (conn.kind === 'turso' && typeof conn.batch === 'function') {
+        let changes = 0;
+        for (let i = 0; i < statements.length; i += 200) {
+            const result = await conn.batch(statements.slice(i, i + 200), 'write');
+            changes += Number(result?.changes) || 0;
+        }
+        return { changes };
+    }
+    return withTransaction(conn, async () => {
+        let changes = 0;
+        for (const statement of statements) {
+            const result = await query(conn, statement.sql, statement.args);
+            changes += Number(result?.changes) || 0;
+        }
+        return { changes };
+    });
+}
+
+async function upsertHistoricalMatches(conn, rows) {
+    const now = nowIso();
+    const normalized = (Array.isArray(rows) ? rows : []).map(row => ({
+        ...row,
+        created_at: row.created_at || now,
+        updated_at: now
+    }));
+    return upsertMany(conn, 'historical_matches', normalized, ['source', 'source_match_id']);
+}
+
+async function getHistoricalMatches(conn, competitionKey = null, options = {}) {
+    const clauses = [];
+    const params = [];
+    if (competitionKey) { clauses.push('competition_key = ?'); params.push(String(competitionKey)); }
+    if (options.before) { clauses.push('kickoff_utc < ?'); params.push(String(options.before)); }
+    if (options.after) { clauses.push('kickoff_utc >= ?'); params.push(String(options.after)); }
+    const safeLimit = Math.max(1, Math.min(200000, Math.trunc(Number(options.limit) || 100000)));
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    return _rows(conn, `
+        SELECT * FROM historical_matches
+        ${where}
+        ORDER BY kickoff_utc ASC
+        LIMIT ${safeLimit}
+    `, params);
+}
+
+async function listHistoricalCompetitionKeys(conn) {
+    const rows = await _rows(conn, `
+        SELECT competition_key, COUNT(*) AS n
+        FROM historical_matches
+        GROUP BY competition_key
+        ORDER BY competition_key ASC
+    `);
+    return rows.map(row => String(row.competition_key));
+}
+
+async function upsertTeamRatings(conn, rows) {
+    const now = nowIso();
+    const normalized = (Array.isArray(rows) ? rows : []).map(row => ({
+        ...row,
+        updated_at: row.updated_at || now
+    }));
+    return upsertMany(conn, 'team_ratings', normalized, ['competition_key', 'team_key', 'as_of']);
+}
+
+async function getTeamRatings(conn, competitionKey, options = {}) {
+    const asOf = options.asOf ? String(options.asOf) : null;
+    const cutoff = asOf || '9999-12-31T23:59:59.999Z';
+    const latest = await _get(conn, `
+        SELECT MAX(as_of) AS as_of FROM team_ratings
+        WHERE competition_key = ? AND as_of <= ?
+    `, [String(competitionKey), cutoff]);
+    if (!latest?.as_of) return [];
+    return _rows(conn, `
+        SELECT * FROM team_ratings
+        WHERE competition_key = ? AND as_of = ?
+        ORDER BY team_name ASC
+    `, [String(competitionKey), String(latest.as_of)]);
+}
+
+async function upsertPlayerProfiles(conn, rows) {
+    const now = nowIso();
+    const normalized = (Array.isArray(rows) ? rows : []).map(row => ({
+        ...row,
+        expected_starter: row.expected_starter || row.expectedStarter ? 1 : 0,
+        updated_at: row.updated_at || now
+    }));
+    return upsertMany(conn, 'player_profiles', normalized, ['competition_key', 'player_key']);
+}
+
+async function getPlayerProfiles(conn, competitionKey, teamKey = null) {
+    if (teamKey) {
+        return _rows(conn, `
+            SELECT * FROM player_profiles
+            WHERE competition_key = ? AND team_key = ?
+            ORDER BY COALESCE(contribution_share, 0) DESC, player_name ASC
+        `, [String(competitionKey), String(teamKey)]);
+    }
+    return _rows(conn, `
+        SELECT * FROM player_profiles
+        WHERE competition_key = ?
+        ORDER BY team_key ASC, COALESCE(contribution_share, 0) DESC, player_name ASC
+    `, [String(competitionKey)]);
+}
+
+async function upsertModelVersion(conn, row) {
+    const cols = Object.keys(row).filter(k => row[k] !== undefined);
+    const updates = cols
+        .filter(c => c !== 'model_version')
+        .map(c => `${c} = excluded.${c}`)
+        .join(', ');
+    const sql = `INSERT INTO model_registry (${cols.join(', ')})
+                 VALUES (${cols.map(() => '?').join(', ')})
+                 ON CONFLICT(model_version) DO UPDATE SET ${updates}`;
+    return query(conn, sql, cols.map(c => _clean(row[c])));
+}
+
+async function getLatestModelVersion(conn) {
+    return _get(conn, `
+        SELECT * FROM model_registry
+        ORDER BY created_at DESC, model_version DESC
+        LIMIT 1
+    `);
+}
+
+async function getActiveModelVersion(conn) {
+    return _get(conn, `
+        SELECT * FROM model_registry
+        WHERE active = 1
+        ORDER BY created_at DESC, model_version DESC
+        LIMIT 1
+    `);
+}
+
+async function setModelVersionActive(conn, version, active = true, mode = null) {
+    const sets = ['active = ?'];
+    const params = [active ? 1 : 0];
+    if (mode) { sets.push('mode = ?'); params.push(String(mode)); }
+    params.push(String(version));
+    return query(conn, `UPDATE model_registry SET ${sets.join(', ')} WHERE model_version = ?`, params);
+}
+
 /** Inserta una alerta solo si su alert_id determinístico no existe. */
 async function insertAlertIfAbsent(conn, row) {
     const cols = Object.keys(row).filter(k => row[k] !== undefined);
@@ -871,6 +1030,17 @@ module.exports = {
     upsertMarket,
     ensureModelRegistry,
     getModelRegistry,
+    upsertHistoricalMatches,
+    getHistoricalMatches,
+    listHistoricalCompetitionKeys,
+    upsertTeamRatings,
+    getTeamRatings,
+    upsertPlayerProfiles,
+    getPlayerProfiles,
+    upsertModelVersion,
+    getLatestModelVersion,
+    getActiveModelVersion,
+    setModelVersionActive,
     insertAlertIfAbsent,
     getAlert,
     getLastAlertAt,
