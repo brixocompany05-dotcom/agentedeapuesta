@@ -422,7 +422,8 @@ test('train_ml_shadow --kind live no falla por readOnly (BD temporal)', () => {
     delete env.LA_TURSO_AUTH_TOKEN;
     try {
         const script = fs.readFileSync(path.join(ROOT, 'scripts/train_ml_shadow.js'), 'utf8');
-        assert.ok(!script.includes('readOnly: true'));
+        assert.ok(script.includes('const loadConn = await db.openDb()'));
+        assert.ok(!script.includes("kind === 'live' ? await db.openDb({ readOnly: true })"));
         const res = spawnSync(process.execPath, ['scripts/train_ml_shadow.js', '--kind', 'live'], {
             cwd: ROOT,
             encoding: 'utf8',

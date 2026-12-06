@@ -78,29 +78,43 @@ async function main() {
     const model = trainCalibrationModel(rows, { kind, modelVersion: version });
     debugStage('train:done');
     const now = new Date().toISOString();
-    const conn = await db.openDb();
-    debugStage('write:open');
-    try {
-        await db.upsertModelVersion(conn, {
-            model_version: version,
-            created_at: now,
-            train_n: rows.length,
-            params_json: JSON.stringify(model),
-            calibration_json: JSON.stringify(model),
-            brier: evaluation.calibrated?.brier ?? null,
-            bss: null,
-            active: 0,
-            mode: 'shadow',
-            metrics_json: JSON.stringify({ ...evaluation, gate }),
-            train_window_json: JSON.stringify({ kind, rows: rows.length, createdAt: now })
-        });
-        console.log(JSON.stringify({
-            modelVersion: version, kind, mode: 'shadow',
-            trainRows: rows.length, evaluation, promotionGate: gate
-        }, null, 2));
-    } finally {
-        await conn.close();
+    // En Turso se reabre liviano (sin re-migrar el esquema, ya hecho al cargar):
+    // la segunda migración completa tras minutos de CPU disparaba fetch failed.
+    const isTursoEnv = Boolean(process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN);
+    const writeOpts = isTursoEnv ? { readOnly: true } : {};
+    const modelRow = {
+        model_version: version,
+        created_at: now,
+        train_n: rows.length,
+        params_json: JSON.stringify(model),
+        calibration_json: JSON.stringify(model),
+        brier: evaluation.calibrated?.brier ?? null,
+        bss: null,
+        active: 0,
+        mode: 'shadow',
+        metrics_json: JSON.stringify({ ...evaluation, gate }),
+        train_window_json: JSON.stringify({ kind, rows: rows.length, createdAt: now })
+    };
+    let lastWriteError = null;
+    let written = false;
+    for (let attempt = 1; attempt <= 3 && !written; attempt++) {
+        const conn = await db.openDb(writeOpts);
+        debugStage(`write:open:${attempt}`);
+        try {
+            await db.upsertModelVersion(conn, modelRow);
+            written = true;
+            console.log(JSON.stringify({
+                modelVersion: version, kind, mode: 'shadow',
+                trainRows: rows.length, evaluation, promotionGate: gate
+            }, null, 2));
+        } catch (error) {
+            lastWriteError = error;
+            debugStage(`write:retry:${attempt}`);
+        } finally {
+            try { await conn.close(); } catch (_) {}
+        }
     }
+    if (!written) throw lastWriteError;
 }
 
 main().catch(error => {
