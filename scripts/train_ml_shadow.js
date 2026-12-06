@@ -23,6 +23,10 @@ function argValue(name) {
     return idx >= 0 ? process.argv[idx + 1] : null;
 }
 
+function debugStage(stage) {
+    if (process.env.LA_TRAIN_DEBUG) console.error(`[train] ${stage} ${new Date().toISOString()}`);
+}
+
 async function main() {
     const useTurso = process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN;
     if (useTurso && !process.argv.includes('--use-turso')) {
@@ -33,8 +37,11 @@ async function main() {
     // conexión HTTP de Turso durante el cálculo hace expirar el stream y el
     // upsert final falla con "fetch failed". Se reabre solo para escribir.
     let rows;
+    let historical;
+    let liveDbRows;
     const loadConn = await db.openDb();
     try {
+        debugStage('load:start');
         if (kind === 'live') {
             const result = await db.query(loadConn, `
                 SELECT * FROM model_predictions
@@ -42,29 +49,37 @@ async function main() {
                 ORDER BY created_at ASC
                 LIMIT 200000
             `);
-            rows = buildLiveTrainingRows(result.rows || []);
+            liveDbRows = result.rows || [];
         } else {
             // Carga por competición: una sola query global de miles de filas
             // puede exceder el timeout/respuesta HTTP de Turso (fetch failed).
             const competitionKeys = await db.listHistoricalCompetitionKeys(loadConn);
-            const historical = [];
+            historical = [];
             for (const key of competitionKeys) {
                 historical.push(...await db.getHistoricalMatches(loadConn, key, { limit: 200000 }));
+                debugStage(`load:${key}`);
             }
-            rows = buildPrematchTrainingRows(
-                historical.map(historicalRowToMatch).filter(Boolean),
-                { minTrain: Number(argValue('--min-train') || 200), batchSize: Number(argValue('--batch-size') || 200) }
-            );
         }
     } finally {
         await loadConn.close();
     }
+    debugStage('load:closed');
+    rows = kind === 'live'
+        ? buildLiveTrainingRows(liveDbRows)
+        : buildPrematchTrainingRows(
+            historical.map(historicalRowToMatch).filter(Boolean),
+            { minTrain: Number(argValue('--min-train') || 200), batchSize: Number(argValue('--batch-size') || 200) }
+        );
+    debugStage('rows:built');
     const version = argValue('--version') || `ml-calibration-${kind}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
     const evaluation = evaluateWalkForward(rows, { kind });
+    debugStage('evaluate:done');
     const gate = promotionGate(evaluation, { minTestRows: Number(argValue('--min-test-rows') || 500) });
     const model = trainCalibrationModel(rows, { kind, modelVersion: version });
+    debugStage('train:done');
     const now = new Date().toISOString();
     const conn = await db.openDb();
+    debugStage('write:open');
     try {
         await db.upsertModelVersion(conn, {
             model_version: version,
