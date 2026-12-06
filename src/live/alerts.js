@@ -12,7 +12,7 @@ const db = require('../db/db');
 const { createTelegramClient } = require('../telegram/client');
 const { formatLiveAlert } = require('../telegram/formatter');
 const { liveGoalLineMetadata } = require('./settlement');
-const { minAlertEdgePct, maxAlertEdgePct } = require('./collector_rows');
+const { minAlertEdgePct, maxAlertEdgePct, minAlertMinute, minAlertOdds } = require('./collector_rows');
 
 const MAX_ALERTS_PER_MATCH = 3;
 const VALID_MS = 120 * 1000;
@@ -286,7 +286,11 @@ async function deliverAlert(dbConn, alert, opts = {}) {
         await db.markAlertError(dbConn, current.alert_id, 'suspicious_odds_edge', 0);
         return { status: 'suspicious_odds_edge' };
     }
-    if (Number.isFinite(marketOdds) && (marketOdds < 1.15 || (Number.isFinite(edgePctVal) && edgePctVal < minAlertEdgePct()))) {
+    if (Number(current.minute) < minAlertMinute()) {
+        await db.markAlertError(dbConn, current.alert_id, 'too_early', 0);
+        return { status: 'too_early' };
+    }
+    if (Number.isFinite(marketOdds) && (marketOdds < minAlertOdds() || (Number.isFinite(edgePctVal) && edgePctVal < minAlertEdgePct()))) {
         await db.markAlertError(dbConn, current.alert_id, 'low_value_or_trivial_odds', 0);
         return { status: 'low_value_or_trivial_odds' };
     }

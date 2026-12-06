@@ -219,11 +219,17 @@ test('checkRateLimit: familias FT_TOTALS / FT_RESULT / BTTS sin duplicados ni co
 
 // ---------------------------------------------------------------- Parte 3
 
-test('escudo anti-cuota corrupta: deliverAlert bloquea edge > 45% y entrega edge normal', async () => {
-    assert.equal(maxAlertEdgePct({}), 45.0);
+test('escudo anti-cuota corrupta: deliverAlert bloquea edge > 25% y entrega edge normal', async () => {
+    assert.equal(maxAlertEdgePct({}), 25.0);
     assert.equal(maxAlertEdgePct({ LA_MAX_ALERT_EDGE_PCT: '30' }), 30);
-    assert.equal(maxAlertEdgePct({ LA_MAX_ALERT_EDGE_PCT: 'no-numero' }), 45.0);
+    assert.equal(maxAlertEdgePct({ LA_MAX_ALERT_EDGE_PCT: 'no-numero' }), 25.0);
     assert.equal(collector.maxAlertEdgePct, maxAlertEdgePct);
+    assert.equal(collector.minAlertMinute({}), 15);
+    assert.equal(collector.minAlertMinute({ LA_MIN_ALERT_MINUTE: '20' }), 20);
+    assert.equal(collector.minAlertMinute({ LA_MIN_ALERT_MINUTE: 'abc' }), 15);
+    assert.equal(collector.minAlertOdds({}), 1.45);
+    assert.equal(collector.minAlertOdds({ LA_MIN_ALERT_ODDS: '1.6' }), 1.6);
+    assert.equal(collector.minAlertOdds({ LA_MIN_ALERT_ODDS: '1' }), 1.45);
 
     const { dir, file } = tempDb('la-shield-');
     const conn = await db.openDb(file);
@@ -247,9 +253,9 @@ test('escudo anti-cuota corrupta: deliverAlert bloquea edge > 45% y entrega edge
         const boundary = buildStoredAlert({
             id: 'boundary', matchId: 'shield-boundary',
             marketKey: 'OVER_UNDER', selection: 'over', line: 2.5,
-            pModel: 0.725, price: 2.0
+            pModel: 0.625, price: 2.0
         });
-        assert.equal(boundary.edge_pct, 45);
+        assert.equal(boundary.edge_pct, 25);
         await db.insertAlertIfAbsent(conn, boundary);
 
         let fetchCalls = 0;

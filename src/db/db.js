@@ -783,7 +783,7 @@ async function settleOpenRowsAtFT(conn, table, idColumn, matchId, ft90Home, ft90
     const settledAt = nowIso();
     const outcome = ftOutcomeSql();
     const liveGoals = (await query(conn, `
-        SELECT market_key, line, context_json
+        SELECT market_key, line, context_json, score_home, score_away
         FROM ${table}
         WHERE match_id = ? AND status = 'open'
           AND market_key IN ('OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5')
@@ -796,10 +796,19 @@ async function settleOpenRowsAtFT(conn, table, idColumn, matchId, ft90Home, ft90
             throw new Error(`Cannot settle ${row.market_key}: invalid context_json`);
         }
         const expectedDelta = row.market_key === 'OVER_CURRENT_PLUS_0_5' ? 0.5 : 1.5;
+        // Filas legacy (p. ej. predicciones DESCARTAR con contexto compacto)
+        // pueden no traer initial_goals/goal_delta: se derivan del marcador
+        // guardado en la propia fila y del delta propio del mercado. Sin este
+        // fallback la liquidación FT lanzaba error y toda la persistencia del
+        // cierre hacía rollback, dejando alertas/predicciones en 'open'.
+        const rowInitialGoals = row.score_home !== null && row.score_home !== undefined
+            && row.score_away !== null && row.score_away !== undefined
+            && Number.isFinite(Number(row.score_home)) && Number.isFinite(Number(row.score_away))
+            ? Number(row.score_home) + Number(row.score_away) : NaN;
         const initialGoals = context.initial_goals === null || context.initial_goals === undefined
-            ? NaN : Number(context.initial_goals);
+            ? rowInitialGoals : Number(context.initial_goals);
         const delta = context.goal_delta === null || context.goal_delta === undefined
-            ? NaN : Number(context.goal_delta);
+            ? expectedDelta : Number(context.goal_delta);
         const absoluteLine = context.absolute_line === null || context.absolute_line === undefined
             ? NaN : Number(context.absolute_line);
         if (!Number.isFinite(initialGoals) || initialGoals < 0

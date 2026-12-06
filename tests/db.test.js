@@ -359,6 +359,39 @@ test('SQL liquida los cinco mercados en alerts y model_predictions', async () =>
     }
 });
 
+test('liquidacion FT: filas PLUS legacy sin goalLine en contexto liquidan por marcador de la fila', async () => {
+    const { dir, file } = tempDb();
+    const conn = await db.openDb(file);
+    try {
+        const matchId = 'm-legacy-plus';
+        const sid = db.snapshotId(matchId, '1H', 30);
+        await db.upsertMatch(conn, matchRow(matchId));
+        await db.upsertSnapshot(conn, snapshotRow(matchId, sid, 30));
+        await insertAlert(conn, alertRow({
+            id: 'legacy-alert', matchId, snapshotId: sid,
+            marketKey: 'OVER_CURRENT_PLUS_0_5', selection: 'over', line: 1.5, marketOdds: 2.0
+        }));
+        await db.upsertPrediction(conn, predictionRow({
+            id: 'legacy-pred', matchId, snapshotId: sid,
+            marketKey: 'OVER_CURRENT_PLUS_0_5', selection: 'over', line: 1.5, marketOdds: 2.0
+        }));
+        // Simula filas legacy/DESCARTAR: contexto compacto sin goalLine.
+        await db.query(conn, 'UPDATE alerts SET score_home = 1, score_away = 0, context_json = ? WHERE alert_id = ?', ['{}', 'alert-legacy-alert']);
+        await db.query(conn, 'UPDATE model_predictions SET score_home = 1, score_away = 0, context_json = ? WHERE prediction_id = ?', ['{}', 'pred-legacy-pred']);
+        await db.settleFTAlerts(conn, matchId, 2, 1);
+        await db.settleFTModelPredictions(conn, matchId, 2, 1);
+        const alert = (await db.query(conn, 'SELECT status, profit_1u FROM alerts WHERE alert_id = ?', ['alert-legacy-alert'])).rows[0];
+        const pred = (await db.query(conn, 'SELECT status, profit_1u FROM model_predictions WHERE prediction_id = ?', ['pred-legacy-pred'])).rows[0];
+        assert.equal(alert.status, 'won');
+        assert.equal(alert.profit_1u, 1);
+        assert.equal(pred.status, 'won');
+        assert.equal(pred.profit_1u, 1);
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('SQL DNB en empate liquida void con profit_1u cero incluso sin cuota', async () => {
     const { dir, file } = tempDb();
     const conn = await db.openDb(file);
@@ -406,14 +439,14 @@ test('lookups M1/M2 mantienen bookmaker limpio en predicciones y alertas', async
             cuotas: {
                 markets: [
                     {
-                        // p=0.80 con cuota 1.40 → edge 12% (dentro del escudo
-                        // anti-cuota corrupta de 45%; con 2.20 sería 76%).
+                        // p=0.80 con cuota 1.46 → edge 16.8% (cuota >= 1.45 y
+                        // dentro del escudo anti-cuota corrupta de 25%).
                         market_key: 'OVER_CURRENT_PLUS_0_5', selection: 'over',
-                        line: 2.5, price: 1.4, bookmaker: 'bet365', phase: 'inplay'
+                        line: 2.5, price: 1.46, bookmaker: 'bet365', phase: 'inplay'
                     },
                     {
                         market_key: 'HT_UNDER_0_5', selection: 'under',
-                        line: 0.5, price: 1.35, bookmaker: 'bet365', phase: 'inplay'
+                        line: 0.5, price: 1.46, bookmaker: 'bet365', phase: 'inplay'
                     }
                 ]
             }
@@ -431,8 +464,7 @@ test('lookups M1/M2 mantienen bookmaker limpio en predicciones y alertas', async
             },
             {
                 market_key: 'HT_UNDER_0_5', selection: 'under', line: 0.5,
-                // p_model 0.80 → edge 1.35×0.80−1 = 8% (≥2%): con la política EV+
-                // un edge de 1.25% ya no crearía alerta.
+                // p_model 0.80 → edge 1.46×0.80−1 = 16.8% (cuota >= 1.45, edge <= 25%).
                 p_model: 0.80, passes_context: true, verdict: 'ALERTA', confidence: 'ALTA',
                 conviction: 'ALTA', mode: 'live', reasons: [], reason_codes: [],
                 model_version: 'multimarket-v1', context: {}
@@ -450,8 +482,8 @@ test('lookups M1/M2 mantienen bookmaker limpio en predicciones y alertas', async
             assert.equal(rows.length, 2);
             assert.ok(rows.every(row => row.bookmaker === 'bet365'));
             assert.deepEqual(Object.fromEntries(rows.map(row => [row.market_key, row.market_odds])), {
-                HT_UNDER_0_5: 1.35,
-                OVER_CURRENT_PLUS_0_5: 1.4
+                HT_UNDER_0_5: 1.46,
+                OVER_CURRENT_PLUS_0_5: 1.46
             });
         }
     } finally {

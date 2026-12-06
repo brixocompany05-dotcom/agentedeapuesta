@@ -53,6 +53,8 @@ const {
     edgePct,
     minAlertEdgePct,
     maxAlertEdgePct,
+    minAlertMinute,
+    minAlertOdds,
     fractionalKelly,
     buildMarketRows
 } = require('./collector_rows');
@@ -457,6 +459,7 @@ async function persist(dbConn, matchRow, snapshot, {
                         evaluation.market_key, evaluation.selection, persistedLine)) || null;
                     const esDescartar = evaluation.conviction === 'DESCARTAR';
                     const compactContext = {
+                        ...(goalLine || {}),
                         data_quality: predictionContext.data_quality ?? null,
                         score_home: snapshot.score_home,
                         score_away: snapshot.score_away,
@@ -506,7 +509,8 @@ async function persist(dbConn, matchRow, snapshot, {
                     if (evaluation.verdict === 'ALERTA'
                         && (evaluation.conviction || evaluation.confidence) === 'ALTA'
                         && evaluation.model_version === 'multimarket-v1'
-                        && Number(market?.price) >= 1.15
+                        && Number(snapshot.minute) >= minAlertMinute()
+                        && Number(market?.price) >= minAlertOdds()
                         && (predictionRow.edge_pct === null || predictionRow.edge_pct >= minAlertEdgePct())
                         && (predictionRow.edge_pct === null || predictionRow.edge_pct <= maxAlertEdgePct())) {
                         const limit = await alerts.checkRateLimit(dbConn, {
@@ -1040,7 +1044,9 @@ async function processLiveMatch(dbConn, event, opts = {}) {
 }
 
 async function settlePendingMatches(dbConn, processedIds, deadline = Infinity) {
-    const since = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
+    // 48 h de ventana: permite recuperar partidos que quedaron en live/ht
+    // por fallos transitorios al liquidar (p. ej. contexto legacy sin goalLine).
+    const since = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString();
     const pending = await db.getPendingMatches(dbConn, since, MAX_PENDING);
     const results = [];
     for (const match of pending) {
@@ -1454,6 +1460,8 @@ module.exports = {
     edgePct,
     minAlertEdgePct,
     maxAlertEdgePct,
+    minAlertMinute,
+    minAlertOdds,
     fractionalKelly,
     sweepPendingAlerts,
     matchRowFromInfo,

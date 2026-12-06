@@ -347,7 +347,7 @@ test('persist guarda precio real, bookmaker y edge en predicción y alerta', asy
             market_key: 'OVER_CURRENT_PLUS_0_5',
             selection: 'over',
             line: 2.5,
-            price: 2.1,
+            price: 1.9,
             bookmaker: 'bet365',
             market_phase: 'inplay',
             suspended: 0,
@@ -373,13 +373,13 @@ test('persist guarda precio real, bookmaker y edge en predicción y alerta', asy
         assert.equal(res.predictions, 1);
         assert.equal(res.alerts.length, 1);
         const pred = (await db.query(conn, 'SELECT * FROM model_predictions WHERE match_id = ?', ['m-px'])).rows[0];
-        assert.equal(pred.market_odds, 2.1);
+        assert.equal(pred.market_odds, 1.9);
         assert.equal(pred.bookmaker, 'bet365');
-        assert.equal(pred.edge_pct, 26);
+        assert.equal(pred.edge_pct, 14);
         const alertRow = (await db.query(conn, 'SELECT * FROM alerts WHERE match_id = ?', ['m-px'])).rows[0];
-        assert.equal(alertRow.market_odds, 2.1);
+        assert.equal(alertRow.market_odds, 1.9);
         assert.equal(alertRow.bookmaker, 'bet365');
-        assert.equal(alertRow.edge_pct, 26);
+        assert.equal(alertRow.edge_pct, 14);
     } finally {
         await conn.close();
         fs.rmSync(dir, { recursive: true, force: true });

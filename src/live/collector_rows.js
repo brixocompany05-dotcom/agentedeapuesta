@@ -488,13 +488,25 @@ function minAlertEdgePct(env = process.env) {
  * Techo de edge (%) para alertas en vivo: un edge por encima de este valor
  * contra casas reales casi siempre indica cuota desfasada, suspendida o de
  * otro período (1T infiltrada como FT, etc.). Se lee de
- * `LA_MAX_ALERT_EDGE_PCT`; default 45.0%.
+ * `LA_MAX_ALERT_EDGE_PCT`; default 25.0%.
  * @param {NodeJS.ProcessEnv | Record<string, unknown>} [env]
  * @returns {number}
  */
 function maxAlertEdgePct(env = process.env) {
     const parsed = num(env?.LA_MAX_ALERT_EDGE_PCT);
-    return parsed !== null ? parsed : 45.0;
+    return parsed !== null ? parsed : 25.0;
+}
+
+/** Minuto minimo para emitir alertas en vivo. LA_MIN_ALERT_MINUTE, default 15. */
+function minAlertMinute(env = process.env) {
+    const parsed = num(env?.LA_MIN_ALERT_MINUTE);
+    return parsed !== null && parsed >= 0 ? parsed : 15;
+}
+
+/** Cuota minima para alertas en vivo. LA_MIN_ALERT_ODDS, default 1.45. */
+function minAlertOdds(env = process.env) {
+    const parsed = num(env?.LA_MIN_ALERT_ODDS);
+    return parsed !== null && parsed > 1 ? parsed : 1.45;
 }
 
 /**
@@ -651,6 +663,8 @@ module.exports = {
     edgePct,
     minAlertEdgePct,
     maxAlertEdgePct,
+    minAlertMinute,
+    minAlertOdds,
     fractionalKelly,
     buildMarketRows
 };
