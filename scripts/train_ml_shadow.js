@@ -41,7 +41,13 @@ async function main() {
             `);
             rows = buildLiveTrainingRows(result.rows || []);
         } else {
-            const historical = await db.getHistoricalMatches(conn, null, { limit: 200000 });
+            // Carga por competición: una sola query global de miles de filas
+            // puede exceder el timeout/respuesta HTTP de Turso (fetch failed).
+            const competitionKeys = await db.listHistoricalCompetitionKeys(conn);
+            const historical = [];
+            for (const key of competitionKeys) {
+                historical.push(...await db.getHistoricalMatches(conn, key, { limit: 200000 }));
+            }
             rows = buildPrematchTrainingRows(
                 historical.map(historicalRowToMatch).filter(Boolean),
                 { minTrain: Number(argValue('--min-train') || 200), batchSize: Number(argValue('--batch-size') || 200) }
