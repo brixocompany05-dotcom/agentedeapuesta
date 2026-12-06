@@ -37,6 +37,23 @@ test('GBDT aprende XOR no lineal donde la base falla', () => {
     assert.ok(gbdtLoss < 0.45);
 });
 
+test('GBDT: encuentra un umbral superior (~0.75) sin nulls (bin > 0)', () => {
+    const rows = [];
+    for (let i = 0; i < 1200; i++) {
+        const x = (i * 0.6180339887498949) % 1;
+        rows.push({ x, pBase: 0.5, y: x > 0.75 ? 1 : 0 });
+    }
+    const model = trainGbdt(rows, { featureNames: ['x'], maxTrees: 25, learningRate: 0.3, patience: 10, seed: 42 });
+    const thresholds = [];
+    const collect = node => { if (!node || node.w !== undefined) return; thresholds.push(node.t); collect(node.l); collect(node.r); };
+    for (const tree of model.trees) collect(tree);
+    assert.ok(thresholds.length > 0);
+    const bestThreshold = thresholds.reduce((best, t) => Math.abs(t - 0.75) < Math.abs(best - 0.75) ? t : best, thresholds[0]);
+    assert.ok(Math.abs(bestThreshold - 0.75) < 0.06, 'threshold cercano a 0.75: ' + bestThreshold + ' entre ' + thresholds.join(','));
+    const probs = rows.map(row => predictGbdt(row, model));
+    assert.ok(logLoss(rows, probs) < 0.35);
+});
+
 test('GBDT: nulls, determinismo con seed, early stopping y tamano compacto', () => {
     let seed = 999;
     const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };

@@ -24,20 +24,24 @@ const SEASON_DIVISION_TO_SLUG = {
 /** Ligas extra: /new/{DIV}.csv (archivo único multi-temporada). */
 const NEW_DIVISION_TO_SLUG = {
     USA: 'usa.1', ARG: 'arg.1', BRA: 'bra.1', MEX: 'mex.1', RUS: 'rus.1',
-    AUT: 'aut.1', SUI: 'sui.1', DEN: 'den.1', SWE: 'swe.1', NOR: 'nor.1',
+    AUT: 'aut.1', SWZ: 'sui.1', DNK: 'den.1', SWE: 'swe.1', NOR: 'nor.1',
     FIN: 'fin.1', JPN: 'jpn.1', KOR: 'kor.1', CHN: 'chn.1', IND: 'ind.1',
     POL: 'pol.1', ROU: 'rou.1', IRL: 'irl.1'
 };
 
 /** Alias de entrada: --division ENG descarga E0.csv y guarda eng.1. */
 const DIVISION_ALIASES = {
-    ENG: 'E0'
+    ENG: 'E0',
+    DEN: 'DNK',
+    SUI: 'SWZ'
 };
 
 const DIVISION_TO_SLUG = {
     ...SEASON_DIVISION_TO_SLUG,
     ...NEW_DIVISION_TO_SLUG,
-    ENG: 'eng.1'
+    ENG: 'eng.1',
+    DEN: 'den.1',
+    SUI: 'sui.1'
 };
 
 function normalizeDivisionCode(division) {

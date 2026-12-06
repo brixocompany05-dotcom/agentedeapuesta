@@ -68,6 +68,9 @@ async function importCompetition(conn, competitionId, opts = {}) {
 
     const withStats = [];
     for (const match of collected) {
+        // Guardia anti-baloncesto en profundidad (el parser ya filtra sportId):
+        // ningún partido de fútbol supera los 20 goles por equipo.
+        if (Number(match.homeGoals) > 20 || Number(match.awayGoals) > 20) continue;
         let enriched = match;
         if (match.sourceMatchId) {
             const statsData = await fetchJson(SCORES365.gameStats365Url(match.sourceMatchId), { fetchImpl });

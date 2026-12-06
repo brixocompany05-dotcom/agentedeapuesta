@@ -298,10 +298,6 @@ function trainGbdt(rows = [], opts = {}) {
                     cumH += histH[b];
                     for (const missingLeft of [true, false]) {
                         if (!missingLeft && missH === 0) continue;
-                        if (missingLeft && missH === 0 && b !== 0) {
-                            // Sin missing, la dirección es irrelevante; una sola pasada basta.
-                            continue;
-                        }
                         const GL = cumG + (missingLeft ? missG : 0);
                         const HL = cumH + (missingLeft ? missH : 0);
                         const GR = totalG - cumG + (missingLeft ? 0 : missG);
@@ -317,12 +313,9 @@ function trainGbdt(rows = [], opts = {}) {
                     }
                 }
             }
-            if (!best || !(best.gain > 0)) {
-                // Lookahead de un nivel para interacciones tipo XOR: un split
-                // raíz casi neutro puede habilitar ganancias en los hijos.
-                if (depth < maxDepth && bestAny && bestAny.gain > -1) best = bestAny;
-                else return leaf;
-            }
+            const usedLookahead = (!best || !(best.gain > 0)) && depth === 0 && maxDepth >= 2 && !!bestAny;
+            if (usedLookahead) best = bestAny;
+            if (!best || !(best.gain > 0) && !usedLookahead) return leaf;
 
             const left = [];
             const right = [];
@@ -334,12 +327,15 @@ function trainGbdt(rows = [], opts = {}) {
                 else right.push(i);
             }
             if (!left.length || !right.length) return leaf;
+            const leftNode = buildNode(left, depth + 1);
+            const rightNode = buildNode(right, depth + 1);
+            if (usedLookahead && leftNode.w !== undefined && rightNode.w !== undefined) return leaf;
             return {
                 f: best.f,
                 t: round(best.t),
                 m: best.m,
-                l: buildNode(left, depth + 1),
-                r: buildNode(right, depth + 1)
+                l: leftNode,
+                r: rightNode
             };
         };
 

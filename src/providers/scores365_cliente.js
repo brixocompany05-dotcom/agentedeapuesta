@@ -31,9 +31,31 @@ const GAME_BASE_URL = 'https://webws.365scores.com/web/game/?appTypeId=5&langId=
 
 /** competitionId 365Scores (verificado) -> competitionKey canónico interno. */
 const COMPETITION_ID_TO_KEY = {
-    7: 'eng.1', 8: 'eng.2', 11: 'esp.1', 17: 'ita.1', 25: 'ger.1', 35: 'fra.1',
-    37: 'por.1', 27: 'ned.1', 72: 'arg.1', 113: 'bra.1', 141: 'mex.1', 104: 'usa.1', 572: 'uefa.champions'
+    7: 'eng.1', 11: 'esp.1', 17: 'ita.1', 25: 'ger.1', 35: 'fra.1',
+    57: 'ned.1', 73: 'por.1', 72: 'arg.1', 104: 'usa.1', 113: 'bra.1', 141: 'mex.1', 572: 'uefa.champions'
 };
+
+/**
+ * sportId del juego/competición cuando el payload lo trae (fútbol = 1).
+ * IDs incorrectos históricos: 27 era baloncesto alemán y 37 Coupe de France.
+ */
+function sportIdOf365Game(game) {
+    const raw = game?.sportId ?? game?.sport?.id ?? game?.competition?.sportId ?? game?.competition?.sport?.id ?? null;
+    if (raw === null || raw === undefined || raw === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+}
+
+/** Guardia anti-deporte-equivocado: sportId != 1 (si existe) o goles > 20. */
+function isFootball365Game(game) {
+    const sportId = sportIdOf365Game(game);
+    if (sportId !== null && sportId !== 1) return false;
+    const homeGoals = Number(game?.homeCompetitor?.score ?? game?.homeCompetitor?.goals ?? game?.homeScore);
+    const awayGoals = Number(game?.awayCompetitor?.score ?? game?.awayCompetitor?.goals ?? game?.awayScore);
+    if (Number.isFinite(homeGoals) && homeGoals > 20) return false;
+    if (Number.isFinite(awayGoals) && awayGoals > 20) return false;
+    return true;
+}
 
 function competitionKeyFor365Id(competitionId) {
     if (competitionId === null || competitionId === undefined || competitionId === '') return null;
@@ -534,6 +556,7 @@ function parseFinishedGames365(payload, opts = {}) {
     for (const game of games) {
         if (!game || typeof game !== 'object') continue;
         if (opts.requireFinished !== false && !isFinished365Game(game)) continue;
+        if (!isFootball365Game(game)) continue;
         const ids = gameCompetitorIds(game);
         const { homeName, awayName } = gameCompetitorNames(game);
         if (!homeName || !awayName) continue;
@@ -795,6 +818,8 @@ module.exports = {
     obtenerStats365,
     obtenerEnriquecimiento365: obtenerStats365,
     isFinished365Game,
+    sportIdOf365Game,
+    isFootball365Game,
     parseFinishedGames365,
     fetchFinishedGames365,
     parsePlayerProfiles365,

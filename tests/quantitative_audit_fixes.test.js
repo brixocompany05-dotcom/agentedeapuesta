@@ -211,6 +211,37 @@ test('365Scores real: game.members como Array devuelve 11 titulares y bajas stat
     assert.equal(lineups.injuries[1].reason, 'Ankle');
 });
 
+test('365Scores: IDs reales corregidos y guardia sportId/goles en finalizados', () => {
+    assert.equal(scores365.competitionKeyFor365Id(57), 'ned.1');
+    assert.equal(scores365.competitionKeyFor365Id(73), 'por.1');
+    assert.equal(scores365.competitionKeyFor365Id(27), null);
+    assert.equal(scores365.competitionKeyFor365Id(37), null);
+    assert.equal(scores365.competitionKeyFor365Id(8), null);
+    const game = (id, sportId, hg, ag) => ({
+        id, startTime: '2025-01-10T20:00:00Z', status: { type: 'finished' }, sportId,
+        competitionDisplayName: 'League',
+        homeCompetitor: { id: 1, name: 'Home FC', score: hg },
+        awayCompetitor: { id: 2, name: 'Away FC', score: ag }
+    });
+    const parsed = scores365.parseFinishedGames365({ games: [
+        game(1, 1, 2, 1),
+        game(2, 2, 2, 1),
+        game(3, 1, 45, 40),
+        game(4, undefined, 1, 0)
+    ] }, { competitionId: 57 });
+    assert.deepEqual(parsed.map(m => m.sourceMatchId), ['1', '4']);
+    assert.ok(parsed.every(m => m.competitionKey === 'ned.1'));
+});
+
+test('Football-Data: DNK/SWZ reales con alias DEN/SUI', () => {
+    assert.equal(footballData.footballDataUrl('DNK'), 'https://www.football-data.co.uk/new/DNK.csv');
+    assert.equal(footballData.footballDataUrl('DEN'), 'https://www.football-data.co.uk/new/DNK.csv');
+    assert.equal(footballData.competitionKeyForDivision('DEN'), 'den.1');
+    assert.equal(footballData.footballDataUrl('SWZ'), 'https://www.football-data.co.uk/new/SWZ.csv');
+    assert.equal(footballData.footballDataUrl('SUI'), 'https://www.football-data.co.uk/new/SWZ.csv');
+    assert.equal(footballData.competitionKeyForDivision('SUI'), 'sui.1');
+});
+
 test('signalPair: sin xG mezcla goles+SOT; con xG ignora SOT', () => {
     const noXg = ratings.signalPair(
         { homeGoals: 2, awayGoals: 1, xgHome: null, xgAway: null, xgotHome: null, xgotAway: null, sotHome: 10, sotAway: 5 },
