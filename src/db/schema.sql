@@ -365,6 +365,8 @@ CREATE TABLE IF NOT EXISTS team_ratings (
 CREATE TABLE IF NOT EXISTS player_profiles (
   competition_key     TEXT NOT NULL,
   team_key            TEXT NOT NULL,
+  team_id             TEXT,
+  team_name           TEXT,
   player_key          TEXT NOT NULL,
   player_name         TEXT NOT NULL,
   position            TEXT,

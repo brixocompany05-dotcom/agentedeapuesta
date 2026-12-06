@@ -258,6 +258,8 @@ const SCHEMA_COLUMNS = {
         ['league_away_rate', 'REAL'],
     ],
     player_profiles: [
+        ['team_id', 'TEXT'],
+        ['team_name', 'TEXT'],
         ['position', 'TEXT'],
         ['xg', 'REAL'],
         ['xa', 'REAL'],
