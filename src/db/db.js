@@ -428,6 +428,15 @@ async function getLastAlertForMarket(conn, matchId, marketKey, { line = null, se
     return _get(conn, sql, args);
 }
 
+async function getAlertsForMatch(conn, matchId) {
+    return _rows(conn, `
+        SELECT alert_id, match_id, market_key, selection, line, verdict, created_at
+        FROM alerts
+        WHERE match_id = ?
+        ORDER BY created_at DESC
+    `, [String(matchId)]);
+}
+
 async function countAlertsForMatch(conn, matchId) {
     const row = await _get(conn, 'SELECT COUNT(*) AS n FROM alerts WHERE match_id = ?', [String(matchId)]);
     return Number(row?.n || 0);
@@ -866,6 +875,7 @@ module.exports = {
     getAlert,
     getLastAlertAt,
     getLastAlertForMarket,
+    getAlertsForMatch,
     countAlertsForMatch,
     markAlertSent,
     markAlertError,

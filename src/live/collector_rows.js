@@ -485,6 +485,19 @@ function minAlertEdgePct(env = process.env) {
 }
 
 /**
+ * Techo de edge (%) para alertas en vivo: un edge por encima de este valor
+ * contra casas reales casi siempre indica cuota desfasada, suspendida o de
+ * otro período (1T infiltrada como FT, etc.). Se lee de
+ * `LA_MAX_ALERT_EDGE_PCT`; default 45.0%.
+ * @param {NodeJS.ProcessEnv | Record<string, unknown>} [env]
+ * @returns {number}
+ */
+function maxAlertEdgePct(env = process.env) {
+    const parsed = num(env?.LA_MAX_ALERT_EDGE_PCT);
+    return parsed !== null ? parsed : 45.0;
+}
+
+/**
  * Kelly fraccionario (¼ por defecto) con tope de stake. Informativo:
  * se registra en context_json sin alterar columnas de DB.
  * @param {unknown} probability
@@ -637,6 +650,7 @@ module.exports = {
     cleanBookmaker,
     edgePct,
     minAlertEdgePct,
+    maxAlertEdgePct,
     fractionalKelly,
     buildMarketRows
 };

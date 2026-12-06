@@ -90,6 +90,42 @@ function classify(probability, dataQuality, marketKey, selection, line, policy) 
             if (winProb < 0.38) highAllowed = false;
         }
     }
+    // Ventaja de un solo gol en vivo: ganar 1-0 temprano en un partido parejo
+    // NO es convicción alta. El líder solo puede ser ALTA si domina en goles
+    // esperados restantes (y supera umbrales elevados al inicio), si el rival
+    // no está presionando más en el tramo medio, ni dominando fuerte al final.
+    if (liveWithMinute
+        && Math.abs(Number(policy.scoreHome) - Number(policy.scoreAway)) === 1) {
+        const leader = Number(policy.scoreHome) > Number(policy.scoreAway) ? 'HOME' : 'AWAY';
+        const leaderDc = leader === 'HOME' ? '1X' : 'X2';
+        const favoursLeader = (marketKey === '1X2' && selection === leader)
+            || (marketKey === 'DNB' && selection === leader)
+            || (marketKey === 'DOUBLE_CHANCE' && selection === leaderDc);
+        if (favoursLeader) {
+            const minuteVal = Number(policy.minute);
+            const lambdaLeader = leader === 'HOME'
+                ? Number(policy.lambdaHome) : Number(policy.lambdaAway);
+            const lambdaTrailer = leader === 'HOME'
+                ? Number(policy.lambdaAway) : Number(policy.lambdaHome);
+            if (minuteVal < 55) {
+                const elevatedThreshold = marketKey === '1X2' ? 0.74
+                    : marketKey === 'DNB' ? 0.82 : 0.88;
+                highAllowed = highAllowed
+                    && lambdaLeader >= lambdaTrailer * 1.25
+                    && probability >= elevatedThreshold;
+            } else if (minuteVal < 70) {
+                if (lambdaTrailer > lambdaLeader * 1.10) {
+                    highAllowed = false;
+                } else if (marketKey === '1X2'
+                    && lambdaLeader < lambdaTrailer * 1.15
+                    && probability < 0.70) {
+                    highAllowed = false;
+                }
+            } else if (marketKey === '1X2' && lambdaTrailer > lambdaLeader * 1.35) {
+                highAllowed = false;
+            }
+        }
+    }
     if (dataQuality === 'complete' && highAllowed && probability >= thresholds.high) return 'ALTA';
     if (mediumAllowed && probability >= thresholds.medium) return 'MEDIA';
     return 'DESCARTAR';

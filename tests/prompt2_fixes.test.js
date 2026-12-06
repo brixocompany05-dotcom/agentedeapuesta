@@ -193,7 +193,10 @@ test('alerta live ALTA con tabla cargada y passes_context correcto', async () =>
         const markets = [];
         const addMarket = (market_key, selections, lines) => {
             for (const selection of selections) for (const line of lines) {
-                markets.push({ market_key, selection, line, price: 1.9, bookmaker: 'TestBook', phase: 'inplay' });
+                // 1.55 (no 1.90): con 1.90 los picks ALTA de este fixture
+                // quedaban con edge > 45% y el escudo anti-cuota corrupta
+                // los bloquea correctamente como suspicious_odds_edge.
+                markets.push({ market_key, selection, line, price: 1.55, bookmaker: 'TestBook', phase: 'inplay' });
             }
         };
         addMarket('1X2', ['HOME', 'DRAW', 'AWAY'], [0]);
@@ -257,7 +260,7 @@ test('alerta live ALTA con tabla cargada y passes_context correcto', async () =>
             "SELECT market_key, market_odds, passes_context FROM model_predictions WHERE match_id = ? AND conviction = 'ALTA'", ['m-alta'])).rows;
         assert.ok(altaPred.length >= 1);
         assert.ok(altaPred.every(r => r.passes_context === 1));
-        assert.ok(altaPred.some(r => r.market_odds === 1.9));
+        assert.ok(altaPred.some(r => r.market_odds === 1.55));
         const descartar = (await db.query(conn,
             "SELECT passes_context FROM model_predictions WHERE match_id = ? AND conviction = 'DESCARTAR'", ['m-alta'])).rows;
         assert.ok(descartar.length > 0);

@@ -12,7 +12,7 @@ const db = require('../db/db');
 const { createTelegramClient } = require('../telegram/client');
 const { formatLiveAlert } = require('../telegram/formatter');
 const { liveGoalLineMetadata } = require('./settlement');
-const { minAlertEdgePct } = require('./collector_rows');
+const { minAlertEdgePct, maxAlertEdgePct } = require('./collector_rows');
 
 const MAX_ALERTS_PER_MATCH = 3;
 const VALID_MS = 120 * 1000;
@@ -23,6 +23,55 @@ function cleanBookmaker(value) {
 
 function nowIso() { return new Date().toISOString(); }
 function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+const FT_TOTALS_MARKETS = new Set(['OVER_UNDER', 'OVER_CURRENT_PLUS_0_5', 'OVER_CURRENT_PLUS_1_5']);
+const FT_RESULT_MARKETS = new Set(['1X2', 'DNB', 'DOUBLE_CHANCE']);
+
+function alertMarketKey(value) {
+    return String(value || '').trim().toUpperCase();
+}
+
+function alertSelection(value) {
+    return String(value || '').trim().toLowerCase();
+}
+
+function alertFiniteLine(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const line = Number(value);
+    return Number.isFinite(line) ? line : null;
+}
+
+function totalsDirection(value) {
+    const selection = alertSelection(value);
+    return selection === 'over' || selection === 'under' ? selection : null;
+}
+
+/**
+ * Resultados (HOME/DRAW/AWAY) que favorece un pick de resultado FT.
+ * null cuando la selección no se reconoce para ese mercado.
+ */
+function resultOutcomeSet(marketKey, selectionValue) {
+    const market = alertMarketKey(marketKey);
+    const selection = alertSelection(selectionValue);
+    if (market === '1X2') {
+        if (selection === 'home' || selection === 'h' || selection === '1') return ['HOME'];
+        if (selection === 'draw' || selection === 'd' || selection === 'x') return ['DRAW'];
+        if (selection === 'away' || selection === 'a' || selection === '2') return ['AWAY'];
+        return null;
+    }
+    if (market === 'DNB') {
+        if (selection === 'home' || selection === 'h' || selection === '1') return ['HOME'];
+        if (selection === 'away' || selection === 'a' || selection === '2') return ['AWAY'];
+        return null;
+    }
+    if (market === 'DOUBLE_CHANCE') {
+        if (selection === '1x') return ['HOME', 'DRAW'];
+        if (selection === 'x2') return ['DRAW', 'AWAY'];
+        if (selection === '12') return ['HOME', 'AWAY'];
+        return null;
+    }
+    return null;
+}
+
 /**
  * Dedupe simple: máximo 1 alerta por (match_id, market_key, selection, line)
  * y máximo MAX_ALERTS_PER_MATCH por partido.
@@ -42,6 +91,72 @@ async function checkRateLimit(dbConn, {
             previous_alert_id: previous.alert_id,
             last_alert_at: previous.created_at
         };
+    }
+    // Coherencia por familia: una sola alerta por familia de mercado por
+    // partido, y nunca dos que se contradigan (ej. OVER_UNDER under 3.5 y
+    // luego OVER_CURRENT over). HT_UNDER_0_5 es 1T: familia independiente.
+    const existingAlerts = typeof db.getAlertsForMatch === 'function'
+        ? (await db.getAlertsForMatch(dbConn, matchId) || [])
+        : [];
+    const candidateMarket = alertMarketKey(marketKey);
+    if (FT_TOTALS_MARKETS.has(candidateMarket)) {
+        const previousTotals = existingAlerts.find(row =>
+            FT_TOTALS_MARKETS.has(alertMarketKey(row?.market_key)));
+        if (previousTotals) {
+            const previousDirection = totalsDirection(previousTotals.selection);
+            const candidateDirection = totalsDirection(selection);
+            if (previousDirection && candidateDirection && previousDirection !== candidateDirection) {
+                return {
+                    allowed: false,
+                    reason: 'contradictory_alert',
+                    previous_alert_id: previousTotals.alert_id
+                };
+            }
+            const previousLine = alertFiniteLine(previousTotals.line);
+            const candidateLine = alertFiniteLine(line);
+            if (previousLine !== null && candidateLine !== null
+                && Math.abs(previousLine - candidateLine) < 1e-6) {
+                return {
+                    allowed: false,
+                    reason: 'equivalent_market',
+                    previous_alert_id: previousTotals.alert_id
+                };
+            }
+            return {
+                allowed: false,
+                reason: 'totals_family_already_alerted',
+                previous_alert_id: previousTotals.alert_id
+            };
+        }
+    } else if (FT_RESULT_MARKETS.has(candidateMarket)) {
+        const previousResult = existingAlerts.find(row =>
+            FT_RESULT_MARKETS.has(alertMarketKey(row?.market_key)));
+        if (previousResult) {
+            const previousOutcomes = resultOutcomeSet(previousResult.market_key, previousResult.selection);
+            const candidateOutcomes = resultOutcomeSet(candidateMarket, selection);
+            const contradictory = Boolean(previousOutcomes && candidateOutcomes
+                && !candidateOutcomes.some(outcome => previousOutcomes.includes(outcome)));
+            return {
+                allowed: false,
+                reason: contradictory ? 'contradictory_alert' : 'result_family_already_alerted',
+                previous_alert_id: previousResult.alert_id
+            };
+        }
+    } else if (candidateMarket === 'BTTS') {
+        const candidateSide = alertSelection(selection);
+        const previousBtts = existingAlerts.find(row => {
+            if (alertMarketKey(row?.market_key) !== 'BTTS') return false;
+            const previousSide = alertSelection(row.selection);
+            return (previousSide === 'yes' && candidateSide === 'no')
+                || (previousSide === 'no' && candidateSide === 'yes');
+        });
+        if (previousBtts) {
+            return {
+                allowed: false,
+                reason: 'contradictory_alert',
+                previous_alert_id: previousBtts.alert_id
+            };
+        }
     }
     const count = await db.countAlertsForMatch(dbConn, matchId);
     if (count >= maxPerMatch) {
@@ -159,6 +274,18 @@ async function deliverAlert(dbConn, alert, opts = {}) {
     const edgePctVal = current.edge_pct !== null && current.edge_pct !== undefined
         ? Number(current.edge_pct)
         : null;
+    const pModelVal = current.p_model !== null && current.p_model !== undefined
+        ? Number(current.p_model)
+        : null;
+    const computedEdgePct = Number.isFinite(marketOdds) && Number.isFinite(pModelVal)
+        ? (marketOdds * pModelVal - 1) * 100
+        : null;
+    const effectiveEdgePct = Number.isFinite(edgePctVal) ? edgePctVal : computedEdgePct;
+    if (effectiveEdgePct !== null && Number.isFinite(effectiveEdgePct)
+        && effectiveEdgePct > maxAlertEdgePct()) {
+        await db.markAlertError(dbConn, current.alert_id, 'suspicious_odds_edge', 0);
+        return { status: 'suspicious_odds_edge' };
+    }
     if (Number.isFinite(marketOdds) && (marketOdds < 1.15 || (Number.isFinite(edgePctVal) && edgePctVal < minAlertEdgePct()))) {
         await db.markAlertError(dbConn, current.alert_id, 'low_value_or_trivial_odds', 0);
         return { status: 'low_value_or_trivial_odds' };

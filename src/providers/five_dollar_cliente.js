@@ -785,7 +785,7 @@ function normalizarCuotasFiveDollar(oddsData) {
         if (glHalf && Number.isFinite(Number(glHalf.line))) {
             const ov = numValido(glHalf.over);
             const un = numValido(glHalf.under);
-            const halfMarket = Number(glHalf.line) === 0.5 ? 'HT_UNDER_0_5' : 'OVER_UNDER';
+            const halfMarket = Number(glHalf.line) === 0.5 ? 'HT_UNDER_0_5' : 'HT_OVER_UNDER';
             if (halfMarket === 'HT_UNDER_0_5') {
                 addMarket(halfMarket, 'under', glHalf.line, un, 'inplay');
             } else {

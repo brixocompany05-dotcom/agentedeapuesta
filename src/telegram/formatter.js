@@ -128,9 +128,13 @@ function selectionName(pick, match = {}) {
             if (pick.market_key === 'TEAM_OVER_CURRENT_PLUS_0_5') {
                 return `${teamName(match.home, 'El local')} marcará al menos un gol más`;
             }
-            return pick.market_key?.startsWith('OVER_CURRENT')
-                ? `Más de ${pick.line} goles a partir de ahora`
-                : `Más de ${pick.line} goles`;
+            if (String(pick.market_key || '').toUpperCase() === 'OVER_CURRENT_PLUS_0_5') {
+                return `Más de ${pick.line} goles totales (al menos 1 gol más)`;
+            }
+            if (String(pick.market_key || '').toUpperCase() === 'OVER_CURRENT_PLUS_1_5') {
+                return `Más de ${pick.line} goles totales (al menos 2 goles más)`;
+            }
+            return `Más de ${pick.line} goles`;
         case 'UNDER':
             return pick.market_key === 'HT_UNDER_0_5'
                 ? 'Menos de 0.5 goles antes del descanso'

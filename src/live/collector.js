@@ -51,6 +51,7 @@ const {
     cleanBookmaker,
     edgePct,
     minAlertEdgePct,
+    maxAlertEdgePct,
     fractionalKelly,
     buildMarketRows
 } = require('./collector_rows');
@@ -505,7 +506,8 @@ async function persist(dbConn, matchRow, snapshot, {
                         && (evaluation.conviction || evaluation.confidence) === 'ALTA'
                         && evaluation.model_version === 'multimarket-v1'
                         && Number(market?.price) >= 1.15
-                        && (predictionRow.edge_pct === null || predictionRow.edge_pct >= minAlertEdgePct())) {
+                        && (predictionRow.edge_pct === null || predictionRow.edge_pct >= minAlertEdgePct())
+                        && (predictionRow.edge_pct === null || predictionRow.edge_pct <= maxAlertEdgePct())) {
                         const limit = await alerts.checkRateLimit(dbConn, {
                             matchId: snapshot.match_id,
                             marketKey: evaluation.market_key,
@@ -1426,6 +1428,7 @@ module.exports = {
     buildMarketRows,
     edgePct,
     minAlertEdgePct,
+    maxAlertEdgePct,
     fractionalKelly,
     sweepPendingAlerts,
     matchRowFromInfo,

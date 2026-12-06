@@ -406,8 +406,10 @@ test('lookups M1/M2 mantienen bookmaker limpio en predicciones y alertas', async
             cuotas: {
                 markets: [
                     {
+                        // p=0.80 con cuota 1.40 → edge 12% (dentro del escudo
+                        // anti-cuota corrupta de 45%; con 2.20 sería 76%).
                         market_key: 'OVER_CURRENT_PLUS_0_5', selection: 'over',
-                        line: 2.5, price: 2.2, bookmaker: 'bet365', phase: 'inplay'
+                        line: 2.5, price: 1.4, bookmaker: 'bet365', phase: 'inplay'
                     },
                     {
                         market_key: 'HT_UNDER_0_5', selection: 'under',
@@ -449,7 +451,7 @@ test('lookups M1/M2 mantienen bookmaker limpio en predicciones y alertas', async
             assert.ok(rows.every(row => row.bookmaker === 'bet365'));
             assert.deepEqual(Object.fromEntries(rows.map(row => [row.market_key, row.market_odds])), {
                 HT_UNDER_0_5: 1.35,
-                OVER_CURRENT_PLUS_0_5: 2.2
+                OVER_CURRENT_PLUS_0_5: 1.4
             });
         }
     } finally {
