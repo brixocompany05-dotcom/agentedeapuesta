@@ -112,10 +112,22 @@ function extractLineups365(payload, ids = {}) {
     if (!payload || typeof payload !== 'object') return normalizeLineups({});
     const game = Array.isArray(payload.games) ? payload.games[0] : payload.game || payload;
 
-    // Formato real /web/game/?gameId=: game.members (diccionario) +
-    // home/awayCompetitor.lineups { status, members[{id,status,statusText,injury}] }.
-    const membersDict = game?.members && typeof game.members === 'object' && !Array.isArray(game.members)
-        ? game.members : null;
+    // Formato real /web/game/?gameId=: game.members llega como Array
+    // [{ id, athleteId, name, shortName, competitorId }] (también se acepta el
+    // diccionario plano id -> miembro). Se indexa por id y por athleteId.
+    const membersDict = (() => {
+        const raw = game?.members;
+        if (Array.isArray(raw)) {
+            const dict = {};
+            for (const member of raw) {
+                if (!member || typeof member !== 'object') continue;
+                if (member.id !== null && member.id !== undefined) dict[String(member.id)] = member;
+                if (member.athleteId !== null && member.athleteId !== undefined) dict[String(member.athleteId)] = member;
+            }
+            return dict;
+        }
+        return raw && typeof raw === 'object' ? raw : null;
+    })();
     const realSide = competitor => {
         const lineups = competitor?.lineups;
         if (!lineups || !Array.isArray(lineups.members)) return null;

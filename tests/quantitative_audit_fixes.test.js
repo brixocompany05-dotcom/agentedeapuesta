@@ -149,6 +149,66 @@ test('365Scores real: alineaciones desde game.members + lineups.members por stat
     assert.equal(lineups.injuries[0].position, 'GK');
 });
 
+test('365Scores real: game.members como Array devuelve 11 titulares y bajas status 3', () => {
+    const members = [];
+    for (let i = 0; i < 11; i++) {
+        members.push({
+            id: 100 + i,
+            athleteId: 900 + i,
+            name: `Home Player ${i + 1}`,
+            shortName: `H${i + 1}`,
+            competitorId: 1
+        });
+    }
+    members.push(
+        { id: 111, athleteId: 911, name: 'Bench One', shortName: 'B1', competitorId: 1 },
+        { id: 112, athleteId: 912, name: 'Injured One', shortName: 'I1', competitorId: 1 },
+        { id: 113, athleteId: 913, name: 'Injured Two', shortName: 'I2', competitorId: 1 },
+        { id: 201, athleteId: 1201, name: 'Away Star', shortName: 'A1', competitorId: 2 }
+    );
+    const homeMembers = [
+        { athleteId: 900, status: 1, position: { name: 'GK' } },
+        ...Array.from({ length: 10 }, (_, i) => ({
+            id: 101 + i,
+            status: 1,
+            position: { name: i % 2 ? 'DEF' : 'ST' }
+        })),
+        { id: 111, status: 2, position: { name: 'MID' } },
+        { id: 112, status: 3, statusText: 'Missing', position: { name: 'ST' }, injury: { reason: 'Hamstring' } },
+        { athleteId: 913, status: 3, statusText: 'Missing', position: { name: 'CB' }, injury: { reason: 'Ankle' } }
+    ];
+    const payload = {
+        game: {
+            members,
+            homeCompetitor: {
+                id: 1,
+                lineups: { status: 'Confirmed', members: homeMembers }
+            },
+            awayCompetitor: {
+                id: 2,
+                lineups: {
+                    status: 'Confirmed',
+                    members: [{ id: 201, status: 1, position: { name: 'RW' } }]
+                }
+            }
+        }
+    };
+    const lineups = extractLineups365(payload);
+    assert.equal(lineups.status, 'confirmed');
+    assert.equal(lineups.home.confirmed, true);
+    assert.equal(lineups.home.starters.length, 11);
+    assert.deepEqual(
+        lineups.home.starters.map(p => p.name),
+        Array.from({ length: 11 }, (_, i) => `Home Player ${i + 1}`)
+    );
+    assert.deepEqual(lineups.home.bench.map(p => p.name), ['Bench One']);
+    assert.equal(lineups.injuries.length, 2);
+    assert.deepEqual(lineups.injuries.map(i => i.name), ['Injured One', 'Injured Two']);
+    assert.deepEqual(lineups.injuries.map(i => i.side), ['home', 'home']);
+    assert.equal(lineups.injuries[0].reason, 'Hamstring');
+    assert.equal(lineups.injuries[1].reason, 'Ankle');
+});
+
 test('signalPair: sin xG mezcla goles+SOT; con xG ignora SOT', () => {
     const noXg = ratings.signalPair(
         { homeGoals: 2, awayGoals: 1, xgHome: null, xgAway: null, xgotHome: null, xgotAway: null, sotHome: 10, sotAway: 5 },
