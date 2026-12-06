@@ -29,11 +29,14 @@ async function main() {
         throw new Error('Entorno Turso detectado: pasa --use-turso para confirmar el entrenamiento en producción.');
     }
     const kind = argValue('--kind') === 'live' ? 'live' : 'prematch';
-    const conn = await db.openDb();
+    // Carga y cierre ANTES del entrenamiento CPU (minutos): mantener abierta la
+    // conexión HTTP de Turso durante el cálculo hace expirar el stream y el
+    // upsert final falla con "fetch failed". Se reabre solo para escribir.
+    let rows;
+    const loadConn = await db.openDb();
     try {
-        let rows = [];
         if (kind === 'live') {
-            const result = await db.query(conn, `
+            const result = await db.query(loadConn, `
                 SELECT * FROM model_predictions
                 WHERE status IN ('won', 'lost')
                 ORDER BY created_at ASC
@@ -43,21 +46,26 @@ async function main() {
         } else {
             // Carga por competición: una sola query global de miles de filas
             // puede exceder el timeout/respuesta HTTP de Turso (fetch failed).
-            const competitionKeys = await db.listHistoricalCompetitionKeys(conn);
+            const competitionKeys = await db.listHistoricalCompetitionKeys(loadConn);
             const historical = [];
             for (const key of competitionKeys) {
-                historical.push(...await db.getHistoricalMatches(conn, key, { limit: 200000 }));
+                historical.push(...await db.getHistoricalMatches(loadConn, key, { limit: 200000 }));
             }
             rows = buildPrematchTrainingRows(
                 historical.map(historicalRowToMatch).filter(Boolean),
                 { minTrain: Number(argValue('--min-train') || 200), batchSize: Number(argValue('--batch-size') || 200) }
             );
         }
-        const version = argValue('--version') || `ml-calibration-${kind}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
-        const evaluation = evaluateWalkForward(rows, { kind });
-        const gate = promotionGate(evaluation, { minTestRows: Number(argValue('--min-test-rows') || 500) });
-        const model = trainCalibrationModel(rows, { kind, modelVersion: version });
-        const now = new Date().toISOString();
+    } finally {
+        await loadConn.close();
+    }
+    const version = argValue('--version') || `ml-calibration-${kind}-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}`;
+    const evaluation = evaluateWalkForward(rows, { kind });
+    const gate = promotionGate(evaluation, { minTestRows: Number(argValue('--min-test-rows') || 500) });
+    const model = trainCalibrationModel(rows, { kind, modelVersion: version });
+    const now = new Date().toISOString();
+    const conn = await db.openDb();
+    try {
         await db.upsertModelVersion(conn, {
             model_version: version,
             created_at: now,
