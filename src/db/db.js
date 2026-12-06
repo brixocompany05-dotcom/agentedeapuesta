@@ -465,6 +465,13 @@ async function upsertTeamRatings(conn, rows) {
     return upsertMany(conn, 'team_ratings', normalized, ['competition_key', 'team_key', 'as_of']);
 }
 
+async function deleteTeamRatingsForCompetitionAsOf(conn, competitionKey, asOf) {
+    return query(conn, `
+        DELETE FROM team_ratings
+        WHERE competition_key = ? AND as_of = ?
+    `, [String(competitionKey), String(asOf)]);
+}
+
 async function getTeamRatings(conn, competitionKey, options = {}) {
     const asOf = options.asOf ? String(options.asOf) : null;
     const cutoff = asOf || '9999-12-31T23:59:59.999Z';
@@ -1043,6 +1050,7 @@ module.exports = {
     getHistoricalMatches,
     listHistoricalCompetitionKeys,
     upsertTeamRatings,
+    deleteTeamRatingsForCompetitionAsOf,
     getTeamRatings,
     upsertPlayerProfiles,
     getPlayerProfiles,

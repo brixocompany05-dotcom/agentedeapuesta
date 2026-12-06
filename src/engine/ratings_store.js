@@ -187,6 +187,11 @@ async function refreshRatingsForCompetition(database, conn, competitionKey, opti
     });
     const asOfDate = options.asOfDate || new Date(options.asOf || Date.now()).toISOString().slice(0, 10);
     const ratingRows = ratingsToRows(computed, asOfDate);
+    // Reemplazo limpio del snapshot: borra primero las filas viejas de esta
+    // competición/fecha (p. ej. team_key obsoletos `id:*` duplicados).
+    if (typeof database.deleteTeamRatingsForCompetitionAsOf === 'function') {
+        await database.deleteTeamRatingsForCompetitionAsOf(conn, competitionKey, asOfDate);
+    }
     if (ratingRows.length) await database.upsertTeamRatings(conn, ratingRows);
     return { competitionKey, matches: matches.length, teams: ratingRows.length, asOf: asOfDate, computed };
 }

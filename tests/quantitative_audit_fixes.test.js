@@ -12,6 +12,8 @@ const { coincideNombre } = require('../src/providers/espn_matching');
 const scores365 = require('../src/providers/scores365_cliente');
 const { extractLineups365 } = require('../src/engine/lineup_impact');
 const ratings = require('../src/engine/ratings');
+const ratingsStore = require('../src/engine/ratings_store');
+const db = require('../src/db/db');
 const ml = require('../src/engine/ml_calibration');
 const { buildVerdict } = require('../src/engine/verdict');
 const service = require('../src/engine/service');
@@ -264,6 +266,90 @@ test('ratings Nivel 2 (goles+SOT) superan al baseline simple en backtest sintét
     assert.ok(result.testMatches > 50);
     assert.ok(result.improvement.log_loss > 0, `logloss ratings ${result.ratings.log_loss_1x2} vs baseline ${result.baseline.log_loss_1x2}`);
     assert.ok(result.improvement.rps > 0, `rps ratings ${result.ratings.rps_1x2} vs baseline ${result.baseline.rps_1x2}`);
+});
+
+test('ratings: Football-Data Man City (sin id) y 365 Manchester City (id 110) son 1 solo equipo', () => {
+    const fdMatch = ratings.normalizeHistoricalMatch({
+        source: 'football-data',
+        sourceMatchId: 'fd-man-city-1',
+        competitionKey: 'eng.1',
+        kickoffUtc: '2025-01-05T15:00:00.000Z',
+        homeTeam: 'Man City',
+        awayTeam: 'Chelsea',
+        homeGoals: 2,
+        awayGoals: 1
+    });
+    const s365Match = ratings.normalizeHistoricalMatch({
+        source: 'scores365',
+        sourceMatchId: '365-man-city-2',
+        competitionKey: 'eng.1',
+        kickoffUtc: '2025-02-05T15:00:00.000Z',
+        homeTeam: { id: '110', name: 'Manchester City' },
+        awayTeam: { id: '999', name: 'Chelsea' },
+        homeGoals: 3,
+        awayGoals: 0,
+        xgHome: 2.8,
+        xgAway: 0.7
+    });
+    const computed = ratings.computeRatings([fdMatch, s365Match], {
+        asOf: '2025-03-01T00:00:00.000Z',
+        competitionKey: 'eng.1'
+    });
+    const cityTeams = Object.values(computed.teams).filter(team =>
+        coincideNombre(team.teamName, 'Manchester City') || coincideNombre(team.teamName, 'Man City'));
+    assert.equal(cityTeams.length, 1);
+    const city = ratings.findTeamRating(computed, { name: 'Man City' });
+    assert.ok(city);
+    assert.equal(city.games, 2);
+    assert.equal(String(city.teamId), '110');
+    assert.equal(computed.teams[ratings.teamKeyOf(null, 'Man City')].games, 2);
+});
+
+test('ratings_store: refrescar borra team_ratings viejos duplicados id:* de la fecha', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'la-ratings-dedupe-'));
+    const file = path.join(dir, 'dedupe.sqlite');
+    const conn = await db.openDb(file);
+    try {
+        const now = new Date().toISOString();
+        const matches = [
+            ratings.normalizeHistoricalMatch({
+                source: 'football-data', sourceMatchId: 'dedupe-fd-1', competitionKey: 'eng.1',
+                kickoffUtc: '2025-01-05T15:00:00.000Z', homeTeam: 'Man City', awayTeam: 'Chelsea',
+                homeGoals: 2, awayGoals: 1
+            }),
+            ratings.normalizeHistoricalMatch({
+                source: 'scores365', sourceMatchId: 'dedupe-365-1', competitionKey: 'eng.1',
+                kickoffUtc: '2025-02-05T15:00:00.000Z',
+                homeTeam: { id: '110', name: 'Manchester City' },
+                awayTeam: { id: '999', name: 'Chelsea' },
+                homeGoals: 3, awayGoals: 0
+            })
+        ];
+        await db.upsertHistoricalMatches(conn, matches.map(m => ratingsStore.matchToHistoricalRow(m, now)));
+        await db.upsertTeamRatings(conn, [{
+            competition_key: 'eng.1',
+            team_key: 'id:110',
+            team_id: '110',
+            team_name: 'Manchester City',
+            as_of: '2030-01-01',
+            attack_home: 9,
+            updated_at: now
+        }]);
+        const refreshed = await ratingsStore.refreshRatingsForCompetition(db, conn, 'eng.1', {
+            asOf: '2030-01-01T00:00:00.000Z'
+        });
+        assert.equal(refreshed.teams, 2);
+        const rows = await db.getTeamRatings(conn, 'eng.1', { asOf: '2030-01-01T00:00:00.000Z' });
+        assert.equal(rows.length, 2);
+        assert.ok(!rows.some(row => row.team_key === 'id:110'));
+        const city = rows.find(row => row.team_key === 'name:manchester city');
+        assert.ok(city);
+        assert.equal(Number(city.games), 2);
+        assert.equal(String(city.team_id), '110');
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
 
 test('ML: loadMlCalibration separa prematch/live por kind y caché', async () => {

@@ -11,7 +11,7 @@
  * propio secuencial (sin fuga: solo procesa partidos anteriores al corte).
  */
 
-const { norm, esCategoriaJuvenilOReserva } = require('../providers/espn_matching');
+const { norm, expandirAlias, coincideNombre, esCategoriaJuvenilOReserva } = require('../providers/espn_matching');
 const { scoreMatrix } = require('./score_matrix');
 
 /** RPS local (misma definición que performance.js) para no acoplar el solver a la capa DB/Telegram. */
@@ -222,8 +222,14 @@ function signalPair(match, goalsPerSot = 0.32) {
     };
 }
 
+/**
+ * Clave canónica SIEMPRE por nombre normalizado (con aliases estilo ESPN),
+ * para fusionar el mismo club entre Football-Data (sin id, "Man City") y
+ * 365Scores/ESPN (con id, "Manchester City"). El id queda solo como metadato.
+ */
 function teamKeyOf(id, name) {
-    return id ? `id:${id}` : `name:${norm(name)}`;
+    void id;
+    return `name:${expandirAlias(name || '')}`;
 }
 
 const EMPTY_TEAM = () => ({
@@ -307,7 +313,9 @@ function computeRatings(matches = [], options = {}) {
     const ensure = (id, name) => {
         const key = teamKeyOf(id, name);
         if (!teams.has(key)) teams.set(key, { teamKey: key, teamId: id || null, teamName: name, ...EMPTY_TEAM() });
-        return teams.get(key);
+        const team = teams.get(key);
+        if (team && !team.teamId && id) team.teamId = id;
+        return team;
     };
     for (const match of prepared) {
         ensure(match.homeTeamId, match.homeTeam);
@@ -457,10 +465,13 @@ function findTeamRating(ratings, team = {}) {
     if (!ratings || !ratings.teams) return null;
     const id = team.id || team.teamId || team.team_id || null;
     const name = team.name || team.nombre || team.teamName || '';
-    if (id && ratings.teams[`id:${id}`]) return ratings.teams[`id:${id}`];
+    const byCanonical = ratings.teams[teamKeyOf(id, name)];
+    if (byCanonical) return byCanonical;
     const byName = ratings.teams[`name:${norm(name)}`];
     if (byName) return byName;
+    if (id && ratings.teams[`id:${id}`]) return ratings.teams[`id:${id}`];
     return Object.values(ratings.teams).find(row => row.teamId && id && String(row.teamId) === String(id))
+        || Object.values(ratings.teams).find(row => coincideNombre(name, row.teamName))
         || Object.values(ratings.teams).find(row => norm(row.teamName) === norm(name))
         || null;
 }
