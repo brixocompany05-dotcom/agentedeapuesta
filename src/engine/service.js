@@ -1346,6 +1346,7 @@ async function analyzeMatch(input = {}, dependencies = {}) {
             lambdaAway: adjustedLambdas.lambdaAway
         })
         : buildVerdict(baseVerdictPayload);
+    verdict.analysisContext = baseVerdictPayload.analysisContext;
 
     if (adjustedLambdas.applied) {
         const baseVerdict = buildVerdict(baseVerdictPayload);

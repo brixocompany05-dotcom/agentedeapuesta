@@ -869,6 +869,7 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                     lambdaAway: adjusted.lambdaAway
                 })
                 : buildVerdict(verdictPayload);
+            verdict.analysisContext = verdictPayload.analysisContext;
             const baseProbMap = new Map();
             if (adjusted.applied) {
                 const baseVerdict = buildVerdict(verdictPayload);

@@ -11,8 +11,10 @@
  * compuerta + registro activo + kill switch apagado (ver loadMlCalibration).
  */
 
-const { computeRatings, deriveRatingsPair, normalizeHistoricalMatch } = require('./ratings');
+const { computeRatings, deriveRatingsPair, normalizeHistoricalMatch, teamKeyOf } = require('./ratings');
 const { scoreMatrix } = require('./score_matrix');
+const { shinDevig } = require('./prematch_model');
+const { trainGbdt, predictGbdt, PREMATCH_FEATURES, LIVE_FEATURES } = require('./gbdt');
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const finite = value => {
@@ -43,10 +45,10 @@ function featuresFor(row, kind = 'prematch') {
     const total = lambdaHome + lambdaAway;
     if (kind === 'live') {
         const ctx = row.context && typeof row.context === 'object' ? row.context : {};
-        const deltaSot = (finite(row.deltaSotHome) ?? finite(ctx.delta_sot_home_10) ?? 0)
-            - (finite(row.deltaSotAway) ?? finite(ctx.delta_sot_away_10) ?? 0);
-        const deltaDanger = (finite(row.deltaDangerHome) ?? finite(ctx.delta_dangerous_attacks_home_10) ?? 0)
-            - (finite(row.deltaDangerAway) ?? finite(ctx.delta_dangerous_attacks_away_10) ?? 0);
+        const deltaSot = (finite(row.deltaSotHome10) ?? finite(row.deltaSotHome) ?? finite(ctx.delta_sot_home_10) ?? 0)
+            - (finite(row.deltaSotAway10) ?? finite(row.deltaSotAway) ?? finite(ctx.delta_sot_away_10) ?? 0);
+        const deltaDanger = (finite(row.deltaDangerHome10) ?? finite(row.deltaDangerHome) ?? finite(ctx.delta_dangerous_attacks_home_10) ?? 0)
+            - (finite(row.deltaDangerAway10) ?? finite(row.deltaDangerAway) ?? finite(ctx.delta_dangerous_attacks_away_10) ?? 0);
         return [
             1,
             logit(p),
@@ -108,10 +110,11 @@ function predictWithWeights(row, groupModel) {
 
 /**
  * Entrena un calibrador por familia de mercado.
- * @param {any[]} rows @param {{ kind?: string, modelVersion?: string, createdAt?: string, iterations?: number }} [opts]
+ * @param {any[]} rows @param {{ kind?: string, modelVersion?: string, createdAt?: string, iterations?: number, algorithm?: string, gbdt?: any, featureNames?: string[] }} [opts]
  */
 function trainCalibrationModel(rows = [], opts = {}) {
     const kind = opts.kind === 'live' ? 'live' : 'prematch';
+    const algorithm = opts.algorithm === 'gbdt' ? 'gbdt' : 'logistic';
     const groups = {};
     const usable = (Array.isArray(rows) ? rows : []).filter(row => row && row.marketKey !== undefined);
     const byGroup = new Map();
@@ -121,7 +124,13 @@ function trainCalibrationModel(rows = [], opts = {}) {
         byGroup.get(group).push(row);
     }
     for (const [group, groupRows] of byGroup.entries()) {
-        groups[group] = trainLogistic(groupRows, { kind, iterations: opts.iterations });
+        groups[group] = algorithm === 'gbdt'
+            ? trainGbdt(groupRows, {
+                ...(opts.gbdt || {}),
+                kind,
+                featureNames: opts.featureNames || (kind === 'live' ? LIVE_FEATURES : PREMATCH_FEATURES)
+            })
+            : trainLogistic(groupRows, { kind, iterations: opts.iterations });
     }
     return {
         modelVersion: opts.modelVersion || `ml-calibration-${kind}-v1`,
@@ -129,7 +138,8 @@ function trainCalibrationModel(rows = [], opts = {}) {
         mode: 'shadow',
         createdAt: opts.createdAt || new Date().toISOString(),
         trainN: usable.length,
-        groups
+        groups,
+        ...(algorithm === 'gbdt' ? { algorithm: 'gbdt-newton-v1' } : {})
     };
 }
 
@@ -138,6 +148,9 @@ function predictCalibrated(row, model) {
     const group = marketGroup(row.marketKey);
     const groupModel = model.groups[group] || model.groups.DEFAULT || null;
     if (!groupModel) return clampProb(row.pBase ?? row.probability ?? row.p);
+    if (groupModel.algorithm === 'gbdt-newton-v1' || Array.isArray(groupModel.trees)) {
+        return predictGbdt(row, groupModel);
+    }
     return predictWithWeights(row, groupModel);
 }
 
@@ -276,6 +289,66 @@ function promotionGate(evaluation, { minTestRows = 500 } = {}) {
     return { eligible: reasons.length === 0, reasons, testRows };
 }
 
+function buildTeamRecentIndex(matches = []) {
+    const index = new Map();
+    const push = (teamName, entry) => {
+        const key = teamKeyOf(null, teamName);
+        if (!index.has(key)) index.set(key, []);
+        index.get(key).push(entry);
+    };
+    for (const match of matches) {
+        const kickoffMs = Date.parse(match.kickoffUtc);
+        if (!Number.isFinite(kickoffMs)) continue;
+        push(match.homeTeam, {
+            kickoffMs,
+            gf: match.homeGoals,
+            ga: match.awayGoals,
+            sotFor: finite(match.sotHome),
+            sotAgainst: finite(match.sotAway)
+        });
+        push(match.awayTeam, {
+            kickoffMs,
+            gf: match.awayGoals,
+            ga: match.homeGoals,
+            sotFor: finite(match.sotAway),
+            sotAgainst: finite(match.sotHome)
+        });
+    }
+    return index;
+}
+
+function recentFormFor(index, teamName, kickoffMs) {
+    const list = index.get(teamKeyOf(null, teamName)) || [];
+    let lo = 0;
+    let hi = list.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].kickoffMs < kickoffMs) lo = mid + 1;
+        else hi = mid;
+    }
+    const before = list.slice(0, lo);
+    const last5 = before.slice(-5);
+    const avg = values => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+    const gd5 = last5.length ? avg(last5.map(e => (finite(e.gf) ?? 0) - (finite(e.ga) ?? 0))) : null;
+    const sotDiffs = last5.filter(e => e.sotFor !== null && e.sotAgainst !== null)
+        .map(e => e.sotFor - e.sotAgainst);
+    const sotDiff5 = sotDiffs.length ? avg(sotDiffs) : null;
+    /** @type {number|null} */
+    let restDays = null;
+    if (before.length) {
+        const days = (kickoffMs - before[before.length - 1].kickoffMs) / 86400000;
+        if (Number.isFinite(days)) restDays = clamp(days, 2, 21);
+    }
+    return { gd5, sotDiff5, restDays };
+}
+
+function selectionCodeFor(marketKey, selection) {
+    const sel = String(selection || '').toUpperCase();
+    if (marketKey === '1X2') return { HOME: 0, DRAW: 1, AWAY: 2 }[sel] ?? 0;
+    if (marketKey === 'BTTS') return sel === 'NO' ? 1 : 0;
+    return sel === 'UNDER' ? 1 : 0;
+}
+
 /**
  * Genera filas de entrenamiento prematch desde históricos (walk-forward por
  * lotes: ratings congelados al inicio de cada lote, nunca del futuro).
@@ -287,6 +360,8 @@ function buildPrematchTrainingRows(matches = [], options = {}) {
         .sort((a, b) => Date.parse(a.kickoffUtc) - Date.parse(b.kickoffUtc));
     const minTrain = Math.max(20, Math.trunc(finite(options.minTrain) ?? 200));
     const batchSize = Math.max(10, Math.trunc(finite(options.batchSize) ?? 200));
+    const withMarketOdds = options.withMarketOdds === true;
+    const recentIndex = buildTeamRecentIndex(normalized);
     const rows = [];
     if (normalized.length <= minTrain) return rows;
     for (let start = minTrain; start < normalized.length; start += batchSize) {
@@ -299,25 +374,49 @@ function buildPrematchTrainingRows(matches = [], options = {}) {
             if (!pair) continue;
             const matrix = scoreMatrix(Number(pair.lambdaHome), Number(pair.lambdaAway)).probabilities;
             const outcomeIndex = match.homeGoals > match.awayGoals ? 0 : match.homeGoals === match.awayGoals ? 1 : 2;
+            const kickoffMs = Date.parse(match.kickoffUtc);
+            const homeRecent = recentFormFor(recentIndex, match.homeTeam, kickoffMs);
+            const awayRecent = recentFormFor(recentIndex, match.awayTeam, kickoffMs);
+            const homeRating = pair.homeRating || {};
+            const awayRating = pair.awayRating || {};
             const base = {
                 matchId: match.sourceMatchId,
                 kickoff: match.kickoffUtc,
                 lambdaHome: pair.lambdaHome,
                 lambdaAway: pair.lambdaAway,
+                lambdaTotal: (finite(pair.lambdaHome) ?? 0) + (finite(pair.lambdaAway) ?? 0),
+                lambdaDiff: (finite(pair.lambdaHome) ?? 0) - (finite(pair.lambdaAway) ?? 0),
+                homeAttack: finite(homeRating.attackHome),
+                homeDefense: finite(homeRating.defenseHome),
+                awayAttack: finite(awayRating.attackAway),
+                awayDefense: finite(awayRating.defenseAway),
                 level: pair.level,
                 eloDiff: pair.eloDiff,
-                xgCoverage: pair.xgCoverage
+                xgCoverage: pair.xgCoverage,
+                homeRecentGd5: homeRecent.gd5,
+                awayRecentGd5: awayRecent.gd5,
+                homeRecentSotDiff5: homeRecent.sotDiff5,
+                awayRecentSotDiff5: awayRecent.sotDiff5,
+                homeRestDays: homeRecent.restDays,
+                awayRestDays: awayRecent.restDays
             };
             const push = (marketKey, selection, line, pBase, y, odds, closingOdds, extra = {}) => {
                 rows.push({
                     ...base, ...extra, marketKey, selection, line, pBase: clampProb(pBase), y: y ? 1 : 0,
                     odds: finite(odds), closingOdds: finite(closingOdds),
+                    selectionCode: selectionCodeFor(marketKey, selection),
+                    pOpenMarket: finite(extra.pOpenMarket),
+                    marketGap: finite(extra.marketGap),
                     outcomeIndex
                 });
             };
-            push('1X2', 'HOME', 0, matrix['1x2'].home, outcomeIndex === 0, match.openingHome, match.closingHome);
-            push('1X2', 'DRAW', 0, matrix['1x2'].draw, outcomeIndex === 1, match.openingDraw, match.closingDraw);
-            push('1X2', 'AWAY', 0, matrix['1x2'].away, outcomeIndex === 2, match.openingAway, match.closingAway);
+            const openProbs = withMarketOdds
+                ? shinDevig([match.openingHome, match.openingDraw, match.openingAway]) : null;
+            const openExtra = (prob, pOpen) => openProbs && pOpen !== null && pOpen !== undefined
+                ? { pOpenMarket: pOpen, marketGap: pOpen - prob } : {};
+            push('1X2', 'HOME', 0, matrix['1x2'].home, outcomeIndex === 0, match.openingHome, match.closingHome, openExtra(matrix['1x2'].home, openProbs?.[0]));
+            push('1X2', 'DRAW', 0, matrix['1x2'].draw, outcomeIndex === 1, match.openingDraw, match.closingDraw, openExtra(matrix['1x2'].draw, openProbs?.[1]));
+            push('1X2', 'AWAY', 0, matrix['1x2'].away, outcomeIndex === 2, match.openingAway, match.closingAway, openExtra(matrix['1x2'].away, openProbs?.[2]));
             push('BTTS', 'YES', 0, matrix.btts.yes, match.homeGoals > 0 && match.awayGoals > 0, null, null);
             push('BTTS', 'NO', 0, matrix.btts.no, !(match.homeGoals > 0 && match.awayGoals > 0), null, null);
             for (const line of [1.5, 2.5, 3.5]) {
@@ -342,6 +441,9 @@ function buildLiveTrainingRows(dbRows = []) {
         if (typeof row.context_json === 'string' && row.context_json.trim()) {
             try { context = JSON.parse(row.context_json); } catch (_) { context = {}; }
         }
+        const scoreHome = finite(row.score_home) ?? finite(context.score_home) ?? 0;
+        const scoreAway = finite(row.score_away) ?? finite(context.score_away) ?? 0;
+        const oddsValue = finite(row.market_odds ?? row.odds);
         rows.push({
             matchId: row.match_id,
             kickoff: row.created_at || row.settled_at || '',
@@ -351,13 +453,21 @@ function buildLiveTrainingRows(dbRows = []) {
             pBase: clampProb(p),
             y: status === 'won' ? 1 : 0,
             minute: finite(row.minute) ?? finite(context.minute) ?? 45,
-            scoreDiff: (finite(row.score_home) ?? finite(context.score_home) ?? 0) - (finite(row.score_away) ?? finite(context.score_away) ?? 0),
+            scoreDiff: scoreHome - scoreAway,
+            totalGoals: scoreHome + scoreAway,
+            scoreHome,
+            scoreAway,
+            deltaSotHome10: finite(context.delta_sot_home_10),
+            deltaSotAway10: finite(context.delta_sot_away_10),
+            deltaDangerHome10: finite(context.delta_dangerous_attacks_home_10),
+            deltaDangerAway10: finite(context.delta_dangerous_attacks_away_10),
             lambdaHome: finite(context.lambda_home) ?? 1,
             lambdaAway: finite(context.lambda_away) ?? 1,
             level: finite(context.level) ?? 3,
             xgCoverage: finite(context.xg_coverage) ?? 0,
             eloDiff: finite(context.elo_diff) ?? 0,
-            odds: finite(row.market_odds ?? row.odds),
+            odds: oddsValue,
+            oddsImplied: oddsValue !== null && oddsValue > 1 ? 1 / oddsValue : null,
             closingOdds: finite(row.closing_odds),
             context
         });
@@ -378,14 +488,67 @@ function pickContext(verdict) {
     const expected = verdict?.expected_goals || {};
     const analysis = verdict?.analysisContext || {};
     const ratings = analysis.historicalRatings || verdict?.historical_ratings || {};
+    const homeRating = ratings.homeRating || {};
+    const awayRating = ratings.awayRating || {};
+    const lambdaHome = finite(expected.remaining_home) ?? finite(expected.home) ?? 1.3;
+    const lambdaAway = finite(expected.remaining_away) ?? finite(expected.away) ?? 1.1;
+    const scoreHome = finite(verdict?.match?.score?.home) ?? 0;
+    const scoreAway = finite(verdict?.match?.score?.away) ?? 0;
+    const kickoffMs = Date.parse(verdict?.match?.kickoff || '');
+    const recentFromForm = form => {
+        const items = (Array.isArray(form?.recentMatches) ? form.recentMatches : [])
+            .filter(item => {
+                const d = finite(item?.date ?? item?.kickoffMs ?? item?.fechaMs);
+                return d === null || !Number.isFinite(kickoffMs) || d < kickoffMs;
+            })
+            .sort((a, b) => (finite(b?.date ?? b?.kickoffMs ?? b?.fechaMs) ?? 0) - (finite(a?.date ?? a?.kickoffMs ?? a?.fechaMs) ?? 0))
+            .slice(0, 5);
+        const gds = items.map(item => {
+            const gf = finite(item?.goalsFor);
+            const ga = finite(item?.goalsAgainst);
+            return gf !== null && ga !== null ? gf - ga : null;
+        }).filter(value => value !== null);
+        const gd5 = gds.length ? gds.reduce((a, b) => a + b, 0) / gds.length : null;
+        /** @type {number|null} */
+    let restDays = null;
+        const lastMs = finite(form?.lastMatchAt);
+        if (lastMs !== null && Number.isFinite(kickoffMs) && kickoffMs > lastMs) {
+            restDays = clamp((kickoffMs - lastMs) / 86400000, 2, 21);
+        }
+        return { gd5, restDays };
+    };
+    const homeRecent = recentFromForm(analysis.forms?.home);
+    const awayRecent = recentFromForm(analysis.forms?.away);
+    const live = analysis.live || {};
+    const deltas = live.deltas || verdict?.match?.stats?.deltas || {};
     return {
-        lambdaHome: finite(expected.remaining_home) ?? finite(expected.home) ?? 1.3,
-        lambdaAway: finite(expected.remaining_away) ?? finite(expected.away) ?? 1.1,
+        lambdaHome,
+        lambdaAway,
+        lambdaTotal: lambdaHome + lambdaAway,
+        lambdaDiff: lambdaHome - lambdaAway,
+        homeAttack: finite(homeRating.attackHome),
+        homeDefense: finite(homeRating.defenseHome),
+        awayAttack: finite(awayRating.attackAway),
+        awayDefense: finite(awayRating.defenseAway),
         level: finite(ratings.level) ?? finite(verdict?.source_flags?.ratingsLevel) ?? 3,
         eloDiff: finite(ratings.eloDiff) ?? 0,
         xgCoverage: finite(ratings.xgCoverage) ?? 0,
+        homeRecentGd5: homeRecent.gd5,
+        awayRecentGd5: awayRecent.gd5,
+        homeRecentSotDiff5: null,
+        awayRecentSotDiff5: null,
+        homeRestDays: homeRecent.restDays,
+        awayRestDays: awayRecent.restDays,
         minute: finite(verdict?.match?.minute) ?? 45,
-        scoreDiff: (finite(verdict?.match?.score?.home) ?? 0) - (finite(verdict?.match?.score?.away) ?? 0)
+        scoreDiff: scoreHome - scoreAway,
+        totalGoals: scoreHome + scoreAway,
+        scoreHome,
+        scoreAway,
+        deltaSotHome10: finite(deltas.delta_sot_home_10),
+        deltaSotAway10: finite(deltas.delta_sot_away_10),
+        deltaDangerHome10: finite(deltas.delta_dangerous_attacks_home_10),
+        deltaDangerAway10: finite(deltas.delta_dangerous_attacks_away_10),
+        oddsImplied: null
     };
 }
 
@@ -419,7 +582,10 @@ function applyMlCalibrationToVerdict(verdict, model, mode = 'shadow') {
         const keys = ['HOME', 'DRAW', 'AWAY'];
         const raw = keys.map(selection => {
             const pick = x2[selection];
-            return pick ? predictCalibrated({ ...ctx, marketKey: '1X2', selection, pBase: pick.probability }, model) : 0;
+            return pick ? predictCalibrated({
+                ...ctx, marketKey: '1X2', selection, pBase: pick.probability,
+                oddsImplied: finite(pick.market_odds) !== null && Number(pick.market_odds) > 1 ? 1 / Number(pick.market_odds) : null
+            }, model) : 0;
         });
         const sum = raw.reduce((a, b) => a + b, 0);
         if (sum > 0) {
@@ -447,7 +613,10 @@ function applyMlCalibrationToVerdict(verdict, model, mode = 'shadow') {
         if (group === 'BTTS' && String(pick.selection).toUpperCase() === 'NO') continue;
         if (group === 'OVER_UNDER' && String(pick.selection).toUpperCase() === 'UNDER') continue;
         if (!model.groups?.[group]) continue;
-        const cal = predictCalibrated({ ...ctx, marketKey: pick.market_key, selection: pick.selection, line: pick.line, pBase: pick.probability }, model);
+        const cal = predictCalibrated({
+            ...ctx, marketKey: pick.market_key, selection: pick.selection, line: pick.line, pBase: pick.probability,
+            oddsImplied: finite(pick.market_odds) !== null && Number(pick.market_odds) > 1 ? 1 / Number(pick.market_odds) : null
+        }, model);
         setCal(pick, cal);
         if (group === 'BTTS' && String(pick.selection).toUpperCase() === 'YES') {
             const no = verdict.markets?.BTTS?.NO;
