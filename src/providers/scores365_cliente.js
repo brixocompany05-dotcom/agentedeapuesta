@@ -25,6 +25,38 @@ const { normalizeHistoricalMatch } = require('../engine/ratings');
 const LIVE_GAMES_URL = 'https://webws.365scores.com/web/games/allscores/?appTypeId=5&langId=1&timezoneName=UTC&sports=1&onlyLiveGames=true';
 const ALL_GAMES_URL = 'https://webws.365scores.com/web/games/allscores/?appTypeId=5&langId=1&timezoneName=UTC&sports=1';
 const STATS_BASE_URL = 'https://webws.365scores.com/web/game/stats/?appTypeId=5&langId=1&timezoneName=UTC&games=';
+const RESULTS_BASE_URL = 'https://webws.365scores.com/web/games/results/?appTypeId=5&langId=1&timezoneName=UTC&competitions=';
+const COMPETITION_STATS_BASE_URL = 'https://webws.365scores.com/web/stats/?appTypeId=5&langId=1&competitions=';
+const GAME_BASE_URL = 'https://webws.365scores.com/web/game/?appTypeId=5&langId=1&gameId=';
+
+/** competitionId 365Scores (verificado) -> competitionKey canónico interno. */
+const COMPETITION_ID_TO_KEY = {
+    7: 'eng.1', 8: 'eng.2', 11: 'esp.1', 17: 'ita.1', 25: 'ger.1', 35: 'fra.1',
+    37: 'por.1', 27: 'ned.1', 72: 'arg.1', 113: 'bra.1', 141: 'mex.1', 104: 'usa.1', 572: 'uefa.champions'
+};
+
+function competitionKeyFor365Id(competitionId) {
+    if (competitionId === null || competitionId === undefined || competitionId === '') return null;
+    return COMPETITION_ID_TO_KEY[String(competitionId)] || null;
+}
+
+function results365Url(competitionId, page = 1) {
+    const base = `${RESULTS_BASE_URL}${encodeURIComponent(String(competitionId))}`;
+    const n = Math.trunc(Number(page) || 1);
+    return n > 1 ? `${base}&page=${n}` : base;
+}
+
+function gameStats365Url(gameId) {
+    return `${STATS_BASE_URL}${encodeURIComponent(String(gameId))}`;
+}
+
+function competitionStats365Url(competitionId) {
+    return `${COMPETITION_STATS_BASE_URL}${encodeURIComponent(String(competitionId))}`;
+}
+
+function game365Url(gameId) {
+    return `${GAME_BASE_URL}${encodeURIComponent(String(gameId))}`;
+}
 
 const TIMEOUT_MS = 3500;
 const LIVE_LIST_TTL_MS = 45 * 1000;
@@ -510,10 +542,12 @@ function parseFinishedGames365(payload, opts = {}) {
         if (!stats && statsPayload) stats = parseGameStats365(statsPayload, ids.homeCompId, ids.awayCompId);
         const competitionName = game.competitionDisplayName || game.competition?.name || opts.leagueName || null;
         const country = game.competition?.countryName || game.country || opts.country || null;
+        const competitionId = game.competitionId ?? game.competition?.id ?? opts.competitionId ?? null;
+        const competitionKey = opts.competitionKey || competitionKeyFor365Id(competitionId);
         const match = normalizeHistoricalMatch({
             source: 'scores365',
             sourceMatchId: ids.gameId ? String(ids.gameId) : null,
-            competitionKey: opts.competitionKey || null,
+            competitionKey,
             country,
             leagueName: competitionName,
             season: opts.season || game.season || null,
@@ -563,13 +597,101 @@ function profileEntryName(entry) {
     return String(entry?.name || entry?.playerName || entry?.athlete?.displayName || entry?.displayName || '').trim();
 }
 
+function finalizePlayerProfiles(rows) {
+    const contribOf = row => {
+        const fromParts = (row.xg !== null && row.xg !== undefined ? row.xg : 0)
+            + (row.xa !== null && row.xa !== undefined ? row.xa : 0);
+        if (fromParts > 0) return fromParts;
+        return row.xgPlusXa !== null && row.xgPlusXa !== undefined ? row.xgPlusXa : 0;
+    };
+    const totals = new Map();
+    for (const row of rows) {
+        totals.set(row.teamKey, (totals.get(row.teamKey) || 0) + contribOf(row));
+    }
+    for (const row of rows) {
+        const total = totals.get(row.teamKey) || 0;
+        const contrib = contribOf(row);
+        // El top-20 por liga puede traer 1 solo jugador de un equipo: no
+        // inflar su share a 1.0. Denominador mínimo 22 y techo 0.45.
+        const share = contrib > 0 ? contrib / Math.max(total, 22) : 0;
+        row.contributionShare = Number(Math.max(0, Math.min(0.45, share)).toFixed(4));
+    }
+    return rows.sort((a, b) => (b.contributionShare || 0) - (a.contributionShare || 0));
+}
+
+function competitorName365(payload, competitorId) {
+    const competitors = payload?.competitors;
+    if (!competitors || competitorId === null || competitorId === undefined) return '';
+    if (!Array.isArray(competitors)) {
+        const entry = competitors[String(competitorId)] || competitors[competitorId];
+        if (typeof entry === 'string') return entry;
+        return String(entry?.name || entry?.displayName || '');
+    }
+    const found = competitors.find(item => String(item?.id ?? item?.competitorId ?? '') === String(competitorId));
+    return String(found?.name || found?.displayName || '');
+}
+
 /**
- * Extrae perfiles individuales (xG+xA / rating) desde payloads de 365Scores
- * con listas de jugadores. Defensivo: solo conserva entradas con nombre y al
- * menos una métrica; calcula contributionShare por equipo si hay totales.
+ * Extrae perfiles individuales (xG+xA / rating) desde 365Scores.
+ * Formato real: `payload.stats.athletesStats.tables[]` con
+ * `competitors: id -> name` y filas `entity` + `stats[0].value`.
+ * Se mantiene compatibilidad con listas planas de jugadores.
  */
 function parsePlayerProfiles365(payload, opts = {}) {
     if (!payload || typeof payload !== 'object') return [];
+    const competitionKey = opts.competitionKey || competitionKeyFor365Id(opts.competitionId);
+    const tables = payload.stats?.athletesStats?.tables;
+    if (Array.isArray(tables)) {
+        /** @type {Map<string, any>} */
+        const byPlayer = new Map();
+        for (const table of tables) {
+            const tableName = String(table?.name || '').trim().toLowerCase();
+            const metric = tableName.includes('goals + assists') || tableName.includes('goals + assist')
+                ? 'xgPlusXa'
+                : tableName === 'expected goals' ? 'xg'
+                    : tableName === 'expected assists' ? 'xa'
+                        : tableName.includes('rating') ? 'rating' : null;
+            if (!metric) continue;
+            const tableRows = Array.isArray(table.rows) ? table.rows
+                : Array.isArray(table.athletes) ? table.athletes : [];
+            for (const row of tableRows) {
+                const entity = row?.entity || row?.athlete || row;
+                const name = String(entity?.name || entity?.displayName || row?.name || '').trim();
+                if (!name) continue;
+                const teamId = entity?.competitorId ?? entity?.teamId ?? row?.competitorId ?? null;
+                const teamName = competitorName365(payload, teamId)
+                    || String(entity?.competitor?.name || entity?.teamName || '').trim();
+                const playerId = entity?.id ?? entity?.athleteId ?? row?.id ?? null;
+                const key = String(playerId || `${teamId || teamName}|${norm(name)}`);
+                if (!byPlayer.has(key)) {
+                    byPlayer.set(key, {
+                        competitionKey,
+                        teamKey: teamId ? `id:${teamId}` : `name:${norm(teamName)}`,
+                        teamId: teamId ? String(teamId) : null,
+                        teamName: teamName || null,
+                        playerKey: String(playerId || norm(name)),
+                        playerName: name,
+                        position: String(entity?.positionName || entity?.position?.name || entity?.position || ''),
+                        xg: null,
+                        xa: null,
+                        xgPlusXa: null,
+                        rating: null,
+                        contributionShare: null,
+                        importance: null,
+                        // Top de la liga: se tratan como titulares esperados.
+                        expectedStarter: true,
+                        season: opts.season || null
+                    });
+                }
+                const profile = byPlayer.get(key);
+                const value = parseStatNumber(row?.stats?.[0]?.value ?? row?.value);
+                if (value !== null) profile[metric] = value;
+            }
+        }
+        return finalizePlayerProfiles([...byPlayer.values()].filter(row =>
+            row.xg !== null || row.xa !== null || row.xgPlusXa !== null || row.rating !== null));
+    }
+
     const lists = [
         payload.players, payload.topPlayers, payload.playerStatistics, payload.statistics,
         payload.rankings, payload.data?.players, payload.data?.topPlayers
@@ -587,7 +709,7 @@ function parsePlayerProfiles365(payload, opts = {}) {
         const rating = parseStatNumber(entry.rating ?? entry.playerRating ?? entry.score);
         if (xg === null && xa === null && rating === null) continue;
         rows.push({
-            competitionKey: opts.competitionKey || null,
+            competitionKey,
             teamKey: teamId ? `id:${teamId}` : `name:${norm(teamName)}`,
             teamId: teamId ? String(teamId) : null,
             teamName: teamName || null,
@@ -596,6 +718,7 @@ function parsePlayerProfiles365(payload, opts = {}) {
             position: String(entry.position?.name || entry.position || entry.posicion || ''),
             xg,
             xa,
+            xgPlusXa: null,
             rating,
             contributionShare: null,
             importance: parseStatNumber(entry.importance),
@@ -603,17 +726,33 @@ function parsePlayerProfiles365(payload, opts = {}) {
             season: opts.season || null
         });
     }
-    const totals = new Map();
-    for (const row of rows) {
-        const contrib = (row.xg || 0) + (row.xa || 0);
-        totals.set(row.teamKey, (totals.get(row.teamKey) || 0) + contrib);
-    }
-    for (const row of rows) {
-        const total = totals.get(row.teamKey) || 0;
-        const contrib = (row.xg || 0) + (row.xa || 0);
-        if (total > 0 && contrib > 0) row.contributionShare = Number((contrib / total).toFixed(4));
-    }
-    return rows;
+    return finalizePlayerProfiles(rows);
+}
+
+async function fetchFinishedGamesPage365(competitionId, page = 1, opts = {}) {
+    const result = await fetchJson365(results365Url(competitionId, page), {
+        fetchImpl: opts.fetchImpl || null, signal: opts.signal || null, env: opts.env || process.env
+    });
+    if (!result.ok) return [];
+    return parseFinishedGames365(result.data, {
+        competitionId,
+        competitionKey: opts.competitionKey || competitionKeyFor365Id(competitionId),
+        requireFinished: opts.requireFinished
+    });
+}
+
+async function fetchCompetitionStats365(competitionId, opts = {}) {
+    const result = await fetchJson365(competitionStats365Url(competitionId), {
+        fetchImpl: opts.fetchImpl || null, signal: opts.signal || null, env: opts.env || process.env
+    });
+    return result.ok ? result.data : null;
+}
+
+async function fetchGameLineups365(gameId, opts = {}) {
+    const result = await fetchJson365(game365Url(gameId), {
+        fetchImpl: opts.fetchImpl || null, signal: opts.signal || null, env: opts.env || process.env
+    });
+    return result.ok ? result.data : null;
 }
 
 function clearCaches() {
@@ -627,6 +766,19 @@ module.exports = {
     LIVE_GAMES_URL,
     ALL_GAMES_URL,
     STATS_BASE_URL,
+    RESULTS_BASE_URL,
+    COMPETITION_STATS_BASE_URL,
+    GAME_BASE_URL,
+    COMPETITION_ID_TO_KEY,
+    competitionKeyFor365Id,
+    results365Url,
+    gameStats365Url,
+    competitionStats365Url,
+    game365Url,
+    fetchJson365,
+    fetchFinishedGamesPage365,
+    fetchCompetitionStats365,
+    fetchGameLineups365,
     TIMEOUT_MS,
     LIVE_LIST_TTL_MS,
     STATS_TTL_MS,

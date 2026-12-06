@@ -3,14 +3,15 @@
 /**
  * Importa un CSV de Football-Data.co.uk a historical_matches.
  * Uso:
- *   node --env-file=.env scripts/import_football_data.js --division ENG --season 2324
- *   node scripts/import_football_data.js --file ruta.csv --division ENG --season 2324
+ *   node --env-file=.env scripts/import_football_data.js --division E0 --season 2425
+ *   node --env-file=.env scripts/import_football_data.js --division BRA [--season 2024]
+ *   node scripts/import_football_data.js --file ruta.csv --division ENG --season 2425
  * Seguridad: si el entorno apunta a Turso (LA_TURSO_*), exige --use-turso.
  */
 
 const fs = require('node:fs');
 const db = require('../src/db/db');
-const { fetchFootballDataCsv, parseFootballDataCsv } = require('../src/providers/football_data_cliente');
+const { fetchFootballDataCsv, parseFootballDataCsv, isNewDivision } = require('../src/providers/football_data_cliente');
 const { matchToHistoricalRow, refreshAllRatings } = require('../src/engine/ratings_store');
 
 function argValue(name) {
@@ -23,14 +24,14 @@ async function main() {
     if (useTurso && !process.argv.includes('--use-turso')) {
         throw new Error('Entorno Turso detectado: pasa --use-turso para confirmar la ingesta en producción.');
     }
-    const division = argValue('--division') || 'ENG';
-    const season = argValue('--season') || '2324';
+    const division = argValue('--division') || 'E0';
+    const season = argValue('--season') || (isNewDivision(division) ? null : '2425');
     const file = argValue('--file');
     const leagueName = argValue('--league-name') || null;
     const text = file
         ? fs.readFileSync(file, 'utf8')
         : await fetchFootballDataCsv(division, season);
-    const matches = parseFootballDataCsv(text, { division, season: season.replace('-', ''), leagueName });
+    const matches = parseFootballDataCsv(text, { division, season: season ? season.replace('-', '') : null, leagueName });
     const conn = await db.openDb();
     try {
         const now = new Date().toISOString();

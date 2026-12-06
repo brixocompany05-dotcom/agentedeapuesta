@@ -29,7 +29,7 @@ async function main() {
         throw new Error('Entorno Turso detectado: pasa --use-turso para confirmar el entrenamiento en producción.');
     }
     const kind = argValue('--kind') === 'live' ? 'live' : 'prematch';
-    const conn = kind === 'live' ? await db.openDb({ readOnly: true }) : await db.openDb();
+    const conn = await db.openDb();
     try {
         let rows = [];
         if (kind === 'live') {

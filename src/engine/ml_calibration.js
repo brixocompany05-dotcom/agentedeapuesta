@@ -409,8 +409,12 @@ function applyMlCalibrationToVerdict(verdict, model, mode = 'shadow') {
             pick.ml_applied = true;
         }
     };
-    // 1X2 renormalizado.
+    // setCal devuelve el valor aplicado para derivar mercados coherentes.
+    const setCalValue = (pick, calibrated) => { setCal(pick, calibrated); return clampProb(calibrated); };
+    // 1X2 renormalizado; DC/DNB se derivan de estos tres valores calibrados.
     const x2 = verdict.markets?.['1X2'];
+    /** @type {number[]|null} */
+    let calibrated1x2 = null;
     if (x2 && model.groups?.['1X2']) {
         const keys = ['HOME', 'DRAW', 'AWAY'];
         const raw = keys.map(selection => {
@@ -418,13 +422,28 @@ function applyMlCalibrationToVerdict(verdict, model, mode = 'shadow') {
             return pick ? predictCalibrated({ ...ctx, marketKey: '1X2', selection, pBase: pick.probability }, model) : 0;
         });
         const sum = raw.reduce((a, b) => a + b, 0);
-        keys.forEach((selection, i) => {
-            if (x2[selection] && sum > 0) setCal(x2[selection], raw[i] / sum);
-        });
+        if (sum > 0) {
+            const normalized = keys.map((selection, i) => raw[i] / sum);
+            calibrated1x2 = normalized;
+            keys.forEach((selection, i) => {
+                if (x2[selection]) setCalValue(x2[selection], normalized[i]);
+            });
+            const [pH, pD, pA] = normalized;
+            const dc = verdict.markets?.DOUBLE_CHANCE || {};
+            if (dc['1X']) setCalValue(dc['1X'], pH + pD);
+            if (dc.X2) setCalValue(dc.X2, pD + pA);
+            if (dc['12']) setCalValue(dc['12'], pH + pA);
+            const dnb = verdict.markets?.DNB || {};
+            if (pH + pA > 0) {
+                if (dnb.HOME) setCalValue(dnb.HOME, pH / (pH + pA));
+                if (dnb.AWAY) setCalValue(dnb.AWAY, pA / (pH + pA));
+            }
+        }
     }
     for (const pick of picks) {
         const group = marketGroup(pick.market_key);
         if (group === '1X2') continue;
+        if (calibrated1x2 && (group === 'DOUBLE_CHANCE' || group === 'DNB')) continue;
         if (group === 'BTTS' && String(pick.selection).toUpperCase() === 'NO') continue;
         if (group === 'OVER_UNDER' && String(pick.selection).toUpperCase() === 'UNDER') continue;
         if (!model.groups?.[group]) continue;
@@ -449,9 +468,32 @@ function applyMlCalibrationToVerdict(verdict, model, mode = 'shadow') {
     return verdict;
 }
 
-let mlCache = { ts: 0, key: '', value: null };
+const mlCacheByKind = {
+    prematch: { ts: 0, key: '', value: null },
+    live: { ts: 0, key: '', value: null }
+};
 
-function clearMlCache() { mlCache = { ts: 0, key: '', value: null }; }
+function clearMlCache() {
+    mlCacheByKind.prematch = { ts: 0, key: '', value: null };
+    mlCacheByKind.live = { ts: 0, key: '', value: null };
+}
+
+function normalizeMlKind(kind) {
+    return kind === 'live' ? 'live' : 'prematch';
+}
+
+function storedModelKind(row, parsed) {
+    if (parsed?.kind === 'live' || parsed?.kind === 'prematch') return parsed.kind;
+    try {
+        const window = row?.train_window_json ? JSON.parse(row.train_window_json) : null;
+        if (window?.kind === 'live' || window?.kind === 'prematch') return window.kind;
+    } catch (_) {}
+    try {
+        const metrics = row?.metrics_json ? JSON.parse(row.metrics_json) : null;
+        if (metrics?.kind === 'live' || metrics?.kind === 'prematch') return metrics.kind;
+    } catch (_) {}
+    return null;
+}
 
 function parseStoredModel(row) {
     if (!row) return null;
@@ -463,8 +505,10 @@ function parseStoredModel(row) {
         }
     }
     if (!parsed || typeof parsed !== 'object' || !parsed.groups) return null;
+    const kind = storedModelKind(row, parsed);
     return {
         ...parsed,
+        kind,
         modelVersion: parsed.modelVersion || row.model_version,
         mode: row.mode || parsed.mode || 'shadow',
         metrics: (() => { try { return row.metrics_json ? JSON.parse(row.metrics_json) : parsed.metrics || null; } catch (_) { return null; } })()
@@ -478,33 +522,59 @@ function parseStoredModel(row) {
  */
 async function loadMlCalibration(options = {}) {
     const env = options.env || process.env;
+    const kind = normalizeMlKind(options.kind || options.model?.kind || 'prematch');
     if (options.model) {
-        return { model: options.model, mode: options.mode === 'active' ? 'active' : 'shadow', reason: 'injected' };
+        if (options.model.kind && normalizeMlKind(options.model.kind) !== kind) {
+            return { model: null, mode: 'off', reason: 'kind_mismatch', kind };
+        }
+        return {
+            model: { ...options.model, kind: options.model.kind || kind },
+            mode: options.mode === 'active' ? 'active' : 'shadow',
+            reason: 'injected',
+            kind
+        };
     }
     const kill = ['1', 'true', 'on', 'yes'].includes(String(env.LA_ML_KILL_SWITCH || '').trim().toLowerCase());
-    if (kill) return { model: null, mode: 'off', reason: 'kill_switch' };
+    if (kill) return { model: null, mode: 'off', reason: 'kill_switch', kind };
     const requested = String(env.LA_ML_MODE || 'shadow').trim().toLowerCase();
-    if (requested === 'off') return { model: null, mode: 'off', reason: 'disabled' };
+    if (requested === 'off') return { model: null, mode: 'off', reason: 'disabled', kind };
     if (process.env.NODE_TEST_CONTEXT && !options.database) {
-        return { model: null, mode: 'off', reason: 'test_context' };
+        return { model: null, mode: 'off', reason: 'test_context', kind };
     }
-    const cacheKey = `${env.LA_ML_MODEL_VERSION || ''}|${requested}`;
+    const cacheKey = `${kind}|${env.LA_ML_MODEL_VERSION || ''}|${requested}`;
     const now = Date.now();
-    if (mlCache.key === cacheKey && now - mlCache.ts < 60 * 60 * 1000) return mlCache.value;
+    const cache = mlCacheByKind[kind];
+    if (cache.key === cacheKey && now - cache.ts < 60 * 60 * 1000) return cache.value;
 
     /** @type {any} */
-    let result = { model: null, mode: 'off', reason: 'no_model' };
+    let result = { model: null, mode: 'off', reason: 'no_model', kind };
     try {
         const database = options.database || require('../db/db');
         const conn = await database.openDb({ readOnly: true });
         try {
             const version = String(env.LA_ML_MODEL_VERSION || '').trim();
-            const row = version && typeof database.getModelRegistry === 'function'
-                ? await database.getModelRegistry(conn, version)
-                : typeof database.getLatestModelVersion === 'function'
-                    ? await database.getLatestModelVersion(conn)
-                    : null;
-            const model = parseStoredModel(row);
+            /** @type {any} */
+            let row = null;
+            /** @type {any} */
+            let model = null;
+            if (version && typeof database.getModelRegistry === 'function') {
+                row = await database.getModelRegistry(conn, version);
+                model = parseStoredModel(row);
+                if (model && model.kind !== kind) {
+                    result = { model: null, mode: 'off', reason: 'kind_mismatch', kind };
+                    model = null;
+                }
+            } else if (typeof database.listModelVersions === 'function') {
+                const rows = await database.listModelVersions(conn, { limit: 200 });
+                for (const candidate of Array.isArray(rows) ? rows : []) {
+                    const parsed = parseStoredModel(candidate);
+                    if (parsed && parsed.kind === kind) { row = candidate; model = parsed; break; }
+                }
+            } else if (typeof database.getLatestModelVersion === 'function') {
+                row = await database.getLatestModelVersion(conn);
+                model = parseStoredModel(row);
+                if (model && model.kind !== kind) model = null;
+            }
             if (model) {
                 let mode = 'shadow';
                 if (requested === 'active'
@@ -514,15 +584,15 @@ async function loadMlCalibration(options = {}) {
                     const gate = promotionGate(model.metrics || {}, { minTestRows: finite(env.LA_ML_MIN_TEST_ROWS) ?? 500 });
                     mode = gate.eligible ? 'active' : 'shadow';
                 }
-                result = { model, mode, reason: mode === 'active' ? 'active_promoted' : 'shadow' };
+                result = { model, mode, reason: mode === 'active' ? 'active_promoted' : 'shadow', kind };
             }
         } finally {
-            await conn.close();
+            try { await conn.close(); } catch (_) {}
         }
     } catch (_) {
-        result = { model: null, mode: 'off', reason: 'load_error' };
+        result = { model: null, mode: 'off', reason: 'load_error', kind };
     }
-    mlCache = { ts: now, key: cacheKey, value: result };
+    mlCacheByKind[kind] = { ts: now, key: cacheKey, value: result };
     return result;
 }
 
@@ -542,6 +612,8 @@ module.exports = {
     applyMlCalibrationToVerdict,
     loadMlCalibration,
     clearMlCache,
+    normalizeMlKind,
+    storedModelKind,
     parseStoredModel,
     flattenPicks
 };

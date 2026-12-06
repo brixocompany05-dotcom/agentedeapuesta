@@ -534,6 +534,15 @@ async function getActiveModelVersion(conn) {
     `);
 }
 
+async function listModelVersions(conn, options = {}) {
+    const safeLimit = Math.max(1, Math.min(500, Math.trunc(Number(options.limit) || 100)));
+    return _rows(conn, `
+        SELECT * FROM model_registry
+        ORDER BY created_at DESC, model_version DESC
+        LIMIT ${safeLimit}
+    `);
+}
+
 async function setModelVersionActive(conn, version, active = true, mode = null) {
     const sets = ['active = ?'];
     const params = [active ? 1 : 0];
@@ -1040,6 +1049,7 @@ module.exports = {
     upsertModelVersion,
     getLatestModelVersion,
     getActiveModelVersion,
+    listModelVersions,
     setModelVersionActive,
     insertAlertIfAbsent,
     getAlert,

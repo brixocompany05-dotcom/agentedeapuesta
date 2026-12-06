@@ -20,12 +20,36 @@ const ALIAS_EQUIPOS = {
     juve: 'juventus',
     spurs: 'tottenham',
     utd: 'united',
+    man: 'manchester',
     manchester: 'manchester',
+    sheff: 'sheffield',
+    nott: 'nottingham',
+    ein: 'eintracht',
+    sg: 'saint germain',
     bayer: 'bayer leverkusen',
     bayern: 'bayern munich',
     wolves: 'wolverhampton',
     bilbao: 'athletic club'
 };
+
+/** Frases (ya normalizadas con norm()) que deben expandirse antes que por token. */
+const ALIAS_FRASES_EQUIPOS = [
+    ['man city', 'manchester city'],
+    ['man united', 'manchester united'],
+    ['man utd', 'manchester united'],
+    ['m gladbach', 'borussia monchengladbach'],
+    ['mgladbach', 'borussia monchengladbach'],
+    ['borussia m gladbach', 'borussia monchengladbach'],
+    ['monchengladbach', 'borussia monchengladbach'],
+    ['nott m forest', 'nottingham forest'],
+    ['nott forest', 'nottingham forest'],
+    ['sheff united', 'sheffield united'],
+    ['sheff utd', 'sheffield united'],
+    ['ath madrid', 'atletico madrid'],
+    ['ath bilbao', 'athletic club'],
+    ['ein frankfurt', 'eintracht frankfurt'],
+    ['paris sg', 'paris saint germain']
+].sort((a, b) => b[0].length - a[0].length);
 
 const PALABRAS_SOLO_SEGUIMIENTO = new Set([
     'por', 'que', 'porque', 'pq', 'como', 'queda', 'quedaria', 'va', 'iria', 'sera',
@@ -75,12 +99,19 @@ function levenshtein(a, b) {
 }
 
 function expandirAlias(t) {
-    return norm(t).split(' ').map(w => ALIAS_EQUIPOS[w] || w).join(' ');
+    let expanded = norm(t);
+    for (const [from, to] of ALIAS_FRASES_EQUIPOS) {
+        expanded = expanded.replace(new RegExp(`(^| )${from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?= |$)`, 'g'), `$1${to}`);
+    }
+    return expanded.split(' ')
+        .flatMap(w => String(ALIAS_EQUIPOS[w] || w).split(' '))
+        .filter(Boolean)
+        .join(' ');
 }
 
 function coincideNombre(consulta, nombreEquipo) {
     const q = expandirAlias(consulta);
-    const n = norm(nombreEquipo);
+    const n = expandirAlias(nombreEquipo);
     if (!q || !n) return false;
     if (n === q || n.includes(q) || q.includes(n)) return true;
 

@@ -191,21 +191,29 @@ function normalizeHistoricalMatch(input, defaults = {}) {
     };
 }
 
-/** Señal de "goles esperados" por lado según fuentes disponibles. */
+/**
+ * Señal de "goles esperados" por lado.
+ * Nivel 1 (con xG/xGOT): xg .45 + xgot .25 + goals .30 (renormalizado).
+ * Nivel 2 (sin xG, p. ej. Football-Data): goals .60 + SOT*goalsPerSot .40.
+ */
 function signalPair(match, goalsPerSot = 0.32) {
     const side = (goals, xg, xgot, sot) => {
+        const hasXg = xg !== null && xg !== undefined;
+        const hasXgot = xgot !== null && xgot !== undefined;
         const components = [];
-        if (xg !== null && xg !== undefined) components.push({ value: xg, weight: 0.45, kind: 'xg' });
-        if (xgot !== null && xgot !== undefined) components.push({ value: xgot, weight: 0.25, kind: 'xgot' });
-        if (goals !== null && goals !== undefined) components.push({ value: goals, weight: 0.30, kind: 'goals' });
-        if (!components.length && sot !== null && sot !== undefined) {
-            components.push({ value: sot * goalsPerSot, weight: 1, kind: 'sot' });
+        if (hasXg || hasXgot) {
+            if (hasXg) components.push({ value: xg, weight: 0.45, kind: 'xg' });
+            if (hasXgot) components.push({ value: xgot, weight: 0.25, kind: 'xgot' });
+            if (goals !== null && goals !== undefined) components.push({ value: goals, weight: 0.30, kind: 'goals' });
+        } else {
+            if (goals !== null && goals !== undefined) components.push({ value: goals, weight: 0.60, kind: 'goals' });
+            if (sot !== null && sot !== undefined) components.push({ value: sot * goalsPerSot, weight: 0.40, kind: 'sot' });
         }
         const totalWeight = components.reduce((sum, c) => sum + c.weight, 0);
         if (!(totalWeight > 0)) return { value: null, quality: 'none' };
         return {
             value: components.reduce((sum, c) => sum + c.value * c.weight, 0) / totalWeight,
-            quality: components.some(c => c.kind === 'xg' || c.kind === 'xgot') ? 'xg' : 'goals'
+            quality: hasXg || hasXgot ? 'xg' : components.some(c => c.kind === 'sot') ? 'shots' : 'goals'
         };
     };
     return {
@@ -219,6 +227,7 @@ function teamKeyOf(id, name) {
 }
 
 const EMPTY_TEAM = () => ({
+    attack: 1, defense: 1,
     attackHome: 1, defenseHome: 1, attackAway: 1, defenseAway: 1,
     attackOverall: 1, defenseOverall: 1, elo: 1500,
     games: 0, homeGames: 0, awayGames: 0,
@@ -237,7 +246,7 @@ function computeRatings(matches = [], options = {}) {
         ? Number.POSITIVE_INFINITY
         : (asOfRaw instanceof Date ? asOfRaw.getTime() : Date.parse(String(asOfRaw)));
     const halfLifeDays = clamp(finite(options.halfLifeDays) ?? 180, 30, 720);
-    const priorGames = clamp(finite(options.priorGames) ?? 6, 0, 30);
+    const priorGames = clamp(finite(options.priorGames) ?? 8, 0, 30);
     const iterations = clamp(Math.trunc(finite(options.iterations) ?? 35), 5, 80);
 
     const normalized = (Array.isArray(matches) ? matches : [])
@@ -305,33 +314,31 @@ function computeRatings(matches = [], options = {}) {
         ensure(match.awayTeamId, match.awayTeam);
     }
 
+    // Solver global ataque/defensa (2 parámetros por equipo) con la ventaja de
+    // localía absorbida por leagueHomeRate/leagueAwayRate. Normalización
+    // geométrica a media 1.0 en cada iteración para fijar la escala.
     for (let iteration = 0; iteration < iterations; iteration++) {
-        /** @type {Map<string, {atkHomeObs:number,atkHomeExp:number,defHomeObs:number,defHomeExp:number,atkAwayObs:number,atkAwayExp:number,defAwayObs:number,defAwayExp:number}>} */
+        /** @type {Map<string, {atkObs:number,atkExp:number,defObs:number,defExp:number}>} */
         const acc = new Map();
         const bucket = key => {
-            if (!acc.has(key)) {
-                acc.set(key, {
-                    atkHomeObs: 0, atkHomeExp: 0, defHomeObs: 0, defHomeExp: 0,
-                    atkAwayObs: 0, atkAwayExp: 0, defAwayObs: 0, defAwayExp: 0
-                });
-            }
+            if (!acc.has(key)) acc.set(key, { atkObs: 0, atkExp: 0, defObs: 0, defExp: 0 });
             return acc.get(key);
         };
         for (const match of prepared) {
             const home = teams.get(teamKeyOf(match.homeTeamId, match.homeTeam));
             const away = teams.get(teamKeyOf(match.awayTeamId, match.awayTeam));
-            const expHome = leagueHomeRate * home.attackHome * away.defenseAway;
-            const expAway = leagueAwayRate * away.attackAway * home.defenseHome;
+            const expHome = leagueHomeRate * home.attack * away.defense;
+            const expAway = leagueAwayRate * away.attack * home.defense;
             const hb = /** @type {any} */ (bucket(home.teamKey));
             const ab = /** @type {any} */ (bucket(away.teamKey));
-            hb.atkHomeObs += match.homeSignal * match.weight;
-            hb.atkHomeExp += expHome * match.weight;
-            hb.defHomeObs += match.awaySignal * match.weight;
-            hb.defHomeExp += expAway * match.weight;
-            ab.atkAwayObs += match.awaySignal * match.weight;
-            ab.atkAwayExp += expAway * match.weight;
-            ab.defAwayObs += match.homeSignal * match.weight;
-            ab.defAwayExp += expHome * match.weight;
+            hb.atkObs += match.homeSignal * match.weight;
+            hb.atkExp += expHome * match.weight;
+            hb.defObs += match.awaySignal * match.weight;
+            hb.defExp += expAway * match.weight;
+            ab.atkObs += match.awaySignal * match.weight;
+            ab.atkExp += expAway * match.weight;
+            ab.defObs += match.homeSignal * match.weight;
+            ab.defExp += expHome * match.weight;
         }
         const apply = (current, obs, exp) => exp > 0
             ? clamp(current * Math.pow(Math.max(obs, 0.001) / exp, 0.55), 0.35, 2.8)
@@ -339,11 +346,19 @@ function computeRatings(matches = [], options = {}) {
         for (const team of teams.values()) {
             const b = acc.get(team.teamKey);
             if (!b) continue;
-            team.attackHome = apply(team.attackHome, b.atkHomeObs, b.atkHomeExp);
-            team.defenseHome = apply(team.defenseHome, b.defHomeObs, b.defHomeExp);
-            team.attackAway = apply(team.attackAway, b.atkAwayObs, b.atkAwayExp);
-            team.defenseAway = apply(team.defenseAway, b.defAwayObs, b.defAwayExp);
+            team.attack = apply(team.attack, b.atkObs, b.atkExp);
+            team.defense = apply(team.defense, b.defObs, b.defExp);
         }
+        const geometricNormalize = field => {
+            const values = [...teams.values()].map(team => Math.max(0.01, team[field]));
+            if (!values.length) return;
+            const meanLog = values.reduce((sum, v) => sum + Math.log(v), 0) / values.length;
+            const factor = Math.exp(meanLog);
+            if (!(factor > 0)) return;
+            for (const team of teams.values()) team[field] = clamp(team[field] / factor, 0.35, 2.8);
+        };
+        geometricNormalize('attack');
+        geometricNormalize('defense');
     }
 
     // Elo secuencial sin fuga.
@@ -368,25 +383,57 @@ function computeRatings(matches = [], options = {}) {
     }
 
     const shrinkFactor = (factor, effective) => 1 + (factor - 1) * (effective / (effective + priorGames));
+
+    // Ajuste suave de sede (±10% máx) solo con muestra efectiva suficiente en
+    // casa y fuera; con pocos partidos manda la fuerza global.
+    const venueAcc = new Map();
+    for (const match of prepared) {
+        const home = teams.get(teamKeyOf(match.homeTeamId, match.homeTeam));
+        const away = teams.get(teamKeyOf(match.awayTeamId, match.awayTeam));
+        const expHome = leagueHomeRate * home.attack * away.defense;
+        const expAway = leagueAwayRate * away.attack * home.defense;
+        if (!venueAcc.has(home.teamKey)) {
+            venueAcc.set(home.teamKey, { atkHomeObs: 0, atkHomeExp: 0, defHomeObs: 0, defHomeExp: 0, atkAwayObs: 0, atkAwayExp: 0, defAwayObs: 0, defAwayExp: 0 });
+        }
+        if (!venueAcc.has(away.teamKey)) {
+            venueAcc.set(away.teamKey, { atkHomeObs: 0, atkHomeExp: 0, defHomeObs: 0, defHomeExp: 0, atkAwayObs: 0, atkAwayExp: 0, defAwayObs: 0, defAwayExp: 0 });
+        }
+        const hb = venueAcc.get(home.teamKey);
+        const ab = venueAcc.get(away.teamKey);
+        hb.atkHomeObs += match.homeSignal * match.weight;
+        hb.atkHomeExp += expHome * match.weight;
+        hb.defHomeObs += match.awaySignal * match.weight;
+        hb.defHomeExp += expAway * match.weight;
+        ab.atkAwayObs += match.awaySignal * match.weight;
+        ab.atkAwayExp += expAway * match.weight;
+        ab.defAwayObs += match.homeSignal * match.weight;
+        ab.defAwayExp += expHome * match.weight;
+    }
+    const venueAdjustment = (obs, exp, effective, allowed) => {
+        if (!allowed || !(exp > 0)) return 1;
+        const ratio = clamp(Math.max(obs, 0.001) / exp, 0.5, 2.0);
+        const smoothed = Math.exp(Math.log(ratio) * (effective / (effective + 12)));
+        return clamp(smoothed, 0.9, 1.1);
+    };
+
     const outTeams = {};
     for (const team of teams.values()) {
-        team.attackHome = shrinkFactor(team.attackHome, team.effectiveHomeGames);
-        team.defenseHome = shrinkFactor(team.defenseHome, team.effectiveHomeGames);
-        team.attackAway = shrinkFactor(team.attackAway, team.effectiveAwayGames);
-        team.defenseAway = shrinkFactor(team.defenseAway, team.effectiveAwayGames);
-        const totalEff = Math.max(0.0001, team.effectiveGames);
-        team.attackOverall = shrinkFactor(
-            (team.attackHome * team.effectiveHomeGames + team.attackAway * team.effectiveAwayGames) / totalEff,
-            team.effectiveGames
-        );
-        team.defenseOverall = shrinkFactor(
-            (team.defenseHome * team.effectiveHomeGames + team.defenseAway * team.effectiveAwayGames) / totalEff,
-            team.effectiveGames
-        );
+        const globalAttack = shrinkFactor(team.attack, team.effectiveGames);
+        const globalDefense = shrinkFactor(team.defense, team.effectiveGames);
+        const venueAllowed = team.effectiveHomeGames >= 12 && team.effectiveAwayGames >= 12;
+        const acc = venueAcc.get(team.teamKey);
+        team.attack = globalAttack;
+        team.defense = globalDefense;
+        team.attackOverall = globalAttack;
+        team.defenseOverall = globalDefense;
+        team.attackHome = globalAttack * (acc ? venueAdjustment(acc.atkHomeObs, acc.atkHomeExp, team.effectiveHomeGames, venueAllowed) : 1);
+        team.defenseHome = globalDefense * (acc ? venueAdjustment(acc.defHomeObs, acc.defHomeExp, team.effectiveHomeGames, venueAllowed) : 1);
+        team.attackAway = globalAttack * (acc ? venueAdjustment(acc.atkAwayObs, acc.atkAwayExp, team.effectiveAwayGames, venueAllowed) : 1);
+        team.defenseAway = globalDefense * (acc ? venueAdjustment(acc.defAwayObs, acc.defAwayExp, team.effectiveAwayGames, venueAllowed) : 1);
         team.xgCoverage = team.games > 0 ? team.xgGames / team.games : 0;
         team.level = team.games >= 8 && team.xgCoverage >= 0.5 ? 1 : team.games >= 5 ? 2 : 3;
         team.elo = round(team.elo, 1);
-        for (const field of ['attackHome', 'defenseHome', 'attackAway', 'defenseAway', 'attackOverall', 'defenseOverall', 'effectiveGames', 'effectiveHomeGames', 'effectiveAwayGames', 'xgCoverage']) {
+        for (const field of ['attack', 'defense', 'attackHome', 'defenseHome', 'attackAway', 'defenseAway', 'attackOverall', 'defenseOverall', 'effectiveGames', 'effectiveHomeGames', 'effectiveAwayGames', 'xgCoverage']) {
             team[field] = round(team[field], 4);
         }
         outTeams[team.teamKey] = team;

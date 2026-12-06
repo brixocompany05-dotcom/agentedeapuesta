@@ -16,7 +16,8 @@ const {
 const { extraerContextoEliminatoriaESPN } = require('../providers/espn_live_parsers');
 const { canonicalCompetitionKey } = require('./ratings');
 const { derivePairFromRows, profileRowsToImpactProfiles } = require('./ratings_store');
-const { assessLineupImpact } = require('./lineup_impact');
+const SCORES365 = require('../providers/scores365_cliente');
+const { assessLineupImpact, extractLineups365, normalizeLineups } = require('./lineup_impact');
 const { loadMlCalibration, applyMlCalibrationToVerdict } = require('./ml_calibration');
 
 const SNAPSHOT_LOOKBACK_MS = 15 * 60 * 1000;
@@ -105,10 +106,82 @@ async function loadLineupProfiles(competitionKey, dependencies = {}) {
     return profiles;
 }
 
+function lineupHasConfirmationOrInjuries(raw) {
+    if (!raw || typeof raw !== 'object') return false;
+    const home = raw.home || {};
+    const away = raw.away || {};
+    const confirmed = Boolean(home.confirmed || away.confirmed)
+        || (Array.isArray(home.starters) && home.starters.length >= 9)
+        || (Array.isArray(away.starters) && away.starters.length >= 9);
+    const injuries = Array.isArray(raw.injuries) && raw.injuries.length > 0;
+    return confirmed || injuries;
+}
+
+function mergeLineup365(baseRaw, lineup365) {
+    const base = normalizeLineups(baseRaw || {});
+    const extra = normalizeLineups(lineup365 || {});
+    const side = name => ({
+        confirmed: Boolean(base[name].confirmed || extra[name].confirmed),
+        formation: base[name].formation || extra[name].formation,
+        starters: (extra[name].confirmed && extra[name].starters.length ? extra[name].starters : base[name].starters),
+        bench: (extra[name].confirmed && extra[name].bench.length ? extra[name].bench : base[name].bench),
+        unavailable: [...new Set([
+            ...(base[name].unavailable || []),
+            ...(extra[name].unavailable || [])
+        ])]
+    });
+    const injuryKeys = new Set();
+    const injuries = [];
+    for (const injury of [...(base.injuries || []), ...(extra.injuries || [])]) {
+        const key = `${injury.side || ''}|${String(injury.name || '').toLowerCase()}`;
+        if (injuryKeys.has(key)) continue;
+        injuryKeys.add(key);
+        injuries.push(injury);
+    }
+    return normalizeLineups({
+        home: side('home'),
+        away: side('away'),
+        injuries
+    });
+}
+
+async function fetchLineup365ForMatch(match, context, dependencies = {}) {
+    try {
+        if (dependencies.scores365Lineups) {
+            const raw = dependencies.scores365Lineups;
+            return raw && (raw.game || raw.homeCompetitor || raw.lineups) ? extractLineups365(raw) : raw;
+        }
+        if (typeof dependencies.scores365LineupsProvider === 'function') {
+            const payload = await dependencies.scores365LineupsProvider(match, context);
+            if (!payload) return null;
+            return payload.game || payload.homeCompetitor || payload.lineups ? extractLineups365(payload) : payload;
+        }
+        const client = dependencies.scores365 || SCORES365;
+        if (!client || typeof client.fetchGameLineups365 !== 'function') return null;
+        const fetchImpl = dependencies.scores365FetchImpl || client.__fetchImpl || null;
+        // Sin proveedor inyectado solo se intenta resolver el gameId cuando hay
+        // fetchImpl explícito (tests/manual); en producción sin él, obtenerStats365
+        // degrada rápido y este complemento nunca bloquea el análisis.
+        if (typeof client.obtenerStats365 !== 'function') return null;
+        const enriched = await client.obtenerStats365({
+            espnMatchId: match.matchId || context.match?.matchId || null,
+            homeName: match.home?.name || match.homeName || '',
+            awayName: match.away?.name || match.awayName || '',
+            leagueId: match.leagueSlug || context.match?.leagueSlug || '',
+            leagueName: match.leagueName || context.match?.leagueName || '',
+            fetchImpl
+        });
+        if (!enriched?.gameId) return null;
+        const payload = await client.fetchGameLineups365(enriched.gameId, { fetchImpl });
+        return payload ? extractLineups365(payload) : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 async function loadLineupImpact(match, context, dependencies = {}, competitionKey) {
     try {
-        const rawLineups = dependencies.lineups || context.lineups || null;
-        if (!rawLineups) return null;
+        let rawLineups = dependencies.lineups || context.lineups || null;
         const kickoffMs = Date.parse(match.kickoff || '');
         if (Number.isFinite(kickoffMs)) {
             const untilMs = kickoffMs - Date.now();
@@ -116,6 +189,11 @@ async function loadLineupImpact(match, context, dependencies = {}, competitionKe
             // once probable todavía no debe mover el λ.
             if (untilMs > 3 * 60 * 60 * 1000) return null;
         }
+        if (!lineupHasConfirmationOrInjuries(rawLineups)) {
+            const lineup365 = await fetchLineup365ForMatch(match, context, dependencies);
+            if (lineup365) rawLineups = mergeLineup365(rawLineups, lineup365);
+        }
+        if (!rawLineups) return null;
         const profiles = await loadLineupProfiles(competitionKey, dependencies);
         return assessLineupImpact(rawLineups, profiles, {
             homeTeam: match.home || { name: match.homeName || null },
@@ -128,9 +206,11 @@ async function loadLineupImpact(match, context, dependencies = {}, competitionKe
 
 async function applyMlToVerdict(verdict, dependencies = {}) {
     try {
+        const kind = verdict?.mode === 'live' ? 'live' : 'prematch';
         const loaded = typeof dependencies.mlCalibrationProvider === 'function'
-            ? await dependencies.mlCalibrationProvider()
+            ? await dependencies.mlCalibrationProvider(kind)
             : await loadMlCalibration({
+                kind,
                 database: dependencies.db,
                 model: dependencies.mlModel || null,
                 mode: dependencies.mlMode || null,

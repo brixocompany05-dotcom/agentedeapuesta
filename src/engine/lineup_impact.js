@@ -111,6 +111,73 @@ function normalizeLineups(input = {}) {
 function extractLineups365(payload, ids = {}) {
     if (!payload || typeof payload !== 'object') return normalizeLineups({});
     const game = Array.isArray(payload.games) ? payload.games[0] : payload.game || payload;
+
+    // Formato real /web/game/?gameId=: game.members (diccionario) +
+    // home/awayCompetitor.lineups { status, members[{id,status,statusText,injury}] }.
+    const membersDict = game?.members && typeof game.members === 'object' && !Array.isArray(game.members)
+        ? game.members : null;
+    const realSide = competitor => {
+        const lineups = competitor?.lineups;
+        if (!lineups || !Array.isArray(lineups.members)) return null;
+        const starters = [];
+        const bench = [];
+        const injuries = [];
+        for (const member of lineups.members) {
+            const memberId = member?.id ?? member?.memberId ?? member?.athleteId ?? null;
+            const detail = (memberId !== null && membersDict?.[String(memberId)]) || member;
+            const name = String(member?.name || detail?.name || detail?.shortName || '').trim();
+            if (!name) continue;
+            const position = String(
+                member?.position?.name || detail?.position?.name
+                || member?.positionName || detail?.positionName || ''
+            );
+            const status = Number(member?.status);
+            if (status === 3 || /missing/i.test(String(member?.statusText || ''))) {
+                injuries.push({
+                    name,
+                    position,
+                    status: String(member?.statusText || 'Missing'),
+                    reason: String(member?.injury?.reason || member?.injuryReason || member?.reason || detail?.injury?.reason || '')
+                });
+            } else if (status === 1) {
+                starters.push({ name, position, starter: true });
+            } else if (status === 2) {
+                bench.push({ name, position, starter: false });
+            }
+        }
+        return {
+            confirmed: /confirm/i.test(String(lineups.status || '')),
+            formation: String(lineups.formation || competitor?.formation || ''),
+            starters,
+            bench,
+            injuries
+        };
+    };
+    const realHome = realSide(game?.homeCompetitor);
+    const realAway = realSide(game?.awayCompetitor);
+    if (realHome || realAway) {
+        const injuries = [
+            ...(realHome?.injuries || []).map(item => ({ side: 'home', ...item })),
+            ...(realAway?.injuries || []).map(item => ({ side: 'away', ...item }))
+        ];
+        return normalizeLineups({
+            home: {
+                confirmed: Boolean(realHome?.confirmed),
+                formation: realHome?.formation || '',
+                starters: realHome?.starters || [],
+                bench: realHome?.bench || [],
+                unavailable: (realHome?.injuries || []).map(item => item.name)
+            },
+            away: {
+                confirmed: Boolean(realAway?.confirmed),
+                formation: realAway?.formation || '',
+                starters: realAway?.starters || [],
+                bench: realAway?.bench || [],
+                unavailable: (realAway?.injuries || []).map(item => item.name)
+            },
+            injuries
+        });
+    }
     const squads = game?.lineups || game?.lineup || payload?.lineups || null;
     const pickArray = (...candidates) => {
         for (const candidate of candidates) if (Array.isArray(candidate)) return candidate;

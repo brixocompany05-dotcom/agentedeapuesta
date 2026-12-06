@@ -881,13 +881,17 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
             }
             try {
                 const mlLoaded = opts.mlModel
-                    ? { model: opts.mlModel, mode: opts.mlMode || 'shadow' }
+                    ? (!opts.mlModel.kind || opts.mlModel.kind === 'live')
+                        ? { model: opts.mlModel, mode: opts.mlMode || 'shadow', kind: 'live' }
+                        : null
                     : typeof opts.mlCalibrationProvider === 'function'
-                        ? await opts.mlCalibrationProvider()
+                        ? await opts.mlCalibrationProvider('live')
                         : !process.env.NODE_TEST_CONTEXT
-                            ? await loadMlCalibration({ database: db })
+                            ? await loadMlCalibration({ kind: 'live', database: db })
                             : null;
-                if (mlLoaded?.model) applyMlCalibrationToVerdict(verdict, mlLoaded.model, mlLoaded.mode);
+                if (mlLoaded?.model && (!mlLoaded.model.kind || mlLoaded.model.kind === 'live')) {
+                    applyMlCalibrationToVerdict(verdict, mlLoaded.model, mlLoaded.mode);
+                }
             } catch (_) {}
             evaluations = Object.values(verdict.markets).flatMap(group => group === verdict.markets.OVER_UNDER
                 ? Object.values(group).flatMap(pair => [pair.OVER, pair.UNDER])
