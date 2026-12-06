@@ -93,7 +93,8 @@ function metricsFor(rows, getProb) {
     return { n: binary.n, log_loss: binary.log_loss, brier: binary.brier, rps: rpsByModel(rows, getProb), ece: expectedCalibrationError(samples), clv: candidateClv(rows, getProb) };
 }
 
-function evaluateThreeModels(rows, kind) {
+function evaluateThreeModels(rows, kind, opts = {}) {
+    const maxTrees = Number(opts.maxTrees) || 80;
     const sorted = [...(Array.isArray(rows) ? rows : [])].filter(row => row && finite(row.pBase ?? row.probability) !== null).sort((a, b) => String(a.kickoff || a.matchId || '').localeCompare(String(b.kickoff || b.matchId || '')));
     const empty = { n: 0, log_loss: null, brier: null, rps: null, ece: null, clv: { avg_clv_pct: null, count: 0 } };
     if (sorted.length < 20) return { testRows: 0, trainRows: sorted.length, folds: 0, comparison: { base: empty, logistic: empty, gbdt: empty } };
@@ -107,7 +108,7 @@ function evaluateThreeModels(rows, kind) {
         const test = sorted.slice(start, start + batchSize);
         if (!train.length || !test.length) continue;
         const logisticModel = trainCalibrationModel(train, { kind });
-        const gbdtModel = trainCalibrationModel(train, { kind, algorithm: 'gbdt' });
+        const gbdtModel = trainCalibrationModel(train, { kind, algorithm: 'gbdt', gbdt: { maxTrees } });
         for (const row of test) evaluated.push({ ...row, pLogistic: predictCalibrated(row, logisticModel), pGbdt: predictCalibrated(row, gbdtModel) });
         foldsUsed++;
     }
@@ -124,6 +125,11 @@ async function main() {
     const kind = argValue('--kind') === 'live' ? 'live' : 'prematch';
     const dryRun = process.argv.includes('--dry-run');
     const withMarketOdds = process.argv.includes('--with-market-odds');
+    const sinceRaw = argValue('--since') || '2023-07-01';
+    const sinceIso = /^\d{4}-\d{2}-\d{2}$/.test(sinceRaw) ? sinceRaw + 'T00:00:00.000Z' : sinceRaw;
+    const since = Number.isFinite(Date.parse(sinceIso)) ? sinceIso : '2023-07-01T00:00:00.000Z';
+    const maxTrees = Number(argValue('--max-trees') || 80);
+    const batchSize = Number(argValue('--batch-size') || 400);
     const version = argValue('--version') || ('ml-gbdt-' + kind + '-' + new Date().toISOString().slice(0, 10).replace(/-/g, ''));
     let historical = [];
     let liveDbRows = [];
@@ -134,21 +140,21 @@ async function main() {
             liveDbRows = result.rows || [];
         } else {
             const competitionKeys = await db.listHistoricalCompetitionKeys(loadConn);
-            for (const key of competitionKeys) historical.push(...await db.getHistoricalMatches(loadConn, key, { limit: 200000 }));
+            for (const key of competitionKeys) historical.push(...await db.getHistoricalMatches(loadConn, key, { limit: 200000, after: since }));
         }
     } finally { await loadConn.close(); }
-    const rows = kind === 'live' ? buildLiveTrainingRows(liveDbRows) : buildPrematchTrainingRows(historical.map(historicalRowToMatch).filter(Boolean), { minTrain: Number(argValue('--min-train') || 200), batchSize: Number(argValue('--batch-size') || 200), withMarketOdds });
-    const evaluation = evaluateThreeModels(rows, kind);
+    const rows = kind === 'live' ? buildLiveTrainingRows(liveDbRows) : buildPrematchTrainingRows(historical.map(historicalRowToMatch).filter(Boolean), { minTrain: Number(argValue('--min-train') || 200), batchSize, withMarketOdds });
+    const evaluation = evaluateThreeModels(rows, kind, { maxTrees });
     const comparison = evaluation.comparison;
     const promotionGateVsBase = gateAgainst(comparison.gbdt, comparison.base, evaluation.testRows);
     const promotionGateVsLogistic = gateAgainst(comparison.gbdt, comparison.logistic, evaluation.testRows);
     let persisted = false;
     if (!dryRun) {
-        const model = trainCalibrationModel(rows, { kind, algorithm: 'gbdt', modelVersion: version });
+        const model = trainCalibrationModel(rows, { kind, algorithm: 'gbdt', modelVersion: version, gbdt: { maxTrees } });
         const now = new Date().toISOString();
         const isTursoEnv = Boolean(process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN);
         const writeOpts = isTursoEnv ? { readOnly: true } : {};
-        const modelRow = { model_version: version, created_at: now, train_n: rows.length, params_json: JSON.stringify(model), calibration_json: JSON.stringify(model), brier: comparison.gbdt.brier, bss: null, active: 0, mode: 'shadow', metrics_json: JSON.stringify(Object.assign({}, evaluation, { promotionGateVsBase, promotionGateVsLogistic })), train_window_json: JSON.stringify({ kind, algorithm: 'gbdt-newton-v1', rows: rows.length, withMarketOdds, createdAt: now }) };
+        const modelRow = { model_version: version, created_at: now, train_n: rows.length, params_json: JSON.stringify(model), calibration_json: JSON.stringify(model), brier: comparison.gbdt.brier, bss: null, active: 0, mode: 'shadow', metrics_json: JSON.stringify(Object.assign({}, evaluation, { promotionGateVsBase, promotionGateVsLogistic })), train_window_json: JSON.stringify({ kind, algorithm: 'gbdt-newton-v1', rows: rows.length, withMarketOdds, since, maxTrees, batchSize, createdAt: now }) };
         let lastError = null;
         for (let attempt = 1; attempt <= 3 && !persisted; attempt++) {
             const conn = await db.openDb(writeOpts);
@@ -156,7 +162,7 @@ async function main() {
         }
         if (!persisted) throw lastError;
     }
-    console.log(JSON.stringify({ modelVersion: version, kind, mode: 'shadow', dryRun, withMarketOdds, persisted, trainRows: rows.length, testRows: evaluation.testRows, folds: evaluation.folds, comparison, promotionGateVsBase, promotionGateVsLogistic }, null, 2));
+    console.log(JSON.stringify({ modelVersion: version, kind, mode: 'shadow', dryRun, withMarketOdds, since, maxTrees, batchSize, persisted, trainRows: rows.length, testRows: evaluation.testRows, folds: evaluation.folds, comparison, promotionGateVsBase, promotionGateVsLogistic }, null, 2));
 }
 
 main().catch(error => { console.error(error.message || error); process.exit(1); });
