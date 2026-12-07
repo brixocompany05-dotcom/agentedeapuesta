@@ -358,6 +358,25 @@ function buildHistoryCalendarKeyboard(month, selectedDate) {
     return { inline_keyboard: rows };
 }
 
+function buildMainKeyboard() {
+    return {
+        inline_keyboard: [
+            [
+                { text: 'Hoy', callback_data: 'menu:hoy' },
+                { text: 'En vivo', callback_data: 'menu:vivo' },
+                { text: 'Top', callback_data: 'menu:top' }
+            ],
+            [
+                { text: '🎯 Combinada', callback_data: 'menu:combinada' },
+                { text: 'Tickets', callback_data: 'menu:tickets' }
+            ],
+            [
+                { text: 'Historial', callback_data: 'menu:historial' }
+            ]
+        ]
+    };
+}
+
 module.exports = {
     logError,
     logInfo,
@@ -381,5 +400,6 @@ module.exports = {
     convictionName,
     countLabel,
     buildHistoryKeyboard,
-    buildHistoryCalendarKeyboard
+    buildHistoryCalendarKeyboard,
+    buildMainKeyboard
 };

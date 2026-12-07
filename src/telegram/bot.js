@@ -7,6 +7,7 @@ const predictionService = require('../engine/service');
 const { settlePendingPrematchPredictions } = require('../live/settlement');
 const { compareTopPicks } = predictionService;
 const { buildTickets, legsFromVerdict } = require('../engine/tickets');
+const { selectDailyParlay, formatParlayMessage } = require('./parlay');
 const { createTelegramClient } = require('./client');
 const historyReport = require('./history_report');
 const { queryPerformanceReport, formatPerformanceMessage } = require('../engine/performance');
@@ -46,7 +47,8 @@ const {
     convictionName,
     countLabel,
     buildHistoryKeyboard,
-    buildHistoryCalendarKeyboard
+    buildHistoryCalendarKeyboard,
+    buildMainKeyboard
 } = require('./bot_views');
 
 const PREMATCH_CACHE_MS = 4 * 60 * 1000;
@@ -70,6 +72,7 @@ const TELEGRAM_COMMANDS = [
     { command: 'vivo', description: 'Partidos jugándose ahora' },
     { command: 'top', description: 'Mejores jugadas de hoy' },
     { command: 'tickets', description: 'Armar tickets combinados de hoy' },
+    { command: 'combinada', description: 'Combinada del día desde las jugadas guardadas' },
     { command: 'historial', description: 'Cómo vienen los aciertos' },
     { command: 'ayuda', description: 'Cómo usar el bot' }
 ];
@@ -720,6 +723,33 @@ function createBotHandler(dependencies = {}) {
             clearTimeout(budgetTimeout);
         }
     }
+    async function queryParlayRows(connection, selectedDate) {
+        const result = await db.query(connection, "SELECT match_id, league_slug, home_team, away_team, kickoff_at, market, selection, line, odds, probability, conviction, status FROM prematch_predictions WHERE status = 'open' AND DATE(datetime(kickoff_at, '-5 hours')) = ? ORDER BY kickoff_at ASC", [selectedDate]);
+        return result.rows || [];
+    }
+
+    async function showCombinada(chatId, requestedDate) {
+        const today = todayLocal(timeZone, new Date(Number(now())));
+        const selectedDate = isIsoCalendarDate(requestedDate) ? requestedDate : today;
+        await database.ensureSchemaSafe(db, logger);
+        const connection = await db.openDb({ readOnly: true });
+        try {
+            const rows = await queryParlayRows(connection, selectedDate);
+            const parlay = selectDailyParlay(rows, {
+                now: Number(now()),
+                dateStr: selectedDate,
+                tz: timeZone,
+                allowStarted: selectedDate < today
+            });
+            await telegram.sendMessage(chatId, formatParlayMessage(parlay, { dateStr: selectedDate, tz: timeZone }), {
+                parse_mode: 'HTML',
+                reply_markup: buildMainKeyboard()
+            });
+        } finally {
+            await connection.close();
+        }
+    }
+
     async function queryPrematchHistory(connection, selectedDate) {
         const hasDate = /^\d{4}-\d{2}-\d{2}$/.test(String(selectedDate || ''));
         const dateClause = hasDate ? "AND DATE(datetime(kickoff_at, '-5 hours')) = ?" : '';
@@ -978,8 +1008,8 @@ function createBotHandler(dependencies = {}) {
         const command = commandName(text);
         if (['start', 'ayuda'].includes(command)) {
             await telegram.sendMessage(chatId,
-                '<b>Comandos</b>\n/hoy — Partidos de hoy · /vivo — Partidos en juego · /top — Mejores jugadas de hoy\n/tickets — Tickets combinados de hoy\n/historial — Cómo vienen los aciertos · /ayuda — Cómo usar el bot\nTambién podés escribir el nombre de un equipo.',
-                { parse_mode: 'HTML' });
+                '<b>Comandos</b>\n/hoy — Partidos de hoy · /vivo — Partidos en juego · /top — Mejores jugadas de hoy\n/tickets — Tickets combinados de hoy · /combinada — Combinada del día\n/historial — Cómo vienen los aciertos · /ayuda — Cómo usar el bot\nTambién podés escribir el nombre de un equipo.',
+                { parse_mode: 'HTML', reply_markup: buildMainKeyboard() });
             return;
         }
         if (['hoy', 'partidos'].includes(command)) return showToday(chatId);
@@ -997,6 +1027,21 @@ function createBotHandler(dependencies = {}) {
                 await telegram.sendMessage(chatId, 'No pude completar esa consulta. Intentá nuevamente en unos minutos.');
                 return;
             }
+        }
+        if (command === 'combinada') {
+            const argument = text.replace(/^\/[^\s@]+(?:@[^\s]+)?\s*/, '').trim().toLowerCase();
+            try {
+                if (!argument) return await showCombinada(chatId);
+                if (/^\d{4}-\d{2}-\d{2}$/.test(argument) && isIsoCalendarDate(argument)) {
+                    return await showCombinada(chatId, argument);
+                }
+            } catch (error) {
+                logger.error(JSON.stringify({ event: 'combinada_command_failed', error: String(error?.message || error) }));
+                await telegram.sendMessage(chatId, 'No pude armar la combinada. Intentá nuevamente en unos minutos.');
+                return;
+            }
+            await telegram.sendMessage(chatId, 'Usá /combinada o /combinada YYYY-MM-DD.');
+            return;
         }
         if (['rendimiento', 'historial'].includes(command)) {
             const argument = text.replace(/^\/[^\s@]+(?:@[^\s]+)?\s*/, '').trim().toLowerCase();
@@ -1077,6 +1122,25 @@ function createBotHandler(dependencies = {}) {
         const data = String(callback.data || '');
         if (data === 'historial_noop') {
             await answerCallback();
+            return;
+        }
+        if (data.startsWith('menu:')) {
+            await answerCallback();
+            const action = data.slice(5);
+            if (action === 'hoy') return showToday(chatId);
+            if (action === 'vivo') return showLive(chatId);
+            if (action === 'top') return showTop(chatId);
+            if (action === 'combinada') return showCombinada(chatId);
+            if (action === 'historial') return showPerformance(chatId);
+            if (action === 'tickets') {
+                try {
+                    return await showTickets(chatId);
+                } catch (error) {
+                    logger.error(JSON.stringify({ event: 'tickets_callback_failed', error: String(error?.message || error) }));
+                    await telegram.sendMessage(chatId, 'No pude completar esa consulta. Intentá nuevamente en unos minutos.');
+                    return;
+                }
+            }
             return;
         }
         const calendar = data.match(/^historial_cal:(\d{4}-\d{2}):(\d{4}-\d{2}-\d{2})$/);

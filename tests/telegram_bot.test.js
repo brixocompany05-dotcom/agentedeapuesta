@@ -972,16 +972,17 @@ test('top falls back to probability without odds and fits at most ten matches', 
     assertHumanText(result.text);
 });
 
-test('menu contains exactly the six requested visible commands', async () => {
+test('menu contains exactly the seven requested visible commands', async () => {
     assert.deepEqual(TELEGRAM_COMMANDS, [
         { command: 'hoy', description: 'Partidos de hoy' },
         { command: 'vivo', description: 'Partidos jugándose ahora' },
         { command: 'top', description: 'Mejores jugadas de hoy' },
         { command: 'tickets', description: 'Armar tickets combinados de hoy' },
+        { command: 'combinada', description: 'Combinada del día desde las jugadas guardadas' },
         { command: 'historial', description: 'Cómo vienen los aciertos' },
         { command: 'ayuda', description: 'Cómo usar el bot' }
     ]);
-    assert.equal(new Set(TELEGRAM_COMMANDS.map(item => item.command)).size, 6);
+    assert.equal(new Set(TELEGRAM_COMMANDS.map(item => item.command)).size, 7);
 });
 
 test('help and start stay within five clean lines while compatibility aliases still work', async () => {
