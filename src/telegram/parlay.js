@@ -37,7 +37,10 @@ function legScore(probability, edgePct) {
 function normalizeLeg(row, nowMs, allowStarted) {
     if (!row || typeof row !== 'object') return null;
     const status = String(row.status || '').toLowerCase();
-    if (status && status !== 'open') return null;
+    if (status && status !== 'open') {
+        const settledPast = allowStarted && (status === 'won' || status === 'lost');
+        if (!settledPast) return null;
+    }
     if (String(row.conviction || '') !== 'ALTA') return null;
     const probability = finite(row.probability);
     const odds = finite(row.odds ?? row.market_odds);

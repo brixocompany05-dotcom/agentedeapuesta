@@ -84,7 +84,7 @@ test('parlay: filtra partidos ya iniciados salvo fecha pasada', () => {
     assert.equal(selectDailyParlay([started], { now: NOW, allowStarted: true }).status, 'single_only');
 });
 
-function botHarness(rows) {
+function botHarness(rows, opts = {}) {
     const sent = [];
     const telegram = {
         async sendMessage(chatId, text, options) { sent.push({ chatId, text, options }); return { ok: true, result: { message_id: sent.length } }; },
@@ -99,7 +99,10 @@ function botHarness(rows) {
         db: {
             async openDb() { return { async close() {} }; },
             async query(_conn, sql) {
-                if (/FROM\s+prematch_predictions/i.test(sql)) return { rows };
+                if (/FROM\s+prematch_predictions/i.test(sql)) {
+                    if (opts.failQuery) throw new Error('db down');
+                    return { rows };
+                }
                 return { rows: [] };
             }
         }
@@ -123,3 +126,31 @@ test('bot: boton menu:combinada ejecuta el mismo handler', async () => {
     await handler({ callback_query: { id: 'cb1', data: 'menu:combinada', message: { chat: { id: 99 }, message_id: 7 } } });
     assert.match(sent.at(-1).text, /Combinada del día/);
 });
+
+test('parlay: fecha pasada permite won/lost y hoy los excluye', () => {
+    const rows = [
+        row({ match_id: 'p1', status: 'won', kickoff_at: '2026-12-05T20:00:00.000Z' }),
+        row({ match_id: 'p2', status: 'lost', home_team: 'Liverpool', away_team: 'Everton', market: 'BTTS', selection: 'YES', odds: 1.65, probability: 0.72, kickoff_at: '2026-12-05T22:00:00.000Z' })
+    ];
+    assert.equal(selectDailyParlay(rows, { now: NOW, dateStr: '2026-12-05' }).status, 'none');
+    const past = selectDailyParlay(rows, { now: NOW, dateStr: '2026-12-05', allowStarted: true });
+    assert.equal(past.status, 'ready');
+    assert.deepEqual(past.double.legs.map(leg => leg.match_id).sort(), ['p1', 'p2']);
+});
+
+test('bot: /combinada en fecha pasada revisa filas won/lost', async () => {
+    const rows = [
+        row({ match_id: 'p1', status: 'won', kickoff_at: '2026-12-05T20:00:00.000Z' }),
+        row({ match_id: 'p2', status: 'lost', home_team: 'Liverpool', away_team: 'Everton', market: 'BTTS', selection: 'YES', odds: 1.65, probability: 0.72, kickoff_at: '2026-12-05T22:00:00.000Z' })
+    ];
+    const { handler, sent } = botHarness(rows);
+    await handler({ message: { chat: { id: 99 }, text: '/combinada 2026-12-05' } });
+    assert.match(sent.at(-1).text, /Combinada del día \(doble\) · 2026-12-05/);
+});
+
+test('bot: callback menu:combinada con error de DB responde sin lanzar', async () => {
+    const { handler, sent } = botHarness([], { failQuery: true });
+    await handler({ callback_query: { id: 'cb2', data: 'menu:combinada', message: { chat: { id: 99 }, message_id: 9 } } });
+    assert.match(sent.at(-1).text, /No pude armar la combinada/);
+});
+

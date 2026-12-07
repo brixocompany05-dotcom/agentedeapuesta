@@ -723,8 +723,9 @@ function createBotHandler(dependencies = {}) {
             clearTimeout(budgetTimeout);
         }
     }
-    async function queryParlayRows(connection, selectedDate) {
-        const result = await db.query(connection, "SELECT match_id, league_slug, home_team, away_team, kickoff_at, market, selection, line, odds, probability, conviction, status FROM prematch_predictions WHERE status = 'open' AND DATE(datetime(kickoff_at, '-5 hours')) = ? ORDER BY kickoff_at ASC", [selectedDate]);
+    async function queryParlayRows(connection, selectedDate, { allowStarted = false } = {}) {
+        const statusClause = allowStarted ? "status IN ('open', 'won', 'lost')" : "status = 'open'";
+        const result = await db.query(connection, "SELECT match_id, league_slug, home_team, away_team, kickoff_at, market, selection, line, odds, probability, conviction, status FROM prematch_predictions WHERE " + statusClause + " AND DATE(datetime(kickoff_at, '-5 hours')) = ? ORDER BY kickoff_at ASC", [selectedDate]);
         return result.rows || [];
     }
 
@@ -734,12 +735,13 @@ function createBotHandler(dependencies = {}) {
         await database.ensureSchemaSafe(db, logger);
         const connection = await db.openDb({ readOnly: true });
         try {
-            const rows = await queryParlayRows(connection, selectedDate);
+            const allowStarted = selectedDate < today;
+            const rows = await queryParlayRows(connection, selectedDate, { allowStarted });
             const parlay = selectDailyParlay(rows, {
                 now: Number(now()),
                 dateStr: selectedDate,
                 tz: timeZone,
-                allowStarted: selectedDate < today
+                allowStarted
             });
             await telegram.sendMessage(chatId, formatParlayMessage(parlay, { dateStr: selectedDate, tz: timeZone }), {
                 parse_mode: 'HTML',
@@ -1130,7 +1132,15 @@ function createBotHandler(dependencies = {}) {
             if (action === 'hoy') return showToday(chatId);
             if (action === 'vivo') return showLive(chatId);
             if (action === 'top') return showTop(chatId);
-            if (action === 'combinada') return showCombinada(chatId);
+            if (action === 'combinada') {
+                try {
+                    return await showCombinada(chatId);
+                } catch (error) {
+                    logger.error(JSON.stringify({ event: 'combinada_callback_failed', error: String(error?.message || error) }));
+                    await telegram.sendMessage(chatId, 'No pude armar la combinada. Intentá nuevamente en unos minutos.');
+                    return;
+                }
+            }
             if (action === 'historial') return showPerformance(chatId);
             if (action === 'tickets') {
                 try {
