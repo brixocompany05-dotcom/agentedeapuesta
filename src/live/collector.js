@@ -464,6 +464,12 @@ async function persist(dbConn, matchRow, snapshot, {
                         score_home: snapshot.score_home,
                         score_away: snapshot.score_away,
                         minute: snapshot.minute,
+                        lambda_home: predictionContext.lambda_home ?? null,
+                        lambda_away: predictionContext.lambda_away ?? null,
+                        delta_sot_home_10: snapshot.delta_sot_home_10 ?? predictionContext.delta_sot_home_10 ?? null,
+                        delta_sot_away_10: snapshot.delta_sot_away_10 ?? predictionContext.delta_sot_away_10 ?? null,
+                        delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10 ?? predictionContext.delta_dangerous_attacks_home_10 ?? null,
+                        delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10 ?? predictionContext.delta_dangerous_attacks_away_10 ?? null,
                         market_odds: market?.price ?? null,
                         bookmaker: market?.bookmaker ?? null,
                         ...(predictionContext.ai_applied ? { ai_applied: predictionContext.ai_applied } : {})
@@ -951,6 +957,8 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                         delta_dangerous_attacks_home_10: snapshot.delta_dangerous_attacks_home_10,
                         delta_dangerous_attacks_away_10: snapshot.delta_dangerous_attacks_away_10,
                         recent_goal_or_red: recent,
+                        lambda_home: verdict.expected_goals?.remaining_home ?? null,
+                        lambda_away: verdict.expected_goals?.remaining_away ?? null,
                         ...(adjusted.applied ? {
                             p_base: pBase,
                             ai_applied: true,
@@ -966,9 +974,7 @@ async function persistLiveMatchData(dbConn, event, data, opts = {}) {
                             ml_mode: verdict.ml_adjustment.mode || null,
                             ml_applied: Boolean(verdict.ml_adjustment.applied),
                             p_calibrated: Number.isFinite(Number(pick.p_calibrated ?? pick.p_ml_shadow))
-                                ? Number(pick.p_calibrated ?? pick.p_ml_shadow) : null,
-                            lambda_home: verdict.expected_goals?.remaining_home ?? null,
-                            lambda_away: verdict.expected_goals?.remaining_away ?? null
+                                ? Number(pick.p_calibrated ?? pick.p_ml_shadow) : null
                         } : {})
                     },
                     model_version: verdict.model_version

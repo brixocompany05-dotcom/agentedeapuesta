@@ -262,3 +262,64 @@ test('liquida una sola vez por partido y prioriza kickoff_at DESC', async () => 
     assert.equal(result.checked_matches, 2);
     assert.equal(result.settled, 4);
 });
+
+test('liquida como void los partidos prematch finalizados en AET o FT-Pens y difiere ET en juego', async () => {
+    const conn = await db.openDb({ dbPath: ':memory:' });
+    const now = Date.parse('2026-12-08T12:00:00.000Z');
+    const fixtures = [
+        { id: 'match-pens', estado: 'FT-Pens', esFinal: true, goals: [0, 0] },
+        { id: 'match-aet', estado: 'AET', esFinal: true, goals: [0, 1] },
+        { id: 'match-et-live', estado: 'ET', esFinal: false, goals: [1, 1] }
+    ];
+    for (let i = 0; i < fixtures.length; i++) {
+        const f = fixtures[i];
+        const prediction = {
+            match_id: f.id,
+            league_slug: 'eng.fa',
+            home_team: 'Local',
+            away_team: 'Visita',
+            kickoff_at: '2026-12-06T17:30:00.000Z',
+            market: '1X2',
+            selection: 'HOME',
+            line: null,
+            probability: 0.55,
+            odds: 1.9,
+            fair_odds_market: null,
+            conviction: 'MEDIA',
+            model_version: 'multimarket-v1',
+            data_quality: 'complete',
+            status: 'open',
+            profit_1u: null,
+            settled_at: null,
+            created_at: `2026-12-06T15:00:0${i}.000Z`
+        };
+        prediction.id = db.prematchPredictionId(prediction);
+        await db.insertPrematchPrediction(conn, prediction);
+    }
+    const espn = {
+        async obtenerResumenEnVivoESPN(matchId) {
+            const f = fixtures.find(item => item.id === matchId);
+            return {
+                esFinal: f.esFinal,
+                estado: f.estado,
+                local: { goles: f.goals[0] },
+                visitante: { goles: f.goals[1] }
+            };
+        }
+    };
+    try {
+        const result = await S.settlePendingPrematchPredictions(conn, {
+            db, espn, now: () => now, logger: { info() {} }
+        });
+        assert.deepEqual(result, { checked_matches: 3, settled: 2, deferred: 1, errors: 0 });
+        const rows = (await db.query(conn,
+            'SELECT match_id, status, profit_1u FROM prematch_predictions ORDER BY match_id')).rows;
+        assert.deepEqual(rows.map(r => [r.match_id, r.status, r.profit_1u]), [
+            ['match-aet', 'void', 0],
+            ['match-et-live', 'open', null],
+            ['match-pens', 'void', 0]
+        ]);
+    } finally {
+        await conn.close();
+    }
+});

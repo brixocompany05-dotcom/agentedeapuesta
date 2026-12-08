@@ -136,7 +136,18 @@ async function main() {
     const loadConn = await db.openDb();
     try {
         if (kind === 'live') {
-            const result = await db.query(loadConn, 'SELECT * FROM model_predictions WHERE status IN (\'won\', \'lost\') ORDER BY created_at ASC LIMIT 200000');
+            const result = await db.query(loadConn, `
+                SELECT mp.*,
+                       s.delta_sot_home_10 AS snap_delta_sot_home_10,
+                       s.delta_sot_away_10 AS snap_delta_sot_away_10,
+                       s.delta_dangerous_attacks_home_10 AS snap_delta_dangerous_attacks_home_10,
+                       s.delta_dangerous_attacks_away_10 AS snap_delta_dangerous_attacks_away_10
+                FROM model_predictions mp
+                LEFT JOIN snapshots s ON s.snapshot_id = mp.snapshot_id
+                WHERE mp.status IN ('won', 'lost')
+                ORDER BY mp.created_at ASC
+                LIMIT 200000
+            `);
             liveDbRows = result.rows || [];
         } else {
             const competitionKeys = await db.listHistoricalCompetitionKeys(loadConn);

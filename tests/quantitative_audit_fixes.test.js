@@ -17,6 +17,7 @@ const db = require('../src/db/db');
 const ml = require('../src/engine/ml_calibration');
 const { buildVerdict } = require('../src/engine/verdict');
 const service = require('../src/engine/service');
+const collector = require('../src/live/collector');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -539,4 +540,204 @@ test('service: sin confirmación ESPN complementa bajas desde 365Scores sin bloq
     assert.equal(result.lineup_impact.status, 'confirmed');
     assert.equal(result.lineup_impact.applied, true);
     assert.match(result.reasons.join(' '), /Star Striker/);
+});
+
+test('collector: DESCARTAR compactContext y alertas conservan lambda y 4 deltas aunque ml_adjustment sea null', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'la-compact-ctx-'));
+    const file = path.join(dir, 'collector.sqlite');
+    const conn = await db.openDb(file);
+    try {
+        const nowMs = Date.now();
+        const baselineCaptured = new Date(nowMs - 10 * 60 * 1000).toISOString();
+        const baseMatch = {
+            match_id: 'live-compact-1',
+            league_id: 'esp.1',
+            league_name: 'LaLiga',
+            season: '2026/27',
+            kickoff_utc: new Date(nowMs - 30 * 60 * 1000).toISOString(),
+            home_team: 'Home FC',
+            away_team: 'Away FC',
+            status: 'live',
+            created_at: baselineCaptured
+        };
+        await db.upsertMatch(conn, baseMatch);
+        await db.upsertSnapshot(conn, {
+            snapshot_id: 'snap-base-10m',
+            match_id: 'live-compact-1',
+            league_id: 'esp.1',
+            league_name: 'LaLiga',
+            season: '2026/27',
+            kickoff_utc: baseMatch.kickoff_utc,
+            captured_at_utc: baselineCaptured,
+            source_ts_utc: baselineCaptured,
+            period: '1H',
+            minute: 10,
+            is_final: 0,
+            status: 'live',
+            score_home: 0,
+            score_away: 0,
+            red_home: 0,
+            red_away: 0,
+            shots_home: 2,
+            shots_away: 1,
+            sot_home: 1,
+            sot_away: 0,
+            corners_home: 1,
+            corners_away: 0,
+            dangerous_attacks_home: 10,
+            dangerous_attacks_away: 5,
+            data_quality: 'complete',
+            created_at: baselineCaptured
+        });
+
+        const info = {
+            partidoId: 'live-compact-1',
+            ligaId: 'esp.1',
+            ligaNombre: 'LaLiga',
+            minuto: 20,
+            periodo: '1H',
+            esEnVivo: true,
+            esFinal: false,
+            telemetriaDisponible: true,
+            scoreAvailable: true,
+            local: { id: 'h-1', nombre: 'Home FC', goles: 0, rojas: 0 },
+            visitante: { id: 'a-1', nombre: 'Away FC', goles: 0, rojas: 0 },
+            statsL: { totalShots: 6, shotsOnTarget: 4, wonCorners: 3, possessionPct: 60, dangerousAttacks: 24 },
+            statsV: { totalShots: 2, shotsOnTarget: 1, wonCorners: 1, possessionPct: 40, dangerousAttacks: 10 },
+            statsAvailability: {
+                totalShots: true, shotsOnTarget: true, corners: true, possession: true, dangerousAttacks: true
+            },
+            tabla: {
+                local: { gamesPlayed: 10, pointsFor: 18, pointsAgainst: 9 },
+                visita: { gamesPlayed: 10, pointsFor: 11, pointsAgainst: 13 },
+                entries: [
+                    { gamesPlayed: 10, pointsFor: 18, pointsAgainst: 9 },
+                    { gamesPlayed: 10, pointsFor: 11, pointsAgainst: 13 }
+                ]
+            },
+            cuotas: {
+                lineaTotales: 2.5,
+                Over: 2.35,
+                Under: 1.60,
+                H: 1.95,
+                D: 3.30,
+                A: 4.10,
+                proveedor: 'Bet365',
+                markets: [
+                    { market_key: '1X2', selection: 'HOME', line: 0, price: 1.95, phase: 'inplay', bookmaker: 'Bet365' },
+                    { market_key: '1X2', selection: 'DRAW', line: 0, price: 3.30, phase: 'inplay', bookmaker: 'Bet365' },
+                    { market_key: '1X2', selection: 'AWAY', line: 0, price: 4.10, phase: 'inplay', bookmaker: 'Bet365' },
+                    { market_key: 'OVER_UNDER', selection: 'OVER', line: 2.5, price: 2.35, phase: 'inplay', bookmaker: 'Bet365' },
+                    { market_key: 'OVER_UNDER', selection: 'UNDER', line: 2.5, price: 1.60, phase: 'inplay', bookmaker: 'Bet365' }
+                ]
+            }
+        };
+        const event = {
+            id: 'live-compact-1',
+            ligaId: 'esp.1',
+            ligaNombre: 'LaLiga',
+            fecha: new Date(baseMatch.kickoff_utc),
+            local: { nombre: 'Home FC' },
+            visitante: { nombre: 'Away FC' }
+        };
+        const data = await collector.fetchLiveMatchData(event, {
+            deps: {
+                espn: {
+                    async obtenerResumenEnVivoESPN() { return info; },
+                    async fetchPrematchContext() {
+                        return {
+                            forms: {
+                                home: { matches: 5, goalsFor: 1.6, goalsAgainst: 0.9, splitCasa: { pj: 3, gf: 1.8, gc: 0.8 } },
+                                away: { matches: 5, goalsFor: 1.1, goalsAgainst: 1.2, splitFuera: { pj: 3, gf: 1.0, gc: 1.3 } }
+                            },
+                            dataQuality: 'complete'
+                        };
+                    }
+                }
+            }
+        });
+
+        await collector.persistLiveMatchData(conn, event, data, {
+            enableAi: false,
+            mlCalibrationProvider: async () => null
+        });
+
+        const preds = (await db.query(conn,
+            'SELECT conviction, context_json FROM model_predictions WHERE match_id = ?',
+            ['live-compact-1'])).rows;
+        const descartar = preds.filter(row => row.conviction === 'DESCARTAR');
+        assert.ok(descartar.length > 0);
+        for (const row of descartar) {
+            const ctx = JSON.parse(row.context_json);
+            assert.ok(Number.isFinite(ctx.lambda_home) && ctx.lambda_home > 0);
+            assert.ok(Number.isFinite(ctx.lambda_away) && ctx.lambda_away > 0);
+            assert.ok(Math.abs(ctx.delta_sot_home_10 - 3) < 0.1);
+            assert.ok(Math.abs(ctx.delta_sot_away_10 - 1) < 0.1);
+            assert.ok(Math.abs(ctx.delta_dangerous_attacks_home_10 - 14) < 0.2);
+            assert.ok(Math.abs(ctx.delta_dangerous_attacks_away_10 - 5) < 0.1);
+            assert.equal(ctx.ml_model, undefined);
+        }
+
+        // Además verifica buildAlertRow cuando evaluation.context viene sin ml_adjustment
+        const snapNow = (await db.query(conn,
+            'SELECT * FROM snapshots WHERE match_id = ? ORDER BY captured_at_utc DESC LIMIT 1',
+            ['live-compact-1'])).rows[0];
+        const alertRow = require('../src/live/alerts').buildAlertRow({
+            snapshot: snapNow,
+            match: baseMatch,
+            predictionId: 'pred-test-alert',
+            market: { price: 1.95, bookmaker: 'Bet365' },
+            evaluation: {
+                market_key: '1X2',
+                selection: 'HOME',
+                line: 0,
+                p_model: 0.58,
+                verdict: 'ALERTA',
+                confidence: 'ALTA',
+                conviction: 'ALTA',
+                mode: 'live',
+                model_version: 'multimarket-v1',
+                context: {
+                    lambda_home: 1.12,
+                    lambda_away: 0.64,
+                    delta_sot_home_10: 3,
+                    delta_sot_away_10: 1,
+                    delta_dangerous_attacks_home_10: 14,
+                    delta_dangerous_attacks_away_10: 5
+                }
+            }
+        });
+        const alertCtx = JSON.parse(alertRow.context_json);
+        assert.equal(alertCtx.lambda_home, 1.12);
+        assert.equal(alertCtx.lambda_away, 0.64);
+    } finally {
+        await conn.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('ML live: buildLiveTrainingRows rellena deltas desde snapshots en filas históricas DESCARTAR', () => {
+    const rows = ml.buildLiveTrainingRows([{
+        match_id: 'm-hist-1',
+        created_at: '2026-12-07T18:00:00.000Z',
+        market_key: 'OVER_UNDER',
+        selection: 'OVER',
+        line: 2.5,
+        p_model: 0.42,
+        status: 'lost',
+        minute: 35,
+        score_home: 1,
+        score_away: 0,
+        market_odds: 2.1,
+        context_json: JSON.stringify({ data_quality: 'complete', score_home: 1, score_away: 0, minute: 35 }),
+        snap_delta_sot_home_10: 2.5,
+        snap_delta_sot_away_10: 1.2,
+        snap_delta_dangerous_attacks_home_10: 11,
+        snap_delta_dangerous_attacks_away_10: 6
+    }]);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].deltaSotHome10, 2.5);
+    assert.equal(rows[0].deltaSotAway10, 1.2);
+    assert.equal(rows[0].deltaDangerHome10, 11);
+    assert.equal(rows[0].deltaDangerAway10, 6);
 });

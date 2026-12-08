@@ -17,6 +17,8 @@ services:
         value: "1"
       - key: LA_PREMATCH_SYNC_INTERVAL_MIN
         value: "180"
+      - key: LA_RATINGS_REFRESH_ENABLED
+        value: "1"
       - key: LA_MAX_HOT
         value: "4"
       - key: LA_MAX_WARM

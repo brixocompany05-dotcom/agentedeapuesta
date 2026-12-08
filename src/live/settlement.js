@@ -252,7 +252,7 @@ async function settlePendingPrematchPredictions(conn, options = {}) {
                 const away = info.visitante?.goles === null || info.visitante?.goles === undefined
                     ? null : Number(info.visitante.goles);
                 const validScore = Number.isInteger(home) && home >= 0 && Number.isInteger(away) && away >= 0;
-                if (!abandoned && (!info.esFinal || extraTime || !validScore)) {
+                if (!abandoned && (!info.esFinal || (!extraTime && !validScore))) {
                     summary.deferred++;
                     continue;
                 }
