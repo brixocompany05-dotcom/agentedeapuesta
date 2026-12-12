@@ -148,7 +148,7 @@ async function main(argv = process.argv) {
         console.log('Uso: node --env-file=.env scripts/import_365scores.js --competition-id 7 [--pages 5] [--pause-ms 350] [--refresh] [--use-turso]');
         return;
     }
-    const useTurso = process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN;
+    const useTurso = db.hasRemoteDatabaseConfig();
     if (useTurso && !argv.includes('--use-turso')) {
         throw new Error('Entorno Turso detectado: pasa --use-turso para confirmar la ingesta en producción.');
     }

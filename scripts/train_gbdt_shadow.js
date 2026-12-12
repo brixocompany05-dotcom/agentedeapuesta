@@ -120,7 +120,7 @@ function gateAgainst(candidate, reference, testRows) {
 }
 
 async function main() {
-    const useTurso = process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN;
+    const useTurso = db.hasRemoteDatabaseConfig();
     if (useTurso && !process.argv.includes('--use-turso')) throw new Error('Entorno Turso detectado: pasa --use-turso para confirmar el entrenamiento en produccion.');
     const kind = argValue('--kind') === 'live' ? 'live' : 'prematch';
     const dryRun = process.argv.includes('--dry-run');
@@ -163,7 +163,7 @@ async function main() {
     if (!dryRun) {
         const model = trainCalibrationModel(rows, { kind, algorithm: 'gbdt', modelVersion: version, gbdt: { maxTrees } });
         const now = new Date().toISOString();
-        const isTursoEnv = Boolean(process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN);
+        const isTursoEnv = Boolean(db.hasRemoteDatabaseConfig());
         const writeOpts = isTursoEnv ? { readOnly: true } : {};
         const modelRow = { model_version: version, created_at: now, train_n: rows.length, params_json: JSON.stringify(model), calibration_json: JSON.stringify(model), brier: comparison.gbdt.brier, bss: null, active: 0, mode: 'shadow', metrics_json: JSON.stringify(Object.assign({}, evaluation, { promotionGateVsBase, promotionGateVsLogistic })), train_window_json: JSON.stringify({ kind, algorithm: 'gbdt-newton-v1', rows: rows.length, withMarketOdds, since, maxTrees, batchSize, createdAt: now }) };
         let lastError = null;

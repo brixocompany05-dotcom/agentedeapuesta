@@ -28,7 +28,7 @@ function debugStage(stage) {
 }
 
 async function main() {
-    const useTurso = process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN;
+    const useTurso = db.hasRemoteDatabaseConfig();
     if (useTurso && !process.argv.includes('--use-turso')) {
         throw new Error('Entorno Turso detectado: pasa --use-turso para confirmar el entrenamiento en producción.');
     }
@@ -86,7 +86,7 @@ async function main() {
     const now = new Date().toISOString();
     // En Turso se reabre liviano (sin re-migrar el esquema, ya hecho al cargar):
     // la segunda migración completa tras minutos de CPU disparaba fetch failed.
-    const isTursoEnv = Boolean(process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN);
+    const isTursoEnv = Boolean(db.hasRemoteDatabaseConfig());
     const writeOpts = isTursoEnv ? { readOnly: true } : {};
     const modelRow = {
         model_version: version,

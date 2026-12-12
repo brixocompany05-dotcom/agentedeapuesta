@@ -327,6 +327,13 @@ function getConfigHealth(env = process.env) {
     const tursoToken = Boolean(String(env.LA_TURSO_AUTH_TOKEN || '').trim());
     const tursoConfigured = tursoUrl && tursoToken;
     const tursoPartial = (tursoUrl && !tursoToken) || (!tursoUrl && tursoToken);
+    const d1Vars = [
+        String(env.LA_D1_ACCOUNT_ID || '').trim(),
+        String(env.LA_D1_DATABASE_ID || '').trim(),
+        String(env.LA_D1_API_TOKEN || '').trim()
+    ];
+    const d1Configured = d1Vars.every(Boolean);
+    const d1Partial = d1Vars.some(Boolean) && !d1Configured;
     const fiveDollarConfigured = Boolean(String(env.FIVE_DOLLAR_API_KEY || '').trim());
     const telegramTokenConfigured = Boolean(String(env.LA_BOT_TOKEN || '').trim());
     const telegramChatConfigured = Boolean(String(env.LA_CHAT_ID || '').trim());
@@ -341,9 +348,12 @@ function getConfigHealth(env = process.env) {
 
     /** @type {string[]} */
     const warnings = [];
+    if (d1Partial) {
+        warnings.push('d1_config_partial_missing_account_database_or_token');
+    }
     if (tursoPartial) {
         warnings.push('turso_config_partial_missing_url_or_token');
-    } else if (!tursoConfigured && isProduction) {
+    } else if (!tursoConfigured && !d1Configured && isProduction) {
         warnings.push('turso_not_configured_ephemeral_disk');
     }
     if (!fiveDollarConfigured) warnings.push('five_dollar_api_key_missing');
@@ -352,8 +362,9 @@ function getConfigHealth(env = process.env) {
     if (!collectorEnabled) warnings.push('collector_disabled_by_LA_ENABLED');
 
     return {
-        storage: tursoConfigured ? 'turso' : 'sqlite_local',
+        storage: d1Configured ? 'cloudflare_d1' : (tursoConfigured ? 'turso' : 'sqlite_local'),
         turso_configured: tursoConfigured,
+        d1_configured: d1Configured,
         five_dollar_configured: fiveDollarConfigured,
         telegram_configured: telegramTokenConfigured && telegramChatConfigured,
         tick_token_configured: tickTokenConfigured,

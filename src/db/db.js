@@ -4,6 +4,7 @@
  * db.js — capa única y asíncrona para live_analyst.
  *
  * Backends:
+ *  - Cloudflare D1 HTTP si existen LA_D1_* (prioridad sobre Turso).
  *  - Turso HTTP si existen LA_TURSO_URL y LA_TURSO_AUTH_TOKEN.
  *  - SQLite local (node:sqlite) para desarrollo/tests si no existen.
  *
@@ -15,6 +16,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { TursoConnection } = require('./turso_backend');
+const { D1Connection } = require('./d1_backend');
 const { SCHEMA_COLUMNS, createSchemaMigrations } = require('./schema_migrations');
 const { computeClvPct } = require('../live/settlement');
 
@@ -75,10 +77,44 @@ const {
     schemaPath: SCHEMA_PATH
 });
 
+/** Lee la configuración D1 del entorno sin exponer valores. */
+function d1Config(env = process.env) {
+    const accountId = String(env.LA_D1_ACCOUNT_ID || '').trim();
+    const databaseId = String(env.LA_D1_DATABASE_ID || '').trim();
+    const apiToken = String(env.LA_D1_API_TOKEN || '').trim();
+    return {
+        accountId,
+        databaseId,
+        apiToken,
+        any: Boolean(accountId || databaseId || apiToken),
+        configured: Boolean(accountId && databaseId && apiToken)
+    };
+}
+
+/** True si hay backend remoto configurado (D1 completo o Turso completo/parcial). */
+function hasRemoteDatabaseConfig(env = process.env) {
+    if (d1Config(env).any) return true;
+    return Boolean(String(env.LA_TURSO_URL || '').trim() || String(env.LA_TURSO_AUTH_TOKEN || '').trim());
+}
+
 async function openDb(options = {}) {
     const opts = typeof options === 'string' ? { dbPath: options } : (options || {});
     const dbPath = opts.dbPath || process.env.LA_DB_PATH || DEFAULT_DB_PATH;
     const readOnly = Boolean(opts.readOnly);
+    const d1 = d1Config();
+    if (d1.any) {
+        if (!d1.configured) {
+            throw new Error('LA_D1_ACCOUNT_ID, LA_D1_DATABASE_ID y LA_D1_API_TOKEN deben estar todos definidos');
+        }
+        const conn = new D1Connection({
+            accountId: d1.accountId,
+            databaseId: d1.databaseId,
+            apiToken: d1.apiToken,
+            fetchImpl: opts.fetchImpl
+        });
+        if (!readOnly) await initSchema(conn);
+        return conn;
+    }
     const url = String(process.env.LA_TURSO_URL || '').trim();
     const token = String(process.env.LA_TURSO_AUTH_TOKEN || '').trim();
 
@@ -112,9 +148,9 @@ async function ensureSchemaReady(options = {}) {
             const url = String(process.env.LA_TURSO_URL || '').trim();
             const token = String(process.env.LA_TURSO_AUTH_TOKEN || '').trim();
             const dbPath = options.dbPath || process.env.LA_DB_PATH || DEFAULT_DB_PATH;
-            // Sin Turso y sin archivo local no hay base que migrar: no se crea
-            // una base vacia de la nada.
-            if (!url && !token && !fs.existsSync(dbPath)) return false;
+            // Sin backend remoto y sin archivo local no hay base que migrar:
+            // no se crea una base vacia de la nada.
+            if (!url && !token && !d1Config().any && !fs.existsSync(dbPath)) return false;
             const conn = await openDb({ ...options, readOnly: false });
             try {
                 await initSchema(conn);
@@ -167,6 +203,9 @@ async function withTransaction(conn, fn) {
 }
 
 async function withSavepoint(conn, name, fn) {
+    // D1 REST es sin sesión: un SAVEPOINT no sobrevive entre llamadas HTTP.
+    // Se ejecuta fn directamente; los INSERT son de una sola sentencia.
+    if (conn.kind === 'd1') return fn();
     const safe = String(name || 'sp').replace(/[^a-zA-Z0-9_]/g, '_');
     await conn.query(`SAVEPOINT ${safe};`);
     try {
@@ -289,7 +328,7 @@ async function insertPrematchPrediction(conn, row) {
 async function insertPrematchPredictionsBatch(conn, rows) {
     const statements = (Array.isArray(rows) ? rows : []).map(prematchPredictionInsertStatement);
     if (!statements.length) return { changes: 0 };
-    if (conn.kind === 'turso' && typeof conn.batch === 'function') {
+    if ((conn.kind === 'turso' || conn.kind === 'd1') && typeof conn.batch === 'function') {
         return conn.batch(statements, 'write');
     }
     return withTransaction(conn, async () => {
@@ -402,7 +441,7 @@ async function upsertMany(conn, table, rows, conflictCols) {
     const list = (Array.isArray(rows) ? rows : []).filter(row => row && typeof row === 'object');
     if (!list.length) return { changes: 0 };
     const statements = list.map(row => upsertStatement(table, row, conflictCols));
-    if (conn.kind === 'turso' && typeof conn.batch === 'function') {
+    if ((conn.kind === 'turso' || conn.kind === 'd1') && typeof conn.batch === 'function') {
         let changes = 0;
         for (let i = 0; i < statements.length; i += 200) {
             const result = await conn.batch(statements.slice(i, i + 200), 'write');
@@ -1030,6 +1069,8 @@ module.exports = {
     DEFAULT_DB_PATH,
     SCHEMA_PATH,
     openDb,
+    d1Config,
+    hasRemoteDatabaseConfig,
     initSchema,
     ensureSchema,
     ensureSchemaReady,

@@ -29,6 +29,12 @@ services:
         sync: false
       - key: LA_TURSO_AUTH_TOKEN
         sync: false
+      - key: LA_D1_ACCOUNT_ID
+        sync: false
+      - key: LA_D1_DATABASE_ID
+        sync: false
+      - key: LA_D1_API_TOKEN
+        sync: false
       - key: LA_TICK_TOKEN
         sync: false
       - key: LA_BOT_TOKEN

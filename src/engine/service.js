@@ -258,7 +258,8 @@ function snapshotToLiveStats(snapshot = {}) {
 
 function hasLiveDatabase(database, injected) {
     if (injected) return true;
-    if (process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN) return true;
+    if (typeof database.hasRemoteDatabaseConfig === 'function'
+        ? database.hasRemoteDatabaseConfig() : (process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN)) return true;
     const localPath = process.env.LA_DB_PATH || database.DEFAULT_DB_PATH;
     return Boolean(localPath && fs.existsSync(localPath));
 }

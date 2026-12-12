@@ -16,7 +16,7 @@ function argValue(name) {
 }
 
 async function main() {
-    const useTurso = process.env.LA_TURSO_URL || process.env.LA_TURSO_AUTH_TOKEN;
+    const useTurso = db.hasRemoteDatabaseConfig();
     if (useTurso && !process.argv.includes('--use-turso')) {
         throw new Error('Entorno Turso detectado: pasa --use-turso para confirmar el refresco en producción.');
     }
