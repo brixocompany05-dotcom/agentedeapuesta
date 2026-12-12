@@ -58,6 +58,30 @@ test('telegram bot fails closed when LA_CHAT_ID is unset or blank', async () => 
     assert.match(warnings[0], /telegram_chat_id_missing_rejecting_update/);
 });
 
+test('telegram bot logs mismatched chat id once and still fails closed', async () => {
+    const sent = [];
+    const warnings = [];
+    const handler = createBotHandler({
+        env: { LA_BOT_TOKEN: 'unit-test-token', LA_CHAT_ID: '111' },
+        logger: {
+            info() {},
+            warn(msg) { warnings.push(msg); },
+            error() {}
+        },
+        telegram: {
+            async sendMessage(chatId, text) { sent.push({ chatId, text }); }
+        }
+    });
+
+    await handler({ message: { chat: { id: 222 }, text: '/start' } });
+    await handler({ message: { chat: { id: 222 }, text: '/hoy' } });
+
+    assert.equal(sent.length, 0);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /telegram_chat_id_mismatch_rejecting_update/);
+    assert.match(warnings[0], /"received_chat_id":"222"/);
+});
+
 test('tick_router logs structured error on unexpected tick failure', async () => {
     const prev = process.env.LA_TICK_TOKEN;
     process.env.LA_TICK_TOKEN = 'test-tick-secret';

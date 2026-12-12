@@ -103,6 +103,7 @@ function createBotHandler(dependencies = {}) {
         : MAX_BOT_CACHE_ENTRIES;
     const historySettlementInFlight = new Map();
     let missingChatIdLogged = false;
+    let mismatchedChatIdLogged = false;
     const telegram = dependencies.telegram || createTelegramClient({
         token: env.LA_BOT_TOKEN,
         fetchImpl: dependencies.fetchImpl,
@@ -1306,7 +1307,16 @@ function createBotHandler(dependencies = {}) {
             }
             return;
         }
-        if (String(chatId) !== allowedChatId) return;
+        if (String(chatId) !== allowedChatId) {
+            if (!mismatchedChatIdLogged) {
+                mismatchedChatIdLogged = true;
+                logger?.warn?.(JSON.stringify({
+                    event: 'telegram_chat_id_mismatch_rejecting_update',
+                    received_chat_id: String(chatId)
+                }));
+            }
+            return;
+        }
         try {
             if (message) await handleMessage(message);
             else if (callback) await handleCallback(callback);

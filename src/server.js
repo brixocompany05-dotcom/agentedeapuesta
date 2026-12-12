@@ -118,6 +118,7 @@ function createServer({
     logger = console
 } = {}) {
     let shuttingDown = false;
+    let lastWebhookUnauthorizedLogMs = 0;
     /** @type {Set<Promise<unknown>>} */
     const inFlightTasks = new Set();
 
@@ -220,6 +221,11 @@ function createServer({
         }
         if (req.method === 'POST' && pathname === '/telegram-webhook') {
             if (!secretMatches(webhookSecret, req.headers['x-telegram-bot-api-secret-token'])) {
+                const nowMs = Date.now();
+                if (nowMs - lastWebhookUnauthorizedLogMs >= 60_000) {
+                    lastWebhookUnauthorizedLogMs = nowMs;
+                    logEvent(logger, 'warn', 'telegram_webhook_unauthorized');
+                }
                 sendJson(res, 401, { ok: false, error: 'unauthorized' });
                 return;
             }
