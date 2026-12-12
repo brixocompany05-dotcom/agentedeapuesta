@@ -385,6 +385,11 @@ CREATE INDEX IF NOT EXISTS idx_snap_match_time
   ON snapshots(match_id, captured_at_utc DESC);
 CREATE INDEX IF NOT EXISTS idx_snap_period
   ON snapshots(match_id, period, minute);
+-- Sin este índice, las consultas por partido/fase del colector (apertura/
+-- cierre) hacen full scan de snapshot_markets en cada tick: era el mayor
+-- consumo de row reads contra Turso/D1.
+CREATE INDEX IF NOT EXISTS idx_snapshot_markets_match_phase
+  ON snapshot_markets(match_id, market_phase, source_ts_utc DESC);
 CREATE INDEX IF NOT EXISTS idx_pred_market
   ON model_predictions(market_key, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_prematch_predictions_dedupe
