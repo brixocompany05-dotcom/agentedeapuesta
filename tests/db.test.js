@@ -571,6 +571,7 @@ test('migración aditiva multimercado conserva filas existentes', async () => {
         await conn.query('ALTER TABLE alerts DROP COLUMN mode');
         await conn.query('ALTER TABLE alerts DROP COLUMN reasons_json');
         await conn.query('ALTER TABLE snapshot_markets DROP COLUMN derived');
+        await conn.query('DROP INDEX IF EXISTS idx_snapshot_markets_match_phase');
         await conn.query('ALTER TABLE snapshot_markets DROP COLUMN market_phase');
         await conn.query('ALTER TABLE snapshot_markets DROP COLUMN source_bookmaker');
         await db.initSchema(conn);
